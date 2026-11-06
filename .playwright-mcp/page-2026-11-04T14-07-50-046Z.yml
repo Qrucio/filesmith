@@ -1,0 +1,105 @@
+- generic [ref=f37e3]:
+  - banner [ref=f37e4]:
+    - generic [ref=f37e5]: filesmith
+    - navigation [ref=f37e119]:
+      - generic [ref=f37e120]:
+        - button "fjord-export.png" [ref=f37e121] [cursor=pointer]
+        - button "Close fjord-export.png" [ref=f37e127] [cursor=pointer]
+      - generic [ref=f37e131]:
+        - button "ridge-camera.jpg" [ref=f37e132] [cursor=pointer]
+        - button "Close ridge-camera.jpg" [ref=f37e138] [cursor=pointer]
+      - generic [ref=f37e142]:
+        - button "scan-pack.pdf" [ref=f37e143] [cursor=pointer]
+        - button "Close scan-pack.pdf" [ref=f37e148] [cursor=pointer]
+      - generic [ref=f37e152]:
+        - button "photo-1018.jpg" [ref=f37e153] [cursor=pointer]
+        - button "Close photo-1018.jpg" [ref=f37e159] [cursor=pointer]
+      - button "Add file" [ref=f37e163] [cursor=pointer]
+    - generic [ref=f37e165]:
+      - generic [ref=f37e166]: 2.85 MB on the bench
+      - generic [ref=f37e167]:
+        - button "Single file" [ref=f37e168] [cursor=pointer]
+        - button "All files" [ref=f37e170] [cursor=pointer]
+  - generic [ref=f37e175]:
+    - generic [ref=f37e176]:
+      - generic [ref=f37e177]: "#"
+      - generic [ref=f37e178]: file
+      - generic [ref=f37e179]: in
+      - generic [ref=f37e180]: out
+      - generic [ref=f37e181]: change
+      - generic [ref=f37e182]: verdict
+    - button "01 fjord-export.png 12.1 MB 565 KB -95% artifacted" [ref=f37e183] [cursor=pointer]:
+      - generic [ref=f37e184]: "01"
+      - generic [ref=f37e185]: fjord-export.png
+      - generic [ref=f37e188]: 12.1 MB
+      - generic [ref=f37e189]: 565 KB
+      - generic [ref=f37e190]: "-95%"
+      - generic [ref=f37e191]: artifacted
+    - button "02 ridge-camera.jpg 5.18 MB 782 KB -85% softened" [ref=f37e194] [cursor=pointer]:
+      - generic [ref=f37e195]: "02"
+      - generic [ref=f37e196]: ridge-camera.jpg
+      - generic [ref=f37e199]: 5.18 MB
+      - generic [ref=f37e200]: 782 KB
+      - generic [ref=f37e201]: "-85%"
+      - generic [ref=f37e202]: softened
+    - button "03 scan-pack.pdf 1.22 MB 846 KB -32% softened" [ref=f37e205] [cursor=pointer]:
+      - generic [ref=f37e206]: "03"
+      - generic [ref=f37e207]: scan-pack.pdf
+      - generic [ref=f37e210]: 1.22 MB
+      - generic [ref=f37e211]: 846 KB
+      - generic [ref=f37e212]: "-32%"
+      - generic [ref=f37e213]: softened
+    - button "04 photo-1018.jpg 722 KB 722 KB indistinguishable" [ref=f37e216] [cursor=pointer]:
+      - generic [ref=f37e217]: "04"
+      - generic [ref=f37e218]: photo-1018.jpg
+      - generic [ref=f37e221]: 722 KB
+      - generic [ref=f37e222]: 722 KB
+      - generic [ref=f37e223]: indistinguishable
+    - generic [ref=f37e227]:
+      - generic [ref=f37e228]:
+        - paragraph [ref=f37e229]: Applies to 4 files
+        - generic [ref=f37e231]:
+          - generic [ref=f37e232]:
+            - generic [ref=f37e233]: keep under
+            - button "900 KB" [ref=f37e234] [cursor=pointer]
+            - button "Common limits" [ref=f37e235] [cursor=pointer]
+          - paragraph [ref=f37e238]: JPEG · native size · metadata stripped
+      - generic [ref=f37e239]:
+        - generic [ref=f37e240]: "2.85"
+        - generic [ref=f37e241]: MB total
+      - generic [ref=f37e242]:
+        - generic [ref=f37e243]: "-85% smaller"
+        - generic [ref=f37e244]: from 19.2 MB across 4 files
+      - generic [ref=f37e245]:
+        - generic [ref=f37e246]:
+          - generic [ref=f37e247]: measured 4 of 4
+          - generic [ref=f37e248]: all inside
+        - button "Save all 4" [ref=f37e249] [cursor=pointer]
+    - generic [ref=f37e250]:
+      - generic [ref=f37e251]:
+        - paragraph [ref=f37e252]: what comes out
+        - generic [ref=f37e253]: 4 files · 2.85 MB
+      - generic [ref=f37e254]:
+        - button "jpeg 565 KB fjord-export.png" [ref=f37e255] [cursor=pointer]:
+          - generic [ref=f37e256]:
+            - generic [ref=f37e257]: jpeg
+            - generic [ref=f37e258]: 565 KB
+          - generic [ref=f37e259]: fjord-export.png
+        - button "jpeg 782 KB ridge-camera.jpg" [ref=f37e261] [cursor=pointer]:
+          - generic [ref=f37e262]:
+            - generic [ref=f37e263]: jpeg
+            - generic [ref=f37e264]: 782 KB
+          - generic [ref=f37e265]: ridge-camera.jpg
+        - button "pdf 846 KB scan-pack.pdf" [ref=f37e267] [cursor=pointer]:
+          - generic [ref=f37e268]:
+            - generic [ref=f37e269]: pdf
+            - generic [ref=f37e270]: 846 KB
+          - generic [ref=f37e271]: scan-pack.pdf
+        - button "jpeg 722 KB photo-1018.jpg" [ref=f37e273] [cursor=pointer]:
+          - generic [ref=f37e274]:
+            - generic [ref=f37e275]: jpeg
+            - generic [ref=f37e276]: 722 KB
+          - generic [ref=f37e277]: photo-1018.jpg
+    - button "Drop more files PNG · JPEG · WebP · AVIF · PDF" [ref=f37e280] [cursor=pointer]:
+      - generic [ref=f37e282]: Drop more files
+      - generic [ref=f37e283]: PNG · JPEG · WebP · AVIF · PDF

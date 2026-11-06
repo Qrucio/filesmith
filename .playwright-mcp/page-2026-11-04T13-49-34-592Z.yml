@@ -1,0 +1,77 @@
+- generic [ref=f12e3]:
+  - banner [ref=f12e4]:
+    - generic [ref=f12e5]: filesmith
+    - navigation [ref=f12e58]:
+      - generic [ref=f12e59]:
+        - button "fjord-export.png" [ref=f12e60] [cursor=pointer]
+        - button "Close fjord-export.png" [ref=f12e66] [cursor=pointer]
+      - generic [ref=f12e70]:
+        - button "ridge-camera.jpg" [ref=f12e71] [cursor=pointer]
+        - button "Close ridge-camera.jpg" [ref=f12e77] [cursor=pointer]
+      - generic [ref=f12e81]:
+        - button "scan-pack.pdf" [ref=f12e82] [cursor=pointer]
+        - button "Close scan-pack.pdf" [ref=f12e87] [cursor=pointer]
+      - generic [ref=f12e91]:
+        - button "photo-1018.jpg" [ref=f12e92] [cursor=pointer]
+        - button "Close photo-1018.jpg" [ref=f12e98] [cursor=pointer]
+      - button "Add file" [ref=f12e102] [cursor=pointer]
+    - generic [ref=f12e104]:
+      - generic [ref=f12e105]: 3.26 MB on the bench
+      - generic [ref=f12e106]:
+        - button "Single file" [ref=f12e107] [cursor=pointer]
+        - button "All files" [ref=f12e109] [cursor=pointer]
+  - generic [ref=f12e113]:
+    - generic [ref=f12e114]:
+      - generic [ref=f12e115]:
+        - generic [ref=f12e116]: "#"
+        - generic [ref=f12e117]: file
+        - generic [ref=f12e118]: in
+        - generic [ref=f12e119]: out
+        - generic [ref=f12e120]: change
+        - generic [ref=f12e121]: verdict
+      - button "01 fjord-export.png 12.1 MB 586 KB -95% artifacted" [ref=f12e122] [cursor=pointer]:
+        - generic [ref=f12e123]: "01"
+        - generic [ref=f12e124]: fjord-export.png
+        - generic [ref=f12e130]: 12.1 MB
+        - generic [ref=f12e131]: 586 KB
+        - generic [ref=f12e132]: "-95%"
+        - generic [ref=f12e133]: artifacted
+      - button "02 ridge-camera.jpg 5.18 MB 782 KB -85% softened" [ref=f12e136] [cursor=pointer]:
+        - generic [ref=f12e137]: "02"
+        - generic [ref=f12e138]: ridge-camera.jpg
+        - generic [ref=f12e144]: 5.18 MB
+        - generic [ref=f12e145]: 782 KB
+        - generic [ref=f12e146]: "-85%"
+        - generic [ref=f12e147]: softened
+      - button "03 scan-pack.pdf 1.22 MB ··· measuring" [ref=f12e150] [cursor=pointer]:
+        - generic [ref=f12e151]: "03"
+        - generic [ref=f12e152]: scan-pack.pdf
+        - generic [ref=f12e157]: 1.22 MB
+        - generic [ref=f12e158]: ···
+        - generic [ref=f12e159]: measuring
+      - button "04 photo-1018.jpg 722 KB 722 KB indistinguishable" [ref=f12e162] [cursor=pointer]:
+        - generic [ref=f12e163]: "04"
+        - generic [ref=f12e164]: photo-1018.jpg
+        - generic [ref=f12e170]: 722 KB
+        - generic [ref=f12e171]: 722 KB
+        - generic [ref=f12e172]: indistinguishable
+    - complementary [ref=f12e175]:
+      - generic [ref=f12e176]:
+        - paragraph [ref=f12e177]: Applies to 4 files
+        - generic [ref=f12e179]:
+          - generic [ref=f12e180]:
+            - generic [ref=f12e181]: keep under
+            - button "900 KB" [ref=f12e182] [cursor=pointer]
+            - button "Common limits" [ref=f12e183] [cursor=pointer]
+          - paragraph [ref=f12e186]: JPEG · native size · metadata stripped
+        - generic [ref=f12e187]:
+          - generic [ref=f12e188]: "3.26"
+          - generic [ref=f12e189]: MB total
+          - generic [ref=f12e190]: "-83%"
+        - generic [ref=f12e191]: from 19.2 MB across 4 files
+        - generic [ref=f12e193]:
+          - generic [ref=f12e194]: measured 3 of 4
+          - generic [ref=f12e195]: checking
+      - generic [ref=f12e196]:
+        - button "Save all 4" [ref=f12e197] [cursor=pointer]
+        - paragraph [ref=f12e198]: written beside each original, never over it

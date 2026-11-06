@@ -1,0 +1,74 @@
+- generic [ref=f49e3]:
+  - banner [ref=f49e4]:
+    - generic [ref=f49e5]: filesmith
+  - generic [ref=f49e10]:
+    - generic [ref=f49e12]:
+      - generic [ref=f49e13]:
+        - heading "Drop a file" [level=1] [ref=f49e14]
+        - paragraph [ref=f49e15]: Images and PDFs, measured and re-encoded on this machine. Nothing is uploaded, and the original is never touched.
+        - generic [ref=f49e16]:
+          - button "Choose a file" [ref=f49e17] [cursor=pointer]
+          - generic [ref=f49e18]:
+            - text: or paste with
+            - generic [ref=f49e19]: V
+        - generic [ref=f49e22]:
+          - paragraph [ref=f49e23]: try one
+          - generic [ref=f49e24]:
+            - button "fjord-export.png 12.1 MB · 3200 × 2133" [ref=f49e25] [cursor=pointer]:
+              - generic [ref=f49e27]: fjord-export.png
+              - generic [ref=f49e33]: 12.1 MB · 3200 × 2133
+            - button "ridge-camera.jpg 5.2 MB · 4200 × 2800" [ref=f49e36] [cursor=pointer]:
+              - generic [ref=f49e38]: ridge-camera.jpg
+              - generic [ref=f49e44]: 5.2 MB · 4200 × 2800
+            - button "scan-pack.pdf 1.2 MB · 9 pages" [ref=f49e47] [cursor=pointer]:
+              - generic [ref=f49e49]: scan-pack.pdf
+              - generic [ref=f49e54]: 1.2 MB · 9 pages
+      - generic [ref=f49e59]:
+        - paragraph [ref=f49e63]: Drop here, or anywhere on this page
+        - paragraph [ref=f49e64]: PNG · JPEG · WebP · AVIF · PDFseveral at once
+    - complementary [ref=f49e65]:
+      - generic [ref=f49e66]:
+        - paragraph [ref=f49e67]: saved limits
+        - paragraph [ref=f49e68]: The size rules you keep hitting, ready to apply.
+        - generic [ref=f49e69]:
+          - button "ID scan JPEG · 500 KB" [ref=f49e70] [cursor=pointer]:
+            - generic [ref=f49e71]: ID scan
+            - generic [ref=f49e72]: JPEG · 500 KB
+          - button "Grant portal PDF · 2 MB · 300 DPI" [ref=f49e75] [cursor=pointer]:
+            - generic [ref=f49e76]: Grant portal
+            - generic [ref=f49e77]: PDF · 2 MB · 300 DPI
+          - button "Email any · 25 MB" [ref=f49e80] [cursor=pointer]:
+            - generic [ref=f49e81]: Email
+            - generic [ref=f49e82]: any · 25 MB
+      - generic [ref=f49e85]:
+        - paragraph [ref=f49e86]: how it judges
+        - paragraph [ref=f49e87]: Every output is compared against its source at native resolution.
+        - generic [ref=f49e88]:
+          - generic [ref=f49e89]:
+            - term [ref=f49e91]: indistinguishable
+            - definition [ref=f49e92]: 38 dB and up
+          - generic [ref=f49e93]:
+            - term [ref=f49e95]: softened
+            - definition [ref=f49e96]: 29 to 38 dB
+          - generic [ref=f49e97]:
+            - term [ref=f49e99]: artifacted
+            - definition [ref=f49e100]: under 29 dB
+      - generic [ref=f49e101]:
+        - paragraph [ref=f49e102]: keys
+        - generic [ref=f49e103]:
+          - generic [ref=f49e104]:
+            - term [ref=f49e105]:
+              - generic [ref=f49e106]: space
+            - definition [ref=f49e107]: hold to see what changed
+          - generic [ref=f49e108]:
+            - term [ref=f49e109]:
+              - generic [ref=f49e110]: L
+            - definition [ref=f49e111]: loupe
+          - generic [ref=f49e112]:
+            - term [ref=f49e113]:
+              - generic [ref=f49e114]: enter
+            - definition [ref=f49e115]: save the file
+          - generic [ref=f49e116]:
+            - term [ref=f49e117]:
+              - generic [ref=f49e118]: ↑ ↓
+            - definition [ref=f49e119]: next file on the bench

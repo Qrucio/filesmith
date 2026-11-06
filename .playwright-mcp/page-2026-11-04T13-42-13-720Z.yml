@@ -1,0 +1,76 @@
+- generic [ref=f1e3]:
+  - banner [ref=f1e4]:
+    - generic [ref=f1e5]: filesmith
+    - navigation [ref=f1e58]:
+      - generic [ref=f1e59]:
+        - button "photo-1015.jpg" [ref=f1e60] [cursor=pointer]
+        - button "Close photo-1015.jpg" [ref=f1e66] [cursor=pointer]
+      - button "Add file" [ref=f1e70] [cursor=pointer]
+    - generic [ref=f1e72]:
+      - generic [ref=f1e73]: 15.4 MB on the bench
+      - generic [ref=f1e74]:
+        - button "Single file" [ref=f1e75] [cursor=pointer]
+        - button "All files" [ref=f1e77] [cursor=pointer]
+  - generic [ref=f1e81]:
+    - generic [ref=f1e82]:
+      - generic:
+        - generic: 3200 × 2133
+        - generic: 6.8 MP
+        - generic: image
+      - button "loupe" [ref=f1e85] [cursor=pointer]
+    - complementary [ref=f1e94]:
+      - generic [ref=f1e95]:
+        - generic [ref=f1e96]:
+          - heading "photo-1015.jpg" [level=2] [ref=f1e98]
+          - paragraph [ref=f1e99]: PNG · 3200 × 2133
+        - button "Close file" [ref=f1e100] [cursor=pointer]
+      - generic [ref=f1e105]:
+        - generic [ref=f1e106]:
+          - generic [ref=f1e107]:
+            - generic [ref=f1e108]: "1.04"
+            - generic [ref=f1e109]: MB
+          - generic [ref=f1e112]:
+            - generic [ref=f1e113]: "15.4"
+            - generic [ref=f1e114]: MB
+          - generic [ref=f1e115]: 1382%
+        - generic [ref=f1e142]:
+          - generic [ref=f1e143]: "0"
+          - generic [ref=f1e144]: 1.04 MB
+      - generic [ref=f1e146]:
+        - generic [ref=f1e148]:
+          - generic [ref=f1e149]: keep under
+          - button "2.00 MB" [ref=f1e150] [cursor=pointer]
+          - button "Common limits" [ref=f1e151] [cursor=pointer]
+        - paragraph [ref=f1e154]:
+          - generic [ref=f1e155]: 26% quality
+          - text: at
+          - generic [ref=f1e156]: 3200 px
+          - text: . Nothing visible was lost.
+      - generic [ref=f1e157]:
+        - paragraph [ref=f1e158]: PNG is lossless. This ceiling is out of reach without changing format.
+        - generic [ref=f1e159]:
+          - button "switch to JPEG" [ref=f1e160] [cursor=pointer]
+          - button "drop the limit" [ref=f1e161] [cursor=pointer]
+      - generic [ref=f1e163]:
+        - generic [ref=f1e165]: indistinguishable
+        - generic [ref=f1e166]: 43.3 dB
+      - generic [ref=f1e169]:
+        - button "format PNG" [ref=f1e170] [cursor=pointer]:
+          - generic [ref=f1e171]: format
+          - generic [ref=f1e172]: PNG
+        - button "size native" [ref=f1e173] [cursor=pointer]:
+          - generic [ref=f1e174]: size
+          - generic [ref=f1e175]: native
+        - button "quality 26%" [ref=f1e176] [cursor=pointer]:
+          - generic [ref=f1e177]: quality
+          - generic [ref=f1e178]: 26%
+        - button "meta stripped" [ref=f1e179] [cursor=pointer]:
+          - generic [ref=f1e180]: meta
+          - generic [ref=f1e181]: stripped
+      - generic [ref=f1e184]:
+        - generic [ref=f1e185]:
+          - generic [ref=f1e186]: photo-1015.optimized.jpg · 15.4 MB
+          - generic [ref=f1e187]: staged
+        - generic [ref=f1e188]:
+          - button "Save" [ref=f1e189] [cursor=pointer]
+          - button "Copy" [ref=f1e190] [cursor=pointer]

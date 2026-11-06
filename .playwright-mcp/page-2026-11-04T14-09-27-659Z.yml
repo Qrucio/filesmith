@@ -1,0 +1,82 @@
+- generic [ref=f40e3]:
+  - banner [ref=f40e4]:
+    - generic [ref=f40e5]: filesmith
+    - navigation [ref=f40e119]:
+      - generic [ref=f40e120]:
+        - button "scan-pack.pdf" [ref=f40e121] [cursor=pointer]
+        - button "Close scan-pack.pdf" [ref=f40e126] [cursor=pointer]
+      - button "Add file" [ref=f40e130] [cursor=pointer]
+    - generic [ref=f40e132]:
+      - generic [ref=f40e133]: 1.22 MB on the bench
+      - generic [ref=f40e134]:
+        - button "Single file" [ref=f40e135] [cursor=pointer]
+        - button "All files" [ref=f40e137] [cursor=pointer]
+  - generic [ref=f40e141]:
+    - generic [ref=f40e142]:
+      - generic:
+        - generic: 0 × 0
+        - generic: undefined pages
+        - generic: PDF
+      - generic [ref=f40e145]: measuring
+    - complementary [ref=f40e148]:
+      - generic [ref=f40e149]:
+        - generic [ref=f40e150]:
+          - heading "scan-pack.pdf" [level=2] [ref=f40e152]
+          - paragraph [ref=f40e153]: PDF · undefined pages
+        - button "Close file" [ref=f40e154] [cursor=pointer]
+      - generic [ref=f40e159]:
+        - generic [ref=f40e160]:
+          - generic [ref=f40e161]:
+            - generic [ref=f40e162]: "1.22"
+            - generic [ref=f40e163]: MB
+          - generic [ref=f40e166]: ···
+        - generic [ref=f40e193]:
+          - generic [ref=f40e194]: "0"
+          - generic [ref=f40e195]: 1.22 MB
+      - generic [ref=f40e197]:
+        - generic [ref=f40e199]:
+          - button "set a size limit" [ref=f40e200] [cursor=pointer]
+          - button "Common limits" [ref=f40e201] [cursor=pointer]
+        - paragraph [ref=f40e204]:
+          - generic [ref=f40e205]: 150 DPI
+          - text: across pages. Enough for a screen. Estimated from the source; saving renders every page for real.
+      - generic [ref=f40e207]: measuring
+      - generic [ref=f40e212]:
+        - button "dpi 150" [ref=f40e213] [cursor=pointer]:
+          - generic [ref=f40e214]: dpi
+          - generic [ref=f40e215]: "150"
+        - button "pages 1–undefined" [ref=f40e216] [cursor=pointer]:
+          - generic [ref=f40e217]: pages
+          - generic [ref=f40e218]: 1–undefined
+        - button "colour keep" [ref=f40e219] [cursor=pointer]:
+          - generic [ref=f40e220]: colour
+          - generic [ref=f40e221]: keep
+      - generic [ref=f40e222]:
+        - generic [ref=f40e223]:
+          - generic [ref=f40e224]: resolution
+          - generic [ref=f40e225]: size per rung
+        - generic [ref=f40e226]:
+          - button "72 screen only 145 KB" [ref=f40e227] [cursor=pointer]:
+            - generic [ref=f40e229]: "72"
+            - generic [ref=f40e230]: screen only
+            - generic [ref=f40e231]: 145 KB
+          - button "150 readable, small 629 KB" [ref=f40e232] [cursor=pointer]:
+            - generic [ref=f40e234]: "150"
+            - generic [ref=f40e235]: readable, small
+            - generic [ref=f40e236]: 629 KB
+          - button "300 print 2.46 MB" [ref=f40e237] [cursor=pointer]:
+            - generic [ref=f40e239]: "300"
+            - generic [ref=f40e240]: print
+            - generic [ref=f40e241]: 2.46 MB
+          - button "600 fine print 9.83 MB" [ref=f40e242] [cursor=pointer]:
+            - generic [ref=f40e244]: "600"
+            - generic [ref=f40e245]: fine print
+            - generic [ref=f40e246]: 9.83 MB
+        - paragraph [ref=f40e247]: Saving re-renders each page as a JPEG at this resolution. Text turns into pixels.
+      - generic [ref=f40e250]:
+        - generic [ref=f40e251]:
+          - generic [ref=f40e252]: scan-pack.optimized.pdf · 1.22 MB
+          - generic [ref=f40e253]: staged
+        - generic [ref=f40e254]:
+          - button "Save" [disabled] [ref=f40e255] [cursor=pointer]
+          - button "Copy" [disabled] [ref=f40e256] [cursor=pointer]

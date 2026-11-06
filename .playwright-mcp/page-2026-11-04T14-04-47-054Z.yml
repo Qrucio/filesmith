@@ -1,0 +1,80 @@
+- generic [ref=f33e3]:
+  - banner [ref=f33e4]:
+    - generic [ref=f33e5]: filesmith
+    - navigation [ref=f33e119]:
+      - generic [ref=f33e120]:
+        - button "fjord-export.png" [ref=f33e121] [cursor=pointer]
+        - button "Close fjord-export.png" [ref=f33e127] [cursor=pointer]
+      - button "Add file" [ref=f33e131] [cursor=pointer]
+    - generic [ref=f33e133]:
+      - generic [ref=f33e134]: 1.20 MB on the bench
+      - generic [ref=f33e135]:
+        - button "Single file" [ref=f33e136] [cursor=pointer]
+        - button "All files" [ref=f33e138] [cursor=pointer]
+  - generic [ref=f33e142]:
+    - generic [ref=f33e143]:
+      - generic:
+        - generic: 3200 × 2133
+        - generic: 6.8 MP
+        - generic: image
+      - button "loupe" [ref=f33e146] [cursor=pointer]
+      - generic [ref=f33e154]:
+        - generic [ref=f33e161]: source
+        - generic [ref=f33e162]: jpg
+    - complementary [ref=f33e163]:
+      - generic [ref=f33e164]:
+        - generic [ref=f33e165]:
+          - heading "fjord-export.png" [level=2] [ref=f33e167]
+          - paragraph [ref=f33e168]: JPEG · 3200 × 2133
+        - button "Close file" [ref=f33e169] [cursor=pointer]
+      - generic [ref=f33e174]:
+        - generic [ref=f33e175]:
+          - generic [ref=f33e176]:
+            - generic [ref=f33e177]: "12.1"
+            - generic [ref=f33e178]: MB
+          - generic [ref=f33e181]:
+            - generic [ref=f33e182]: "1.20"
+            - generic [ref=f33e183]: MB
+          - generic [ref=f33e184]: "-90%"
+        - generic [ref=f33e211]:
+          - generic [ref=f33e212]: "0"
+          - generic [ref=f33e213]: 12.1 MB
+      - generic [ref=f33e215]:
+        - generic [ref=f33e217]:
+          - generic [ref=f33e218]: keep under
+          - button "2.00 MB" [ref=f33e219] [cursor=pointer]
+          - button "Common limits" [ref=f33e220] [cursor=pointer]
+        - paragraph [ref=f33e223]:
+          - generic [ref=f33e224]: 82% quality
+          - text: at
+          - generic [ref=f33e225]: 3200 px
+          - text: . It had to soften fine texture.
+      - generic [ref=f33e227]:
+        - generic [ref=f33e229]: softened
+        - generic [ref=f33e230]: 36.9 dB
+      - generic [ref=f33e232]:
+        - paragraph [ref=f33e235]: fine detail
+        - paragraph [ref=f33e238]: smooth gradient
+      - generic [ref=f33e241]:
+        - button "format JPEG" [ref=f33e242] [cursor=pointer]:
+          - generic [ref=f33e243]: format
+          - generic [ref=f33e244]: JPEG
+        - button "size native" [ref=f33e245] [cursor=pointer]:
+          - generic [ref=f33e246]: size
+          - generic [ref=f33e247]: native
+        - button "quality 82%" [ref=f33e248] [cursor=pointer]:
+          - generic [ref=f33e249]: quality
+          - generic [ref=f33e250]: 82%
+        - button "meta stripped" [ref=f33e251] [cursor=pointer]:
+          - generic [ref=f33e252]: meta
+          - generic [ref=f33e253]: stripped
+      - generic [ref=f33e255]:
+        - generic [ref=f33e256]: size against quality
+        - generic [ref=f33e257]: 1.20 MB at 82%
+      - generic [ref=f33e264]:
+        - generic [ref=f33e265]:
+          - generic [ref=f33e266]: fjord-export.optimized.jpg · 1.20 MB
+          - generic [ref=f33e267]: staged
+        - generic [ref=f33e268]:
+          - button "Save" [ref=f33e269] [cursor=pointer]
+          - button "Copy" [ref=f33e270] [cursor=pointer]

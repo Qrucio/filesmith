@@ -1,0 +1,57 @@
+- generic [ref=f16e3]:
+  - banner [ref=f16e4]:
+    - generic [ref=f16e5]: filesmith
+  - generic [ref=f16e10]:
+    - generic [ref=f16e13]:
+      - heading "Drop a file" [level=1] [ref=f16e14]
+      - paragraph [ref=f16e15]: Images and PDFs, measured and re-encoded on this machine. Nothing is uploaded, and the original is never touched.
+      - generic [ref=f16e16]:
+        - button "Choose a file" [ref=f16e17] [cursor=pointer]
+        - generic [ref=f16e18]:
+          - text: or paste with
+          - generic [ref=f16e19]: V
+      - generic [ref=f16e22]:
+        - paragraph [ref=f16e23]: Try one
+        - generic [ref=f16e24]:
+          - button "fjord-export.png 12.1 MB · 3200 × 2133 · PNG" [ref=f16e25] [cursor=pointer]:
+            - generic [ref=f16e27]: fjord-export.png
+            - generic [ref=f16e33]: 12.1 MB · 3200 × 2133 · PNG
+          - button "ridge-camera.jpg 5.2 MB · 4200 × 2800 · JPEG" [ref=f16e36] [cursor=pointer]:
+            - generic [ref=f16e38]: ridge-camera.jpg
+            - generic [ref=f16e44]: 5.2 MB · 4200 × 2800 · JPEG
+          - button "scan-pack.pdf 1.2 MB · 9 pages · Letter" [ref=f16e47] [cursor=pointer]:
+            - generic [ref=f16e49]: scan-pack.pdf
+            - generic [ref=f16e54]: 1.2 MB · 9 pages · Letter
+    - complementary [ref=f16e57]:
+      - generic [ref=f16e58]:
+        - paragraph [ref=f16e59]: Saved limits
+        - paragraph [ref=f16e60]: The size rules you keep hitting, ready to apply.
+        - generic [ref=f16e61]:
+          - button "ID scan JPEG · 500 KB" [ref=f16e62] [cursor=pointer]:
+            - generic [ref=f16e63]: ID scan
+            - generic [ref=f16e64]: JPEG · 500 KB
+          - button "Grant portal PDF · 2 MB · 300 DPI" [ref=f16e67] [cursor=pointer]:
+            - generic [ref=f16e68]: Grant portal
+            - generic [ref=f16e69]: PDF · 2 MB · 300 DPI
+          - button "Email any · 25 MB" [ref=f16e72] [cursor=pointer]:
+            - generic [ref=f16e73]: Email
+            - generic [ref=f16e74]: any · 25 MB
+      - generic [ref=f16e77]:
+        - paragraph [ref=f16e78]: Keys
+        - generic [ref=f16e79]:
+          - generic [ref=f16e80]:
+            - term [ref=f16e81]:
+              - generic [ref=f16e82]: space
+            - definition [ref=f16e83]: hold to see what changed
+          - generic [ref=f16e84]:
+            - term [ref=f16e85]:
+              - generic [ref=f16e86]: L
+            - definition [ref=f16e87]: loupe
+          - generic [ref=f16e88]:
+            - term [ref=f16e89]:
+              - generic [ref=f16e90]: enter
+            - definition [ref=f16e91]: save the file
+          - generic [ref=f16e92]:
+            - term [ref=f16e93]:
+              - generic [ref=f16e94]: ↑ ↓
+            - definition [ref=f16e95]: next file on the bench

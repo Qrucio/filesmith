@@ -1,0 +1,103 @@
+- generic [ref=f23e3]:
+  - banner [ref=f23e4]:
+    - generic [ref=f23e5]: filesmith
+    - navigation [ref=f23e119]:
+      - generic [ref=f23e120]:
+        - button "fjord-export.png" [ref=f23e121] [cursor=pointer]
+        - button "Close fjord-export.png" [ref=f23e127] [cursor=pointer]
+      - generic [ref=f23e131]:
+        - button "ridge-camera.jpg" [ref=f23e132] [cursor=pointer]
+        - button "Close ridge-camera.jpg" [ref=f23e138] [cursor=pointer]
+      - generic [ref=f23e142]:
+        - button "scan-pack.pdf" [ref=f23e143] [cursor=pointer]
+        - button "Close scan-pack.pdf" [ref=f23e148] [cursor=pointer]
+      - generic [ref=f23e152]:
+        - button "photo-1018.jpg" [ref=f23e153] [cursor=pointer]
+        - button "Close photo-1018.jpg" [ref=f23e159] [cursor=pointer]
+      - button "Add file" [ref=f23e163] [cursor=pointer]
+    - generic [ref=f23e165]:
+      - generic [ref=f23e166]: 2.85 MB on the bench
+      - generic [ref=f23e167]:
+        - button "Single file" [ref=f23e168] [cursor=pointer]
+        - button "All files" [ref=f23e170] [cursor=pointer]
+  - generic [ref=f23e174]:
+    - generic:
+      - generic [ref=f23e175]:
+        - generic [ref=f23e176]: "#"
+        - generic: file
+        - generic [ref=f23e177]: in
+        - generic [ref=f23e178]: out
+        - generic [ref=f23e179]: change
+        - generic [ref=f23e180]: verdict
+      - button "01 fjord-export.png 12.1 MB 565 KB -95% artifacted" [ref=f23e181] [cursor=pointer]:
+        - generic [ref=f23e182]: "01"
+        - generic: fjord-export.png
+        - generic [ref=f23e187]: 12.1 MB
+        - generic [ref=f23e188]: 565 KB
+        - generic [ref=f23e189]: "-95%"
+        - generic [ref=f23e190]: artifacted
+      - button "02 ridge-camera.jpg 5.18 MB 782 KB -85% softened" [ref=f23e193] [cursor=pointer]:
+        - generic [ref=f23e194]: "02"
+        - generic: ridge-camera.jpg
+        - generic [ref=f23e199]: 5.18 MB
+        - generic [ref=f23e200]: 782 KB
+        - generic [ref=f23e201]: "-85%"
+        - generic [ref=f23e202]: softened
+      - button "03 scan-pack.pdf 1.22 MB 846 KB -32% softened" [ref=f23e205] [cursor=pointer]:
+        - generic [ref=f23e206]: "03"
+        - generic: scan-pack.pdf
+        - generic [ref=f23e210]: 1.22 MB
+        - generic [ref=f23e211]: 846 KB
+        - generic [ref=f23e212]: "-32%"
+        - generic [ref=f23e213]: softened
+      - button "04 photo-1018.jpg 722 KB 722 KB indistinguishable" [ref=f23e216] [cursor=pointer]:
+        - generic [ref=f23e217]: "04"
+        - generic: photo-1018.jpg
+        - generic [ref=f23e222]: 722 KB
+        - generic [ref=f23e223]: 722 KB
+        - generic [ref=f23e224]: indistinguishable
+    - generic [ref=f23e227]:
+      - generic [ref=f23e228]:
+        - paragraph [ref=f23e229]: what comes out
+        - generic [ref=f23e230]: 4 files · 2.85 MB
+      - generic [ref=f23e231]:
+        - button "jpeg fjord-export.png 565 KB" [ref=f23e232] [cursor=pointer]:
+          - generic [ref=f23e233]: jpeg
+          - generic [ref=f23e235]:
+            - generic [ref=f23e236]: fjord-export.png
+            - generic [ref=f23e237]: 565 KB
+        - button "jpeg ridge-camera.jpg 782 KB" [ref=f23e238] [cursor=pointer]:
+          - generic [ref=f23e239]: jpeg
+          - generic [ref=f23e241]:
+            - generic [ref=f23e242]: ridge-camera.jpg
+            - generic [ref=f23e243]: 782 KB
+        - button "pdf scan-pack.pdf 846 KB" [ref=f23e244] [cursor=pointer]:
+          - generic [ref=f23e245]: pdf
+          - generic [ref=f23e247]:
+            - generic [ref=f23e248]: scan-pack.pdf
+            - generic [ref=f23e249]: 846 KB
+        - button "jpeg photo-1018.jpg 722 KB" [ref=f23e250] [cursor=pointer]:
+          - generic [ref=f23e251]: jpeg
+          - generic [ref=f23e253]:
+            - generic [ref=f23e254]: photo-1018.jpg
+            - generic [ref=f23e255]: 722 KB
+    - complementary [ref=f23e256]:
+      - generic [ref=f23e257]:
+        - paragraph [ref=f23e258]: Applies to 4 files
+        - generic [ref=f23e260]:
+          - generic [ref=f23e261]:
+            - generic [ref=f23e262]: keep under
+            - button "900 KB" [ref=f23e263] [cursor=pointer]
+            - button "Common limits" [ref=f23e264] [cursor=pointer]
+          - paragraph [ref=f23e267]: JPEG · native size · metadata stripped
+        - generic [ref=f23e268]:
+          - generic [ref=f23e269]: "2.85"
+          - generic [ref=f23e270]: MB total
+          - generic [ref=f23e271]: "-85%"
+        - generic [ref=f23e272]: from 19.2 MB across 4 files
+        - generic [ref=f23e274]:
+          - generic [ref=f23e275]: measured 4 of 4
+          - generic [ref=f23e276]: all inside
+      - generic [ref=f23e277]:
+        - button "Save all 4" [ref=f23e278] [cursor=pointer]
+        - paragraph [ref=f23e279]: written beside each original, never over it

@@ -1,0 +1,36 @@
+- generic [ref=e3]:
+  - banner [ref=e4]:
+    - generic [ref=e5]: filesmith
+  - generic [ref=e10]:
+    - generic [ref=e12]:
+      - heading "Drop a file" [level=1] [ref=e13]
+      - paragraph [ref=e14]: Images and PDFs. Everything is measured and re-encoded on this machine, never uploaded.
+      - generic [ref=e15]:
+        - button "Choose a file" [ref=e16] [cursor=pointer]
+        - generic [ref=e17]:
+          - text: or paste with
+          - generic [ref=e18]: V
+      - generic [ref=e21]:
+        - paragraph [ref=e22]: Try one
+        - generic [ref=e23]:
+          - button "fjord.jpg 1.1 MB · 3200 × 2133" [ref=e24] [cursor=pointer]:
+            - generic [ref=e26]: fjord.jpg
+            - generic [ref=e27]: 1.1 MB · 3200 × 2133
+          - button "ridgeline.jpg 1.5 MB · 3200 × 2133" [ref=e28] [cursor=pointer]:
+            - generic [ref=e30]: ridgeline.jpg
+            - generic [ref=e31]: 1.5 MB · 3200 × 2133
+          - button "harbour.jpg 740 KB · 3200 × 2133" [ref=e32] [cursor=pointer]:
+            - generic [ref=e34]: harbour.jpg
+            - generic [ref=e35]: 740 KB · 3200 × 2133
+    - generic [ref=e36]:
+      - generic [ref=e37]: Saved limits
+      - generic [ref=e38]:
+        - button "Grant portal PDF · 2 MB · 300 DPI" [ref=e39] [cursor=pointer]:
+          - generic [ref=e40]: Grant portal
+          - generic [ref=e41]: PDF · 2 MB · 300 DPI
+        - button "Email any · 25 MB" [ref=e45] [cursor=pointer]:
+          - generic [ref=e46]: Email
+          - generic [ref=e47]: any · 25 MB
+        - button "ID scan JPEG · 500 KB" [ref=e51] [cursor=pointer]:
+          - generic [ref=e52]: ID scan
+          - generic [ref=e53]: JPEG · 500 KB

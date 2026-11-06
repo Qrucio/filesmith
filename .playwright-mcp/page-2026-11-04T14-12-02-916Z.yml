@@ -1,0 +1,83 @@
+- generic [ref=f44e3]:
+  - banner [ref=f44e4]:
+    - generic [ref=f44e5]: filesmith
+    - navigation [ref=f44e119]:
+      - generic [ref=f44e120]:
+        - button "fjord-export.png" [ref=f44e121] [cursor=pointer]
+        - button "Close fjord-export.png" [ref=f44e127] [cursor=pointer]
+      - button "Add file" [ref=f44e131] [cursor=pointer]
+    - generic [ref=f44e133]:
+      - generic [ref=f44e134]: 493 KB on the bench
+      - generic [ref=f44e135]:
+        - button "Single file" [ref=f44e136] [cursor=pointer]
+        - button "All files" [ref=f44e138] [cursor=pointer]
+  - generic [ref=f44e142]:
+    - generic [ref=f44e143]:
+      - generic:
+        - generic: 3200 × 2133
+        - generic: 6.8 MP
+        - generic: image
+      - button "loupe" [ref=f44e146] [cursor=pointer]
+      - generic [ref=f44e154]:
+        - generic [ref=f44e161]: source
+        - generic [ref=f44e162]: jpg
+    - complementary [ref=f44e163]:
+      - generic [ref=f44e164]:
+        - generic [ref=f44e165]:
+          - heading "fjord-export.png" [level=2] [ref=f44e167]
+          - paragraph [ref=f44e168]: JPEG · 3200 × 2133
+        - button "Close file" [ref=f44e169] [cursor=pointer]
+      - generic [ref=f44e174]:
+        - generic [ref=f44e175]:
+          - generic [ref=f44e176]:
+            - generic [ref=f44e177]: "12.1"
+            - generic [ref=f44e178]: MB
+          - generic [ref=f44e181]:
+            - generic [ref=f44e182]: "493"
+            - generic [ref=f44e183]: KB
+          - generic [ref=f44e184]: "-96%"
+        - generic [ref=f44e211]:
+          - generic [ref=f44e212]: "0"
+          - generic [ref=f44e213]: 12.1 MB
+      - generic [ref=f44e215]:
+        - generic [ref=f44e217]:
+          - generic [ref=f44e218]: keep under
+          - button "500 KB" [ref=f44e219] [cursor=pointer]
+          - button "Common limits" [ref=f44e220] [cursor=pointer]
+        - paragraph [ref=f44e223]:
+          - generic [ref=f44e224]: 26% quality
+          - text: at
+          - generic [ref=f44e225]: 3200 px
+          - text: . Detail is gone at this size.
+        - generic [ref=f44e226]:
+          - paragraph [ref=f44e227]: Holding 500 KB costs this image real detail.
+          - button "drop the limit" [ref=f44e228] [cursor=pointer]
+      - generic [ref=f44e230]:
+        - generic [ref=f44e232]: artifacted
+        - generic [ref=f44e233]: 26.1 dB
+      - generic [ref=f44e235]:
+        - paragraph [ref=f44e238]: fine detail
+        - paragraph [ref=f44e241]: smooth gradient
+      - generic [ref=f44e244]:
+        - button "format JPEG" [ref=f44e245] [cursor=pointer]:
+          - generic [ref=f44e246]: format
+          - generic [ref=f44e247]: JPEG
+        - button "size native" [ref=f44e248] [cursor=pointer]:
+          - generic [ref=f44e249]: size
+          - generic [ref=f44e250]: native
+        - button "quality 26%" [ref=f44e251] [cursor=pointer]:
+          - generic [ref=f44e252]: quality
+          - generic [ref=f44e253]: 26%
+        - button "meta stripped" [ref=f44e254] [cursor=pointer]:
+          - generic [ref=f44e255]: meta
+          - generic [ref=f44e256]: stripped
+      - generic [ref=f44e258]:
+        - generic [ref=f44e259]: size against quality
+        - generic [ref=f44e260]: 493 KB at 26%
+      - generic [ref=f44e267]:
+        - generic [ref=f44e268]:
+          - generic [ref=f44e269]: fjord-export.optimized.jpg · 493 KB
+          - generic [ref=f44e270]: staged
+        - generic [ref=f44e271]:
+          - button "Save" [ref=f44e272] [cursor=pointer]
+          - button "Copy" [ref=f44e273] [cursor=pointer]
