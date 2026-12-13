@@ -1,32 +1,59 @@
-# React + TypeScript + Vite
+# Filesmith
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Filesmith compresses still images and PDFs in your browser. Drop a file, paste a screenshot or choose a batch. An automatic result is prepared immediately. Only Download and Copy send that result to disk or the clipboard.
 
-Currently, two official plugins are available:
+## Using the workbench
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- Set a per-file limit such as `500 KB` or `1.5 MB`. One KB is 1,000 bytes and one MB is 1,000,000 bytes. Filesmith checks the actual encoded bytes before enabling download. If you need fixed pixel dimensions, turn off **Allow resizing to fit**.
+- Choose JPEG, PNG, WebP or AVIF for images. The longest side is a maximum in pixels. Aspect ratio is preserved and small images are never enlarged. Single-canvas image conversions fit within 16,777,216 pixels and 16,384 pixels per side. Auto PNG and explicit WebP exports can process larger images in strips up to 40 megapixels. WebP limits each side to 16,383 pixels. If memory is insufficient, Filesmith retries at a smaller size only when resizing is allowed. Filesmith shows when it scales an image to fit and blocks resizing when dimensions are locked. JPEG uses a white background for transparency. Animated files are rejected.
+- Auto keeps the original when compression would save no space or the file already meets the size limit. This includes WebP inputs. Auto can convert WebP photos to JPEG and WebP graphics or transparent images to PNG when that saves space. To convert regardless of size, select the desired format. Only an explicit WebP selection or preset creates a new WebP file. Auto keeps AVIF and can convert opaque photographic PNGs to JPEG. Large PNG artwork can use an indexed PNG with up to 256 colors at full resolution. This reduction is lossy. Filesmith reports the palette size and falls back to full color when the image needs more colors or alpha levels. Select PNG to avoid automatic palette reduction. At native size, PNG optimization can preserve 16-bit samples and RGB values under transparent pixels. Resizing and format changes use 8-bit sRGB. The result flags detected profile and bit-depth changes. Clear the limit for manual quality control. The comparison slider, magnifier and amplified difference view help check the result. PSNR samples the image at output resolution, so it measures compression error separately from resizing.
+- **Automatic** is the default PDF mode. It packs document structure, shares duplicate font, image and color profile data, packs diagrams into exact palettes and compresses eligible embedded photos and scans while keeping searchable text, vector graphics, links and standard form fields. Resolution is a cap on optimized images. A size limit uses automatic quality and tries lossless compression first.
+- **Advanced** contains PDF mode, quality and resolution settings. **Lossless** rewrites PDF structure and compresses eligible streams without reducing image quality. **Rasterize** turns each page into a JPEG inside a new PDF. Choose it only if losing search, selection, links, form controls and other interactive features is acceptable. A small size limit never activates this mode automatically. If the image-only copy would be at least as large as its source, Filesmith discards it and uses the lossless result or the original.
+- Automatic and Lossless keep the original byte-for-byte when it already fits or the rewrite would be larger. If a requested limit is unreachable, increase it or split the document. Export an unlocked, unsigned copy before rewriting encrypted documents or PDFs with signature fields. XFA forms require a static copy.
+- PDF optimization retains document metadata and may keep embedded files and actions. Use a separate redaction or sanitization tool for sensitive content. For standalone images, select **Always re-encode** to strip metadata even when the original fits.
+- Edit the output filename before downloading. The archive icon saves a single file as a ZIP. Batch ZIPs include ready files, disambiguate duplicate names and exclude errors. Standard ZIP limits apply (under 4 GiB and up to 65,535 entries).
+- Individual settings override later batch edits. Reset a file to rejoin the batch. **Presets** stores named settings in local browser storage. Files and previews are held for the session and aren't uploaded or saved in local storage.
 
-## React Compiler
+Press **?** for shortcuts. Use **L** for the magnifier, hold **Space** for differences, use **↑** and **↓** to switch files and press **Enter** to download. Clipboard copy writes PNG pixels, regardless of export format. Clipboard access requires localhost or HTTPS and browser permission.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Development
 
-## Expanding the Oxlint configuration
+Use Node 22.13+ or a current Node 24 release and npm.
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```sh
+npm ci
+npm run dev
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+`npm run build` type-checks and creates the static site in `dist/`. Serve it at the site root with JavaScript modules, workers and WebAssembly enabled. The PDF.js worker, character maps, fonts, color profiles and codecs are served locally. PDF.js, QPDF and the heavier image codecs load on demand.
+
+Open `/?demo=1&limit=500kb` for a single sample or `/?demo=batch&limit=900kb` for a mixed batch. Run `node scripts/sample-previews.mjs` after replacing the sample assets.
+
+## Verification
+
+```sh
+npm run lint
+npm test
+npx playwright install chromium firefox webkit
+npm run test:e2e
+```
+
+The browser suite builds the app, serves it on loopback and checks the downloaded files. Use `npm run test:e2e -- --project=chromium` to run one engine. Set `PLAYWRIGHT_CHANNEL=chrome` to use an installed Chrome. The clipboard permission and readback test runs in Chromium.
+
+## Implementation
+
+React and TypeScript handle the workbench. File routing uses the input signature. Image jobs run in cancellable workers using OffscreenCanvas, native lossy WebP encoding where available and lazy jSquash codecs for MozJPEG, AVIF, OxiPNG and WebP. JPEG encoding uses MozJPEG both with and without a size limit. If removing JPEG comments and XMP alone saves at least 10% in Auto or meets the limit, Filesmith can reuse the original compressed image data, EXIF and ICC profile. Always re-encode bypasses that shortcut. When the first attempt saves less than 10%, Auto can search for higher quality within that target while preserving the chosen dimensions. Byte estimates never trigger further resizing until the largest allowed encode is checked. The batch queue runs at most two conversions concurrently and schedules known large files individually. ZIP creation uses fflate and reads bounded slices of each file.
+
+The classifier samples unscaled tiles so thumbnail interpolation cannot turn a flat palette into thousands of colors. Large areas of identical pixels help identify screenshots with antialiased text. For graphics, explicit JPEG exports use 4:4:4 chroma sampling, and WebP defaults to lossless encoding when the budget permits. WebP at 100% requests lossless encoding of the rendered pixels. Small AVIFs use a higher-effort encode when no byte limit is set.
+
+### PDF processing
+
+Automatic and Lossless run QPDF WebAssembly in a dedicated worker. A rewrite removes unreachable objects and compresses eligible streams. A secondary pdf-lib pass packs dictionaries into PDF 1.7 object streams, recompresses lightly compressed page instructions and shares exact copies of font programs, Unicode maps, Type 3 glyph streams, ICC profiles and eligible image XObjects. It checks both stream dictionaries and bytes. It runs on QPDF rewrites up to 32 MiB with classic tables or supported compressed cross-reference streams. It skips PDF 2.0, output intents and permission dictionaries. Compressed object tables have a 16 MiB inflation budget. QPDF reopens the smaller candidate before it is accepted.
+
+Simple Flate-compressed RGB and grayscale diagrams can use indexed color if every sample is exactly representable and the palette saves space. Rows use 1, 2, 4 or 8 bits per pixel. The optimizer skips custom decode parameters, masks and interpolated images. It inspects at most 16 MiB of raw data per diagram and 32 MiB per document. No page rasterization is needed for this step.
+
+Automatic inspects placement matrices across pages and nested forms, using the largest recorded placement of a shared image. Annotation appearances and tiling patterns are outside the placement scan. Check those details if a page photo is reused in either place. It targets 8-bit RGB and grayscale JPEGs and photographic sample streams, including images with matching RGB or grayscale ICC profiles. The original PDF profile stays attached. Unsupported color spaces, masks, nonidentity decode arrays and very small images are left to lossless processing. JPEGs up to 64 megapixels can use native scaled decoding, including images with supported Adobe color transforms. Raw sample decoding is capped at 24 megapixels. Both paths accept source images up to 16,384 pixels per side. Larger images and images that cannot be safely decoded stay unchanged. MozJPEG handles full-resolution images and preserves grayscale as a single channel. Resized RGB images use the native JPEG encoder.
+
+PDF canvases are bounded to 16,777,216 pixels and 16,384 pixels per side. Automatic scales oversized images to fit. Rasterize checks every page and uses the highest whole-number DPI within these bounds and the selected resolution. The result shows the adjusted resolution. Page dimensions in points stay unchanged.
+
+The byte budget includes PDF structure. A retry reads the original samples again, and the automatic fit stops at 72 DPI or the highest safe native resolution if lower, with a minimum quality setting of 35%. PDF.js reopens the result, checks the page count and renders the first preview from the output. Further previews load on demand. Only Rasterize renders every page and rebuilds the PDF. Changing settings or removing a file cancels obsolete work. Memory use still depends on the source file and decoded image sizes.

@@ -1,0 +1,117 @@
+.home {
+  flex: 1; display: flex; flex-direction: column;
+  width: min(960px, 100% - 96px); margin: 0 auto;
+}
+.welcome { margin: auto 0; padding: 44px 0 36px; }
+.dropzone {
+  isolation: isolate; position: relative; cursor: pointer; text-align: center;
+  min-height: clamp(412px, 53vh, 620px); padding: 36px 24px 64px;
+  display: flex; flex-direction: column; justify-content: center; align-items: center;
+  border-radius: 18px; background: var(--stage);
+  transition: background-color .25s var(--ease);
+}
+.dropzone::before, .dropzone::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; z-index: -1;
+}
+.dropzone::before {
+  background: radial-gradient(var(--dots) 1px, transparent 1.15px) center / 20px 20px;
+  mask-image: radial-gradient(ellipse, #0001 10%, #000 80%);
+}
+.dropzone::after {
+  border: 1px dashed var(--edge); transition: border-color .2s;
+}
+.corner {
+  position: absolute; width: 14px; height: 14px; color: var(--soft);
+  background: linear-gradient(currentColor 0 0) center / 100% 1px no-repeat,
+    linear-gradient(currentColor 0 0) center / 1px 100% no-repeat;
+}
+.tl, .tr { top: 16px; } .bl, .br { bottom: 16px; }
+.tl, .bl { left: 16px; } .tr, .br { right: 16px; }
+.folder {
+  width: 162px; aspect-ratio: 180 / 134; position: relative; margin: 12px 0 24px;
+  filter: drop-shadow(0 12px 10px #0003);
+  animation: unpack .5s var(--ease);
+}
+.folder svg { position: absolute; inset: 0; width: 100%; }
+.folder-flap { filter: drop-shadow(0 -1px 3px #65330750); transform-origin: bottom; transition: transform .35s var(--ease); }
+.paper, .print {
+  position: absolute; border-radius: 5px; transform-origin: center bottom;
+  box-shadow: 0 0 0 1px #0001, 1px 4px 8px #0003; transition: transform .38s var(--ease);
+}
+.paper {
+  right: 13%; bottom: 23%; width: 43%; height: 76%; padding: 9% 6% 0;
+  background: #fefaf2; transform: rotate(12deg);
+}
+.paper span {
+  display: block; width: fit-content; margin: -1px 0 6px auto;
+  font: 650 9px "IBM Plex Sans", sans-serif; padding: 1px 5px; background: #d95343; border-radius: 3px; color: white;
+}
+.paper i { display: block; height: 3px; margin: 4px 0; background: #cac4ba; border-radius: 1px; }
+.print {
+  left: 17%; bottom: 27%; width: 55%; height: 66%; object-fit: cover;
+  border: 4px solid #f9faf6; transform: rotate(-12deg);
+}
+@keyframes unpack { from { transform: translateY(6px) rotate(-4deg); opacity: .3; } }
+.dropzone:is(:hover,:focus-within,.dragging) .print { transform: translate(-3px,-6px) rotate(-16deg); }
+.dropzone:is(:hover,:focus-within,.dragging) .paper { transform: translate(3px,-6px) rotate(16deg); }
+.dropzone:is(:hover,:focus-within,.dragging) .folder-flap { transform: scaleY(.94); }
+.dropzone.dragging { background: color-mix(in srgb, var(--accent) 8%, var(--stage)); }
+.dropzone.dragging::after { border-color: var(--accent); }
+.dropzone.dragging .corner { color: var(--accent); }
+.dropzone h1 { font-weight: 560; font-size: clamp(34px, 3vw, 42px); line-height: 1.12; letter-spacing: -.045em; }
+.dropzone p { color: var(--muted); font-size: 16px; margin-top: 10px; }
+.pick-row, .pick-row span, .supported, .home footer, .sample small { display: flex; align-items: center; }
+.pick-row { gap: 18px; margin-top: 28px; }
+.pick-row span { color: var(--soft); }
+.pick-row kbd:first-child { margin-left: 8px; }
+.choose.primary { height: 46px; padding: 0 22px; border-radius: 9px; font-size: 16px; }
+.supported { position: absolute; bottom: 24px; font: 400 12px var(--mono); color: var(--soft); gap: 12px; }
+.home b { border-radius: 50%; width: 3px; height: 3px; background: currentColor; opacity: .65; }
+.samples { margin-top: 24px; }
+.samples .quiet { font-size: 13px; }
+.samples-grid { margin-top: 10px; display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 14px; }
+.sample {
+  border: 1px solid var(--line); border-radius: 12px; padding: 12px; gap: 10px;
+  background: var(--stage); text-align: left; justify-content: flex-start; min-width: 0;
+}
+.sample:hover:not(:disabled) { border-color: var(--edge); background: var(--panel); }
+.sample-wave { display:flex; align-items:center; justify-content:center; gap:1px; background: #322133; }
+.sample-wave i { width: 2px; border-radius: 2px; background: #ffb67a; }
+.sample img, .sample-wave { flex: none; width: 52px; height: 48px; object-fit: cover; border-radius: 5px; }
+.sample > svg { margin-left: auto; color: var(--soft); transition: transform .2s var(--ease); }
+.sample:hover > svg { color: var(--ink); transform: translate(1px,-1px); }
+.sample span { overflow: hidden; }
+.sample strong { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 14px; font-weight: 500; }
+.sample small { color: var(--soft); margin-top: 4px; font: 12px var(--mono); gap: 8px; white-space: nowrap; }
+.home footer { margin: 0 auto 26px; justify-content: center; font-size: 13px; color: var(--soft); gap: 8px; }
+@media (max-width: 940px) {
+  .home { width: calc(100% - 48px); }
+  .sample { padding: 12px; gap: 10px; }
+  .samples-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .sample img, .sample-wave { width: 52px; height: 44px; }
+  .samples-grid { gap: 8px; }
+}
+@media (max-width: 740px) {
+  .home { width: calc(100% - 32px); max-width: 580px; }
+  .welcome { padding: 24px 0; }
+  .samples { margin-top: 16px; }
+  .samples-grid { grid-template-columns: 1fr; margin-top: 6px; }
+  .sample { padding: 10px 14px 10px 10px; gap: 14px; }
+  .sample img, .sample-wave { width: 56px; height: 40px; }
+  .sample small { margin-top: 2px; }
+  .dropzone { padding: 28px 16px 60px; min-height: 370px; }
+  .folder { width: 124px; margin: 8px 0 20px; }
+  .paper span { font-size: 7px; }
+  .dropzone p { font-size: 15px; max-width: 270px; }
+  .pick-row { margin-top: 22px; }
+  .pick-row span { display: none; }
+  .supported { font-size: 11px; gap: 6px; bottom: 18px; }
+  .home footer { font-size: 12px; margin-bottom: 20px; }
+}
+@media (max-height: 750px) and (min-width: 741px) {
+  .welcome { padding: 24px 0; }
+  .folder { width: 130px; margin: 0 0 16px; }
+  .dropzone { min-height: 360px; }
+  .samples { margin-top: 16px; }
+  .home footer { margin-bottom: 16px; }
+}

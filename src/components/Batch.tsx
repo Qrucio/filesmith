@@ -1,283 +1,274 @@
-import { ChevronDown, FileText, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { Doc, Settings } from "../lib/types";
-import { bytes, deltaPct, formatLabel, parseSize, splitBytes } from "../lib/format";
-import { verdictLabel } from "../lib/image";
-import { CEILINGS } from "../state/useWorkbench";
-import { Dot } from "./Bits";
+import { Archive, AudioLines, ChevronRight, Download, File, PinOff, X } from "lucide-react";
+import { outputFormat, outputName } from "../lib/conversion";
+import { download, zipFiles } from "../lib/export";
+import { timecode } from "../lib/audio-edits";
+import { bytes, change, formatLabel } from "../lib/format";
+import type { Doc, Preferences } from "../lib/types";
+import { Controls } from "./Controls";
 
 interface Props {
   docs: Doc[];
-  activeId: string | null;
-  baseline: Settings;
-  onAll: (patch: Partial<Settings>) => void;
+  baseline: Preferences;
+  updateAll: (preferences: Preferences, includePinned?: boolean) => void;
+  onReset: (id: string) => void;
   onSelect: (id: string) => void;
-  onSaveAll: () => void;
-  onAdd: () => void;
+  onSave: (doc: Doc) => void;
+  onRemove: (id: string) => void;
+  onClear: () => void;
 }
 
-const COLS = "grid-cols-[32px_minmax(0,1fr)_96px_96px_64px_120px]";
+export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, onClear, onReset }: Props) {
+  const [archive, setArchive] = useState<{ version: string; count?: number; error?: string }>();
+  const [clearing, setClearing] = useState<string>();
+  const version = docs.map((d) => d.id + "." + d.revision).join(",");
+  const { count, error } = archive?.version === version ? archive : {};
+  const ids = docs.map((d) => d.id).join(",");
+  const confirm = clearing === ids;
+  const abort = useRef<AbortController | null>(null);
+  const ready = docs.filter((d) => d.result && !d.result.blockedReason);
+  const pending = docs.filter((d) => !d.result && !d.error).length;
+  const pinned = docs.filter((d) => d.pinned).length;
+  const input = ready.reduce((n, d) => n + d.file.size, 0);
+  const output = ready.reduce((n, d) => n + d.result!.blob.size, 0);
+  const unchanged = ready.filter((d) => d.result?.original).length;
+  const failed = docs.length - ready.length - pending;
+  useEffect(() => {
+    return () => abort.current?.abort();
+  }, [version]);
 
-export function Batch({ docs, activeId, baseline, onAll, onSelect, onSaveAll, onAdd }: Props) {
-  const measured = docs.filter((d) => d.measure?.state === "measured" || d.measure?.state === "exempt").length;
-  const totalIn = docs.reduce((n, d) => n + d.size, 0);
-  const totalOut = docs.reduce((n, d) => n + (d.measure?.bytes ?? d.size), 0);
-  const blocked = docs.filter((d) => d.measure?.state === "blocked").length;
-  const out = splitBytes(totalOut);
+  async function saveAll() {
+    const controller = new AbortController();
+    abort.current = controller;
+    setArchive({ version, count: 0 });
+    try {
+      const entries = ready.map((doc) => ({ name: outputName(doc), blob: doc.result!.blob }));
+      const zip = await zipFiles(entries, controller.signal, (n) => setArchive({ version, count: n }));
+      if (!controller.signal.aborted) {
+        download(zip, "filesmith.zip");
+        setArchive(undefined);
+      }
+    } catch (err) {
+      if (!controller.signal.aborted)
+        setArchive({
+          version,
+          error: err instanceof Error ? err.message : "Couldn't create archive. Download files individually.",
+        });
+    } finally {
+      if (controller.signal.aborted && abort.current === controller) {
+        setArchive((prev) => (prev?.version === version && prev.count !== undefined ? undefined : prev));
+      }
+    }
+  }
 
   return (
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
-      <div className="flex min-h-full flex-col">
-        <div
-          className={`sticky top-0 z-10 grid h-9 shrink-0 items-center gap-3 border-b border-line bg-paper px-6 ${COLS}`}
-        >
-          <span className="tag">#</span>
-          <span className="tag">file</span>
-          <span className="tag text-right">in</span>
-          <span className="tag text-right">out</span>
-          <span className="tag text-right">change</span>
-          <span className="tag pl-2">verdict</span>
+    <main className="workspace batch">
+      <section className="list">
+        <div className="line list-heading">
+          <h1>{docs.length} files</h1>
+          {confirm ? (
+            <div className="line">
+              <button className="quiet" onClick={() => setClearing(undefined)}>
+                Cancel
+              </button>
+              <button className="secondary bad" onClick={onClear}>
+                Remove all files
+              </button>
+            </div>
+          ) : (
+            <button className="quiet" onClick={() => setClearing(ids)}>
+              Clear all
+            </button>
+          )}
         </div>
-
-        {docs.map((d, i) => {
-          const m = d.measure;
-          const measuring = !m || m.state === "estimating" || m.state === "idle";
-          const size = m?.bytes ?? d.size;
-          const delta = deltaPct(d.size, size);
-          const tone =
-            m?.verdict === "indistinguishable"
-              ? "good"
-              : m?.verdict === "softened"
-                ? "warn"
-                : m?.verdict === "artifacted"
-                  ? "bad"
-                  : "idle";
-          const thumb = d.kind === "pdf" ? d.thumb : d.measure?.url ?? d.url;
+        <div className="file-row columns">
+          <span>File</span>
+          <span>Size</span>
+          <span>Result</span>
+        </div>
+        {docs.map((d) => {
+          const outSize = d.result ? (d.result.blockedBytes ?? d.result.blob.size) : 0;
+          const blocked = d.error || d.result?.blockedReason;
           return (
-            <button
-              key={d.id}
-              onClick={() => onSelect(d.id)}
-              className={`grid h-14 w-full shrink-0 items-center gap-3 border-b border-line/60 px-6 text-left transition-colors duration-150 ${COLS} ${
-                d.id === activeId ? "bg-raise" : "hover:bg-raise/50"
-              }`}
-            >
-              <span className="num text-[10px] text-ink-3">{String(i + 1).padStart(2, "0")}</span>
-              <span className="flex min-w-0 items-center gap-2.5">
-                <span className="relative block h-7 w-10 shrink-0 overflow-hidden rounded-[2px] border border-line bg-bench">
-                  {thumb ? (
-                    <img src={thumb} alt="" draggable={false} className="h-full w-full object-cover opacity-85" />
-                  ) : d.kind === "pdf" ? (
-                    <FileText
-                      size={14}
-                      strokeWidth={1.5}
-                      className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-ink-3"
-                    />
-                  ) : null}
-                </span>
-                <span className="truncate text-[14px] text-ink">{d.name}</span>
-              </span>
-              <span className="num text-right text-[12px] text-ink-3">{bytes(d.size)}</span>
-              <span className="num text-right text-[12px] text-ink">{measuring ? "···" : bytes(size)}</span>
-              <span
-                className="num text-right text-[12px]"
-                style={{ color: delta < 0 ? "var(--color-good)" : "var(--color-ink-3)" }}
-              >
-                {measuring || delta === 0 ? "" : `${delta}%`}
-              </span>
-              <span className="flex items-center gap-1.5 pl-2">
-                {d.measure?.state === "blocked" ? (
-                  <span className="text-[12px] whitespace-nowrap text-bad">over limit</span>
+          <div key={d.id} className="file-row">
+            <button className="file-info" onClick={() => onSelect(d.id)} title={`Edit ${d.file.name}`}>
+              {d.kind === "audio" ? (
+                <AudioLines className="audio-tile" size={22} />
+              ) : d.info ? (
+                <img alt="" src={d.info.thumb} />
+              ) : (
+                <File size={20} />
+              )}
+              <span>
+                <strong className="truncate">{d.file.name}</strong>
+                {blocked ? (
+                  <small className="bad">{blocked}</small>
                 ) : (
-                  <>
-                    <Dot tone={tone} />
-                    <span className="truncate text-[12px] text-ink-2">
-                      {measuring ? "measuring" : verdictLabel(m!.verdict)}
-                    </span>
-                  </>
+                  <small>
+                    {d.result
+                      ? d.result.original
+                        ? "Original"
+                        : formatLabel(outputFormat(d))
+                      : d.progress || "Waiting…"}
+                    {d.result && <span className="mobile-bytes"> · {bytes(outSize)}</span>}
+                    {d.result && !d.result.original && (
+                      <span className="row-dim">
+                        {" "}
+                        ·{" "}
+                        {d.result.audio
+                          ? timecode(d.result.audio.duration, 1)
+                          : d.kind === "image"
+                            ? `${d.result.width} × ${d.result.height}`
+                            : d.pdfEdits?.length
+                              ? d.pdfEdits.some((e) => e.type === "redact")
+                                ? "Redacted"
+                                : "Edited"
+                              : d.result.pdfMode === "raster"
+                                ? "Image-only"
+                                : d.result.imagesOptimized
+                                  ? "Optimized"
+                                  : "Lossless"}
+                      </span>
+                    )}
+                    {d.result?.resizeReason && <span className="warning"> · Resized</span>}
+                    {d.pinned && " · Custom"}
+                  </small>
                 )}
               </span>
+              <ChevronRight size={14} />
             </button>
-          );
-        })}
-
-        {/* one constraint for the whole bench, and the sum it produces */}
-        <div className="shrink-0 border-b border-line px-6 py-4">
-          <div className="flex flex-wrap items-center gap-x-10 gap-y-4">
-            <div className="min-w-[210px]">
-              <p className="tag">applies to {docs.length} files</p>
-              <div className="mt-2">
-                <SharedConstraint baseline={baseline} onAll={onAll} />
-              </div>
-            </div>
-
-            <div className="flex items-baseline gap-2">
-              <span className="num text-[24px] leading-none tracking-[-0.03em] text-ink">{out.value}</span>
-              <span className="num text-[12px] text-ink-3">{out.unit} total</span>
-            </div>
-
-            <div className="num text-[12px] leading-[1.6] text-ink-3">
-              <div className="text-good">{deltaPct(totalIn, totalOut)}% smaller</div>
-              <div>
-                from {bytes(totalIn)} across {docs.length} files
-              </div>
-            </div>
-
-            <div className="ml-auto flex items-center gap-5">
-              <div className="num text-right text-[12px] leading-[1.6] text-ink-3">
-                <div>
-                  measured {measured} of {docs.length}
-                </div>
-                <div className={blocked > 0 ? "text-bad" : measured === docs.length ? "text-good" : ""}>
-                  {blocked > 0
-                    ? `${blocked} over the limit`
-                    : measured === docs.length
-                      ? "all inside"
-                      : "checking"}
-                </div>
-              </div>
+            <span className="row-size">
+              {d.result && (outSize < d.file.size || d.result.blockedReason) && (
+                <span>{bytes(d.file.size)} → </span>
+              )}
+              {d.result ? bytes(outSize) : "—"}
+            </span>
+            <span
+              className={
+                d.result?.blockedReason
+                  ? "bad"
+                  : d.result && outSize < d.file.size
+                    ? "good"
+                    : ""
+              }
+            >
+              {!d.result
+                ? "—"
+                : d.result.blockedReason
+                  ? outSize < d.file.size
+                    ? change(d.file.size, outSize)
+                    : "Over limit"
+                  : d.result.original
+                    ? "Unchanged"
+                    : outSize < d.file.size
+                      ? change(d.file.size, outSize)
+                      : d.pdfEdits?.length || d.timeline?.past.length
+                        ? "Edited"
+                        : d.kind !== "pdf" && outputFormat(d) !== (d.info?.audio?.format ?? d.info?.sourceFormat)
+                          ? "Converted"
+                          : "Re-encoded"}
+            </span>
+            <div className="row-actions">
+              {d.pinned && (
+                <button
+                  className="icon"
+                  aria-label={`Reset ${d.file.name} to batch settings`}
+                  title="Use batch settings"
+                  onClick={() => onReset(d.id)}
+                >
+                  <PinOff />
+                </button>
+              )}
               <button
-                onClick={onSaveAll}
-                className="flex h-9 items-center rounded-[6px] bg-ink px-4 text-[14px] font-medium text-paper transition-colors duration-150 hover:bg-white"
+                className="icon"
+                disabled={!d.result || !!d.result.blockedReason}
+                title={`Download ${d.file.name}`}
+                aria-label={`Download ${d.file.name}`}
+                onClick={() => onSave(d)}
               >
-                Save all {docs.length}
+                <Download />
+              </button>
+              <button
+                className="icon"
+                title="Remove file"
+                aria-label={`Remove ${d.file.name}`}
+                onClick={() => onRemove(d.id)}
+              >
+                <X />
               </button>
             </div>
           </div>
-        </div>
-
-        <div className="shrink-0 px-6 pb-5 pt-5">
-          <div className="flex items-baseline justify-between">
-            <p className="tag">what comes out</p>
-            <span className="num text-[12px] text-ink-3">
-              {docs.length} files · {bytes(totalOut)}
-            </span>
+          );
+        })}
+      </section>
+      <aside className="inspector">
+        <div className="inspector-body">
+          <div className="result" role="status">
+            <div className="line">
+              <h2>
+                {ready.length} of {docs.length} ready
+              </h2>
+              {!!failed && <span className="warning">{failed} excluded</span>}
+            </div>
+            <div className="size-meter">
+              <i style={{ transform: `scaleX(${ready.length / docs.length})` }} />
+            </div>
+            {input > 0 && (
+              <p>
+                {output < input
+                  ? `${bytes(input)} → ${bytes(output)} · ${change(input, output)}`
+                  : `${bytes(output)} total`}
+                {unchanged > 0 && ` · ${unchanged} unchanged`}
+              </p>
+            )}
           </div>
-          <div className="mt-2 grid grid-cols-[repeat(auto-fit,minmax(208px,1fr))] gap-2">
-            {docs.map((d) => {
-              const measuring = !d.measure || d.measure.state === "estimating" || d.measure.state === "idle";
-              const src = d.kind === "pdf" ? d.thumb : d.measure?.url ?? d.url;
-              return (
-                <button key={d.id} onClick={() => onSelect(d.id)} className="group text-left">
-                  <div className="relative aspect-[16/10] overflow-hidden rounded-[4px] border border-line bg-bench">
-                    {src ? (
-                      <img
-                        src={src}
-                        alt=""
-                        draggable={false}
-                        className="h-full w-full object-cover opacity-90 transition-opacity duration-150 group-hover:opacity-100"
-                      />
-                    ) : null}
-                    {measuring && (
-                      <div className="absolute inset-0 flex items-center justify-center bg-paper/40">
-                        <span className="num text-[12px] text-ink-2">···</span>
-                      </div>
-                    )}
-                    <span className="num absolute left-1.5 top-1.5 rounded-[3px] bg-paper/75 px-1 py-0.5 text-[10px] text-ink-2">
-                      {d.kind === "pdf" ? "pdf" : d.settings.format}
-                    </span>
-                    <span className="num absolute bottom-1.5 right-1.5 rounded-[3px] bg-paper/80 px-1 py-0.5 text-[10px] text-ink">
-                      {measuring ? "···" : bytes(d.measure?.bytes ?? d.size)}
-                    </span>
-                  </div>
-                  <div className="mt-1.5">
-                    <span className="block truncate text-[12px] text-ink-2">{d.name}</span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* the bench keeps taking files, so the rest of the page is a target */}
-        <div className="flex min-h-[150px] flex-1 px-6 pb-6">
-          <button
-            onClick={onAdd}
-            className="group flex w-full flex-1 flex-col items-center justify-center gap-2 rounded-[4px] border border-dashed border-line-strong/60 text-ink-3 transition-colors duration-150 hover:border-line-strong hover:text-ink-2"
-          >
-            <Plus size={14} strokeWidth={1.5} />
-            <span className="text-[14px] text-ink-2">Drop more files</span>
-            <span className="num text-[12px]">PNG · JPEG · WebP · AVIF · PDF</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function SharedConstraint({ baseline, onAll }: { baseline: Settings; onAll: (p: Partial<Settings>) => void }) {
-  const [menu, setMenu] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
-  const ref = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (editing) ref.current?.select();
-  }, [editing]);
-
-  const commit = () => {
-    const parsed = parseSize(draft);
-    if (parsed && parsed > 0) onAll({ ceiling: parsed });
-    setEditing(false);
-  };
-
-  return (
-    <div className="relative">
-      <div className="flex flex-wrap items-baseline gap-x-2 text-[14px] text-ink-2">
-        <span>keep under</span>
-        {editing ? (
-          <input
-            ref={ref}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onBlur={commit}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") commit();
-              if (e.key === "Escape") setEditing(false);
-            }}
-            className="num w-[84px] rounded-[4px] border border-line-strong bg-raise px-1.5 py-0.5 text-[12px] text-ink outline-none"
-            placeholder="2 MB"
+          <Controls
+            batchMax={docs.reduce((max, d) => Math.max(max, d.file.size), 0)}
+            preferences={baseline}
+            onChange={updateAll}
+            onReset={() => updateAll({})}
+            audio={docs.some((d) => d.kind === "audio")}
+            images={docs.some((d) => d.kind === "image")}
+            pdfs={docs.some((d) => d.kind === "pdf")}
+            dirty={Object.keys(baseline).length > 0}
           />
-        ) : (
-          <button
-            onClick={() => {
-              setDraft(
-                baseline.ceiling
-                  ? `${splitBytes(baseline.ceiling).value} ${splitBytes(baseline.ceiling).unit}`
-                  : "",
-              );
-              setEditing(true);
-            }}
-            className="num inline-flex items-baseline rounded-[4px] border-b border-dashed border-line-strong pb-0.5 text-[12px] text-ink transition-colors duration-150 hover:border-accent hover:text-accent"
-          >
-            {baseline.ceiling ? bytes(baseline.ceiling) : "no limit"}
-          </button>
-        )}
-        <button onClick={() => setMenu((v) => !v)} className="p-0.5 text-ink-3 hover:text-ink-2" aria-label="Common limits">
-          <ChevronDown size={14} strokeWidth={1.5} />
-        </button>
-      </div>
-      <p className="mt-2 text-[12px] text-ink-3">
-        {formatLabel(baseline.format)} · {baseline.maxEdge ? `${baseline.maxEdge} px` : "native size"} · metadata{" "}
-        {baseline.stripMeta ? "stripped" : "kept"}
-      </p>
-
-      {menu && (
-        <div className="enter absolute left-0 top-7 z-20 w-[248px] rounded-[8px] border border-line-strong bg-raise p-1 shadow-[0_16px_50px_rgba(0,0,0,0.6)]">
-          {CEILINGS.map((c) => (
-            <button
-              key={c.label}
-              onClick={() => {
-                onAll({ ceiling: c.bytes });
-                setMenu(false);
-              }}
-              className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left transition-colors duration-150 hover:bg-panel"
-            >
-              <span className="num w-12 text-[12px] text-ink">{c.label}</span>
-              <span className="text-[10px] text-ink-3">{c.note}</span>
-            </button>
-          ))}
+          {pinned > 0 && (
+            <div className="pin-note">
+              {pinned} {pinned === 1 ? "file has" : "files have"} custom settings.
+              <button className="quiet" onClick={() => updateAll(baseline, true)}>
+                Apply batch settings to all
+              </button>
+            </div>
+          )}
         </div>
-      )}
-    </div>
+        <div className="actions">
+          {ready.some((d) => d.result?.pdfMode === "raster") && (
+            <p className="warning">Rasterized PDFs lose text selection, forms and links.</p>
+          )}
+          {error && (
+            <p role="alert" className="bad">
+              {error}
+            </p>
+          )}
+          {failed > 0 && <p className="warning">Files with errors are excluded from the ZIP.</p>}
+          {count === undefined ? (
+            <button className="primary" disabled={!ready.length || !!pending} onClick={saveAll}>
+              <Archive />
+              {pending ? `Processing ${pending} more…` : `Download ZIP (${ready.length})`}
+            </button>
+          ) : (
+            <button
+              className="secondary"
+              onClick={() => {
+                abort.current?.abort();
+                setArchive(undefined);
+              }}
+            >
+              Cancel ZIP · {count} of {ready.length}
+            </button>
+          )}
+        </div>
+      </aside>
+    </main>
   );
 }

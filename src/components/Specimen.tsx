@@ -1,343 +1,208 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ScanSearch, SplitSquareHorizontal } from "lucide-react";
+import { ArrowLeftRight, FileWarning, LoaderCircle, ScanSearch } from "lucide-react";
 import type { Doc } from "../lib/types";
-import { megapixels } from "../lib/format";
-import { Dot } from "./Bits";
+import { outputFormat, sourceLabel } from "../lib/conversion";
+import { formatLabel } from "../lib/format";
 
 interface Props {
-  doc: Doc | null;
+  doc: Doc;
   loupe: boolean;
   onToggleLoupe: () => void;
   diff: boolean;
 }
 
-const LOUPE = 172;
+function useUrl(blob?: Blob) {
+  const [entry, setEntry] = useState<{ blob: Blob; url: string }>();
+  useLayoutEffect(() => {
+    if (!blob) return;
+    const next = URL.createObjectURL(blob);
+    queueMicrotask(() => setEntry({ blob, url: next }));
+    return () => URL.revokeObjectURL(next);
+  }, [blob]);
+  return entry && entry.blob === blob ? entry.url : undefined;
+}
+
+const modes = ["Original", "Compare", "Output", "Difference"] as const;
 
 export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
+  const [mode, setMode] = useState<(typeof modes)[number]>("Compare");
   const [split, setSplit] = useState(50);
   const [box, setBox] = useState({ w: 0, h: 0 });
-  const boxRef = useRef<HTMLDivElement>(null);
-  const loupeRef = useRef<HTMLCanvasElement>(null);
-  const [outBitmap, setOutBitmap] = useState<ImageBitmap | null>(null);
-  const diffRef = useRef<HTMLCanvasElement>(null);
-  const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null);
-
-  const outUrl = doc?.measure?.url;
+  const [pointer, setPointer] = useState({ x: 0.5, y: 0.5 });
+  const [loaded, setLoaded] = useState(0);
+  const stage = useRef<HTMLDivElement>(null);
+  const source = useRef<HTMLImageElement>(null);
+  const output = useRef<HTMLImageElement>(null);
+  const lens = useRef<HTMLCanvasElement>(null);
+  const { result, info } = doc;
+  const frame = info;
+  const before = useUrl(info ? doc.file : undefined);
+  const after = useUrl(!result?.original ? result?.blob : undefined);
+  const current = after ? (diff ? "Difference" : mode) : "Original";
+  const compare = current === "Compare";
+  const magnify = loupe && !!after && current !== "Difference";
+  const scale = frame ? Math.min(box.w / frame.width, box.h / frame.height) : 0;
+  const width = (frame?.width ?? 0) * scale;
+  const height = (frame?.height ?? 0) * scale;
+  const failed = doc.error && !info;
 
   useLayoutEffect(() => {
-    const el = boxRef.current;
-    if (!el) return;
-    const read = () => setBox({ w: el.clientWidth, h: el.clientHeight });
-    read();
-    const ro = new ResizeObserver(read);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [doc?.id]);
-
-  useEffect(() => {
-    let dead = false;
-    setOutBitmap(null);
-    if (!outUrl) return;
-    (async () => {
-      try {
-        const blob = await (await fetch(outUrl)).blob();
-        const bmp = await createImageBitmap(blob);
-        if (!dead) setOutBitmap(bmp);
-      } catch {
-        if (!dead) setOutBitmap(null);
-      }
-    })();
-    return () => {
-      dead = true;
-    };
-  }, [outUrl]);
-
-  /* difference matte, amplified, drawn small and scaled up */
-  useEffect(() => {
-    const canvas = diffRef.current;
-    const src = doc?.bitmap;
-    if (!canvas || !src || !outBitmap || !diff) return;
-    const w = 420;
-    const h = Math.max(1, Math.round((src.height / src.width) * w));
-    canvas.width = w;
-    canvas.height = h;
-    const a = document.createElement("canvas");
-    a.width = w;
-    a.height = h;
-    const actx = ctxOf(a);
-    actx.drawImage(src, 0, 0, w, h);
-    const b = document.createElement("canvas");
-    b.width = w;
-    b.height = h;
-    const bctx = ctxOf(b);
-    bctx.drawImage(outBitmap, 0, 0, w, h);
-    const da = actx.getImageData(0, 0, w, h);
-    const db = bctx.getImageData(0, 0, w, h);
-    const out = ctxOf(canvas).createImageData(w, h);
-    for (let i = 0; i < da.data.length; i += 4) {
-      const d0 = Math.abs(da.data[i] - db.data[i]);
-      const d1 = Math.abs(da.data[i + 1] - db.data[i + 1]);
-      const d2 = Math.abs(da.data[i + 2] - db.data[i + 2]);
-      const v = Math.min(255, (d0 + d1 + d2) * 3.2);
-      const lum = 0.2126 * da.data[i] + 0.7152 * da.data[i + 1] + 0.0722 * da.data[i + 2];
-      out.data[i] = Math.max(v, lum * 0.3);
-      out.data[i + 1] = lum * 0.26;
-      out.data[i + 2] = lum * 0.26;
-      out.data[i + 3] = 255;
-    }
-    ctxOf(canvas).putImageData(out, 0, 0);
-  }, [diff, doc?.bitmap, outBitmap]);
-
-  useEffect(() => {
-    const canvas = loupeRef.current;
-    const src = doc?.bitmap;
-    if (!canvas || !src || !loupe) return;
-    canvas.width = LOUPE;
-    canvas.height = LOUPE;
-    const ctx = ctxOf(canvas);
-    const activePointer = pointer || (box.w ? { x: box.w / 2, y: box.h / 2 } : null);
-    if (!activePointer || !box.w) {
-      ctx.clearRect(0, 0, LOUPE, LOUPE);
-      return;
-    }
-    const r = contain(box.w, box.h, src.width, src.height);
-    const scale = r.w / src.width;
-    const relX = Math.max(0, Math.min(r.w, activePointer.x - r.x));
-    const relY = Math.max(0, Math.min(r.h, activePointer.y - r.y));
-    const nx = Math.round(relX / scale);
-    const ny = Math.round(relY / scale);
-    const half = LOUPE / 2;
-
-    ctx.fillStyle = "#121110";
-    ctx.fillRect(0, 0, LOUPE, LOUPE);
-
-    // Left half: source
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, 0, half, LOUPE);
-    ctx.clip();
-    ctx.drawImage(src, half - nx, half - ny);
-    ctx.restore();
-
-    // Right half: output (or source if output not ready)
-    if (outBitmap) {
-      const scaleX = outBitmap.width / src.width;
-      const scaleY = outBitmap.height / src.height;
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(half, 0, half, LOUPE);
-      ctx.clip();
-      ctx.scale(1 / scaleX, 1 / scaleY);
-      ctx.drawImage(outBitmap, (half - nx) * scaleX, (half - ny) * scaleY);
-      ctx.restore();
-    } else {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(half, 0, half, LOUPE);
-      ctx.clip();
-      ctx.drawImage(src, half - nx, half - ny);
-      ctx.restore();
-    }
-
-    // High-contrast dividing line
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.7)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(half + 0.5, 0);
-    ctx.lineTo(half + 0.5, LOUPE);
-    ctx.stroke();
-  }, [loupe, pointer, doc?.bitmap, outBitmap, box]);
-
-  const onMove = (e: React.PointerEvent) => {
-    const el = boxRef.current?.getBoundingClientRect();
-    if (!el) return;
-    setPointer({ x: e.clientX - el.left, y: e.clientY - el.top });
-  };
-
-  const handleToggleLoupe = () => {
-    if (!loupe && !pointer && box.w) {
-      setPointer({ x: box.w / 2, y: box.h / 2 });
-    }
-    onToggleLoupe();
-  };
-
-  if (!doc) {
-    return (
-      <div className="relative flex flex-1 items-center justify-center bg-bench">
-        <div className="cropmarks absolute inset-6">
-          <span className="cm-b" />
-        </div>
-      </div>
+    const resize = new ResizeObserver(([entry]) =>
+      setBox({ w: entry.contentRect.width, h: entry.contentRect.height }),
     );
-  }
+    resize.observe(stage.current!);
+    return () => resize.disconnect();
+  }, []);
 
-  const measurable = doc.kind === "image" && doc.measure?.state === "measured" && !!outUrl;
-  const rect = box.w > 0 && doc.kind === "image" ? contain(box.w, box.h, doc.width, doc.height) : null;
+  useEffect(() => {
+    const a = source.current,
+      b = output.current,
+      canvas = lens.current;
+    if (!canvas || !a?.naturalWidth || !b?.naturalWidth || !info) return;
+    const ctx = canvas.getContext("2d")!;
+    const r = canvas.width / 2;
+    ctx.fillStyle = "#777";
+    ctx.fillRect(0, 0, r * 2, r * 2);
+    const zoom = Math.max(1, 2 * scale);
+    for (const [index, img] of [a, b].entries()) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(index * r, 0, r, r * 2);
+      ctx.clip();
+      const w = info.width * zoom;
+      const h = info.height * zoom;
+      ctx.drawImage(img, Math.round(r - pointer.x * w), Math.round(r - pointer.y * h), w, h);
+      ctx.restore();
+    }
+    ctx.fillStyle = "white";
+    ctx.fillRect(r, 0, 1, r * 2);
+  }, [pointer, magnify, loaded, info, scale]);
 
   return (
-    <div
-      className="relative flex flex-1 select-none items-center justify-center overflow-hidden bg-bench"
-      onPointerMove={onMove}
-      onPointerLeave={() => setPointer(null)}
-    >
-      <div className="cropmarks absolute inset-5">
-        <span className="cm-b" />
-      </div>
-
-      {/* heads-up measurements with crisp typography */}
-      <div className="pointer-events-none absolute left-8 top-5 z-10 flex items-center gap-3">
-        <span className="num text-[13px] font-medium text-ink-2">
-          {doc.width} × {doc.height}
-        </span>
-        <span className="h-3 w-px bg-line-strong" />
-        <span className="num text-[13px] font-medium text-ink-2">
-          {doc.kind === "pdf" ? `${doc.pages} pages` : megapixels(doc.width, doc.height)}
-        </span>
-      </div>
-
-      <div className="absolute right-6 top-4 z-10 flex items-center gap-1.5">
-        {diff && measurable && (
-          <span className="num flex h-8 items-center gap-2 rounded-[6px] border border-line-strong bg-raise px-3 text-[12px] font-medium text-ink">
-            <Dot tone="bad" />
-            amplified diff
-          </span>
-        )}
-        {doc.kind === "image" && !diff && (
-          <button
-            onClick={handleToggleLoupe}
-            title="Loupe (L)"
-            className={`flex h-8 items-center gap-2 rounded-[6px] border px-3 text-[12px] font-medium transition-all duration-150 cursor-pointer ${
-              loupe
-                ? "border-accent bg-raise text-ink shadow-sm ring-1 ring-accent/30"
-                : "border-line-strong bg-raise/50 text-ink-2 hover:border-ink-2/60 hover:bg-raise hover:text-ink"
-            }`}
-          >
-            <ScanSearch size={14} strokeWidth={1.75} />
-            Loupe
-          </button>
-        )}
-      </div>
-
-      <div ref={boxRef} className="relative h-full w-full">
-        {doc.kind === "pdf" && doc.thumb ? (
-          <div className="flex h-full w-full items-center justify-center p-16">
-            <img
-              src={doc.thumb}
-              alt=""
-              className="h-full w-full object-contain shadow-[0_18px_60px_rgba(0,0,0,0.55)]"
-              draggable={false}
-            />
-          </div>
-        ) : diff && measurable ? (
-          rect && (
-            <div
-              className="absolute overflow-hidden bg-bench"
-              style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
+    <section className="viewer" aria-label="File preview">
+      <div className="view-tools">
+        <div className="options" role="group" aria-label="Preview mode">
+          {modes.map((m) => (
+            <button
+              key={m}
+              disabled={!after && m !== "Original"}
+              aria-pressed={current === m}
+              onClick={() => setMode(m)}
             >
-              <canvas ref={diffRef} className="h-full w-full" />
-            </div>
-          )
+              {m}
+            </button>
+          ))}
+        </div>
+        <button
+          className="icon loupe"
+          title="Magnifier (L)"
+          aria-label="Magnifier"
+          aria-pressed={magnify}
+          disabled={!after || current === "Difference"}
+          onClick={onToggleLoupe}
+        >
+          <ScanSearch size={19} />
+        </button>
+      </div>
+      <div className="stage" ref={stage}>
+        {failed ? (
+          <FileWarning size={48} />
+        ) : !before || !frame ? (
+          <LoaderCircle className="spin" size={24} />
         ) : (
-          rect && (
+          <div
+            className={`frame ${current.toLowerCase()}`}
+            style={{ width, height }}
+            onPointerMove={(e) => {
+              if (!magnify) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              setPointer({ x: (e.clientX - rect.left) / width, y: (e.clientY - rect.top) / height });
+            }}
+          >
             <div
-              className="absolute overflow-hidden bg-bench"
-              style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}
+              className="layer source"
+              style={{ clipPath: compare ? `inset(0 ${100 - split}% 0 0)` : undefined }}
             >
               <img
-                src={doc.url}
-                alt=""
+                ref={source}
+                src={before}
+                alt="Original"
+                onLoad={() => setLoaded((v) => v + 1)}
                 draggable={false}
-                className="absolute inset-0 h-full w-full object-cover"
               />
-              {measurable && (
-                <img
-                  src={outUrl}
-                  alt=""
-                  draggable={false}
-                  className="absolute inset-0 h-full w-full object-cover"
-                  style={{ clipPath: `inset(0 0 0 ${split}%)` }}
-                />
-              )}
-              {measurable && (
-                <div
-                  className="absolute inset-y-0 z-10 w-px cursor-ew-resize bg-white/60"
-                  style={{ left: `${split}%` }}
-                  onPointerDown={(e) => {
-                    (e.target as HTMLElement).setPointerCapture(e.pointerId);
-                    const move = (ev: PointerEvent) => {
-                      const el = boxRef.current?.getBoundingClientRect();
-                      const r = boxRef.current && rect;
-                      if (!el || !r) return;
-                      const p = ((ev.clientX - el.left - r.x) / r.w) * 100;
-                      setSplit(Math.min(99, Math.max(1, p)));
-                    };
-                    const up = () => {
-                      window.removeEventListener("pointermove", move);
-                      window.removeEventListener("pointerup", up);
-                    };
-                    window.addEventListener("pointermove", move);
-                    window.addEventListener("pointerup", up);
-                  }}
-                >
-                  <div className="absolute left-1/2 top-1/2 flex size-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/30 bg-paper/90 shadow-md backdrop-blur-[2px]">
-                    <SplitSquareHorizontal size={14} strokeWidth={1.75} className="text-ink" />
-                  </div>
-                </div>
-              )}
             </div>
+            {after && (
+              <div
+                className="layer output"
+                style={{ clipPath: compare ? `inset(0 0 0 ${split}%)` : undefined }}
+              >
+                <img
+                  ref={output}
+                  src={after}
+                  alt="Converted output"
+                  onLoad={() => setLoaded((v) => v + 1)}
+                  draggable={false}
+                />
+              </div>
+            )}
+            {compare && (
+              <>
+                {split > 24 && <span className="badge left">Original</span>}
+                {split < 76 && <span className="badge right">Output</span>}
+                <div className="split" style={{ left: `${split}%` }}>
+                  <ArrowLeftRight />
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  value={split}
+                  aria-label="Compare original with output"
+                  onChange={(e) => setSplit(Number(e.target.value))}
+                />
+              </>
+            )}
+            {magnify && (
+              <canvas
+                ref={lens}
+                width="178"
+                height="178"
+                className="lens"
+                style={{
+                  left: Math.max(0, Math.min(width - 178, pointer.x * width - 89)),
+                  top: Math.max(0, Math.min(height - 178, pointer.y * height - 89)),
+                }}
+              />
+            )}
+          </div>
+        )}
+      </div>
+      <div className="view-details">
+        {failed ? (
+          <span>Preview unavailable</span>
+        ) : (
+          info && (
+            <>
+              <span>
+                {sourceLabel(doc)} · {info.width} × {info.height} px
+              </span>
+              {current === "Difference" ? (
+                <span>Differences amplified 8×</span>
+              ) : magnify ? (
+                <span>Original on left · Output on right</span>
+              ) : result?.original ? (
+                <span>Original unchanged</span>
+              ) : after && result?.psnr !== undefined ? (
+                <span title="Peak signal-to-noise ratio, sampled at output resolution">
+                  {formatLabel(outputFormat(doc))} ·{" "}
+                  {Number.isFinite(result.psnr) ? `${result.psnr.toFixed(1)} dB PSNR` : "Identical samples"}
+                </span>
+              ) : null}
+            </>
           )
         )}
       </div>
-
-      {loupe && !diff && doc.kind === "image" && (pointer || box.w > 0) && (
-        <div
-          className="pointer-events-none absolute z-20 overflow-hidden rounded-full border border-line-strong shadow-[0_12px_44px_rgba(0,0,0,0.65)] ring-1 ring-white/10"
-          style={{
-            left: Math.min((pointer?.x ?? box.w / 2) + 18, Math.max(0, box.w - LOUPE - 12)),
-            top: Math.min((pointer?.y ?? box.h / 2) + 18, Math.max(0, box.h - LOUPE - 12)),
-            width: LOUPE,
-            height: LOUPE,
-          }}
-        >
-          <canvas ref={loupeRef} width={LOUPE} height={LOUPE} />
-          <div className="absolute inset-x-0 bottom-2.5 flex justify-between px-3.5">
-            <span className="rounded-[3px] bg-black/75 px-1.5 py-0.5 text-[9px] font-mono font-medium tracking-wider text-ink-2 backdrop-blur-[2px]">
-              SRC
-            </span>
-            <span className="rounded-[3px] bg-black/75 px-1.5 py-0.5 text-[9px] font-mono font-medium tracking-wider text-accent backdrop-blur-[2px]">
-              OUT
-            </span>
-          </div>
-        </div>
-      )}
-
-      {doc.measure?.state === "estimating" && (
-        <div className="absolute bottom-5 right-8 z-10 flex items-center gap-2">
-          <Dot tone="idle" pulse />
-          <span className="num text-[10px] text-ink-3">measuring</span>
-        </div>
-      )}
-    </div>
+    </section>
   );
-}
-
-function ctxOf(c: HTMLCanvasElement) {
-  return c.getContext("2d", { willReadFrequently: true })!;
-}
-
-function contain(bw: number, bh: number, iw: number, ih: number) {
-  const padX = 56;
-  const padTop = 52;
-  const padBottom = 40;
-  const w = Math.max(1, bw - padX * 2);
-  const h = Math.max(1, bh - padTop - padBottom);
-  const s = Math.min(w / iw, h / ih);
-  const width = iw * s;
-  const height = ih * s;
-  return {
-    x: (bw - width) / 2,
-    y: padTop + (h - height) / 2,
-    w: width,
-    h: height,
-  };
 }

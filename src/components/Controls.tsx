@@ -1,0 +1,399 @@
+import { useState } from "react";
+import { frames } from "../lib/audio-edits";
+import { AudioSettings } from "./AudioSettings";
+import { Presets } from "./Presets";
+import { ChevronDown, Pencil, RotateCcw, X } from "lucide-react";
+import { bytes, formatLabel, KB, MB, parseSize } from "../lib/format";
+import { imageBounds } from "../lib/image-fit";
+import { settingsFor } from "../lib/conversion";
+import type { Doc, Format, Preferences } from "../lib/types";
+
+const modes = { smart: "Automatic", lossless: "Lossless", raster: "Rasterize" };
+const formats: Format[] = ["png", "jpeg", "webp", "avif"];
+
+function Limit({
+  value,
+  change,
+  size,
+  batch,
+  edited,
+}: {
+  value: number | null;
+  change: (size: number | null) => void;
+  size: number;
+  batch: boolean;
+  edited?: boolean;
+}) {
+  const rawPercent = value && size ? Math.round((value / size) * 100) : 100;
+  const percent = value && size ? Math.min(100, Math.max(1, rawPercent)) : 100;
+  const [draft, setDraft] = useState<string>();
+  const [invalid, setInvalid] = useState(false);
+  const current = value
+    ? value % MB === 0
+      ? bytes(value)
+      : value >= KB
+        ? `${value / KB} KB`
+        : bytes(value)
+    : "";
+  function setLimit(next: number | null) {
+    setDraft(undefined);
+    setInvalid(false);
+    if (value !== next) change(next);
+  }
+  function commit() {
+    if (draft === undefined) return;
+    const size = parseSize(draft);
+    if (draft.trim() && !size) {
+      setInvalid(true);
+      setDraft(undefined);
+    } else setLimit(size);
+  }
+  return (
+    <div className="control size-control">
+      <div className="line">
+        <label htmlFor="limit">Size limit{batch ? " per file" : ""}</label>
+        <div className="text-field limit">
+          <input
+            id="limit"
+            type="text"
+            placeholder="Set a limit"
+            title="Enter a size such as 750 KB or 1.5 MB"
+            value={draft ?? current}
+            autoComplete="off"
+            onFocus={(e) => e.target.select()}
+            onChange={(e) => {
+              setInvalid(false);
+              setDraft(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+              if (e.key === "Escape") {
+                setDraft(undefined);
+                setInvalid(false);
+              }
+            }}
+            onBlur={commit}
+          />
+          {!value && (
+            <span
+              className="limit-pencil"
+              aria-hidden="true"
+              onClick={(e) => (e.currentTarget.previousElementSibling as HTMLInputElement | null)?.focus()}
+            >
+              <Pencil size={14} />
+            </span>
+          )}
+          {value && (
+            <button
+              className="icon"
+              title="Remove size limit"
+              aria-label="Remove size limit"
+              onClick={() => setLimit(null)}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+      <input
+        type="range"
+        aria-label="Target size"
+        min={1}
+        max={100}
+        value={percent}
+        aria-valuetext={value ? bytes(value) : "No limit"}
+        style={{ backgroundSize: ((percent - 1) / 99) * 100 + "% 100%" }}
+        onChange={(e) => {
+          const n = Number(e.target.value);
+          setLimit(n === 100 ? null : Math.max(1, Math.floor((size * n) / 100)));
+        }}
+      />
+      <div className="line size-scale">
+        <small>
+          {value
+            ? value < size
+              ? (rawPercent < 1 ? "<1" : percent) + "% of " + (batch ? "largest file" : edited ? "edited" : "original")
+              : "Custom limit"
+            : "Smaller"}
+        </small>
+        <small>
+          {batch ? "Largest" : edited ? "Edited" : "Original"} · {bytes(size)}
+        </small>
+      </div>
+      {invalid && (
+        <p className="bad" role="alert">
+          Limit unchanged. Enter a size like 750 KB or 1.5 MB.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Resize({
+  edge,
+  max,
+  change,
+}: {
+  edge: number | null;
+  max?: number;
+  change: (edge: number | null) => void;
+}) {
+  const [draft, setDraft] = useState<string>();
+  function commit() {
+    if (draft === undefined) return;
+    const value = Math.min(max ?? 65535, Math.floor(Number(draft)));
+    change(value > 0 && value !== max ? value : null);
+    setDraft(undefined);
+  }
+  return (
+    <div className="line">
+      <label htmlFor="edge">Longest side</label>
+      <div className="text-field">
+        <input
+          id="edge"
+          type="number"
+          min="1"
+          max={max ?? 65535}
+          inputMode="numeric"
+          placeholder={max ? String(max) : "No limit"}
+          onFocus={(e) => e.target.select()}
+          value={draft ?? edge ?? ""}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+            if (e.key === "Escape") setDraft(undefined);
+          }}
+        />
+        <span>px</span>
+        {edge && (
+          <button className="icon" aria-label="Use original dimensions" onClick={() => change(null)}>
+            <X size={14} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface Props {
+  preferences: Preferences;
+  onChange: (next: Preferences) => void;
+  onReset: () => void;
+  doc?: Doc;
+  batchMax?: number;
+  audio: boolean;
+  images: boolean;
+  pdfs: boolean;
+  dirty: boolean;
+}
+
+export function Controls({ preferences, onChange, onReset, doc, batchMax, audio, images, pdfs, dirty }: Props) {
+  const info = doc?.info;
+  const settings = settingsFor(preferences, info, pdfs && !images);
+  const { ceiling, format, dpi, quality, maxEdge, pdfMode } = settings;
+  const set = (patch: Preferences) => onChange({ ...preferences, ...patch });
+  const resizeRequired =
+    images &&
+    info &&
+    imageBounds(info.width, info.height, {
+      ...settings,
+      indexedPng: !preferences.format && format === "png",
+      keepDimensions: false,
+    }).resizeReason;
+  const guessedFormat =
+    doc?.file.type === "image/png"
+      ? "png"
+      : doc?.file.type === "image/webp"
+        ? "webp"
+        : doc?.file.type === "image/avif"
+          ? "avif"
+          : doc?.file.type === "image/jpeg"
+            ? "jpeg"
+            : undefined;
+  const knownFormat = preferences.format ?? info?.format ?? guessedFormat;
+  const adjustablePdf = pdfs && pdfMode !== "lossless" && !doc?.result?.noEligibleImages;
+  const adjustableImage = images && (doc ? !!knownFormat && knownFormat !== "png" : preferences.format !== "png");
+  const chosen = preferences.format ?? "auto";
+
+  function qualityControl(pdf: boolean) {
+    if (ceiling || !(pdf ? adjustablePdf : adjustableImage)) return null;
+    const value = pdf ? settingsFor(preferences, info, true).quality : (doc?.result?.quality ?? quality);
+    const percent = Math.round(value * 100);
+    const id = pdf ? "pdf-quality" : "quality";
+    return (
+      <div className="control">
+        <div className="line">
+          <label htmlFor={id}>
+            {pdf ? (pdfMode === "smart" ? "Embedded image quality" : "Page quality") : "Quality"}
+          </label>
+          <output htmlFor={id}>
+            {!pdf && doc?.result?.original
+              ? "Original"
+              : !pdf && doc?.result?.lossless
+                ? "Lossless"
+                : !pdf && !doc && !preferences.quality
+                  ? "Auto"
+                  : `${percent}%`}
+          </output>
+        </div>
+        <input
+          type="range"
+          id={id}
+          min="5"
+          max="100"
+          step="1"
+          value={percent}
+          style={{ backgroundSize: `${((percent - 5) / 95) * 100}% 100%` }}
+          onChange={(e) => set({ [pdf ? "pdfQuality" : "quality"]: Number(e.target.value) / 100 })}
+        />
+      </div>
+    );
+  }
+
+  const audioInfo = doc?.kind === "audio" ? info?.audio : undefined;
+  const audioFrames = audioInfo ? frames((doc?.timeline ?? audioInfo.initial).clips) : 0;
+  const editedAudio = !!audioInfo && audioFrames !== audioInfo.length;
+  const limitSize = audioInfo
+    ? Math.max(1, Math.round((doc!.file.size * audioFrames) / audioInfo.length))
+    : (doc?.file.size ?? batchMax ?? 0);
+  return (
+    <div className="controls">
+      <div className="line controls-heading">
+        <h2>{doc ? "Output settings" : "Batch settings"}</h2>
+        <div className="line">
+          <Presets settings={preferences} apply={onChange} />
+          <button
+            className="icon"
+            disabled={!dirty}
+            title="Reset settings"
+            aria-label="Reset settings"
+            onClick={onReset}
+          >
+            <RotateCcw size={15} />
+          </button>
+        </div>
+      </div>
+      <Limit
+        batch={!doc}
+        edited={editedAudio}
+        size={limitSize}
+        value={ceiling}
+        change={(value) => set({ ceiling: value })}
+      />
+      {audio && <AudioSettings doc={doc} prefs={preferences} set={set} />}
+      {images && (
+        <div className="control">
+          <div className="line">
+            <span>{pdfs || audio ? "Image format" : "Format"}</span>
+            {chosen === "auto" && info && !doc?.result?.original && <small>Auto · {formatLabel(format)}</small>}
+          </div>
+          <div className="options formats" role="group" aria-label="Output format">
+            {(["auto", ...formats] as const).map((f) => (
+              <button
+                key={f}
+                aria-pressed={chosen === f}
+                onClick={() => set({ format: f === "auto" ? undefined : f })}
+              >
+                {f === "auto" ? "Auto" : formatLabel(f)}
+              </button>
+            ))}
+          </div>
+          {format === "jpeg" && (info?.hasAlpha || (!doc && chosen === "jpeg")) && (
+            <p className="warning">JPEG fills transparent areas with white.</p>
+          )}
+          {format === "avif" && <p>AVIF takes longer to encode. WebP is faster.</p>}
+        </div>
+      )}
+      {images && (ceiling || resizeRequired || settings.keepDimensions) && (
+        <div className="detail resize-toggle">
+          <label>
+            <input
+              type="checkbox"
+              checked={!settings.keepDimensions}
+              onChange={(e) => set({ keepDimensions: !e.target.checked })}
+            />
+            Allow resizing to fit
+          </label>
+        </div>
+      )}
+      {pdfs ? (
+        <details className="pdf-advanced" key={doc?.id ?? "batch"}>
+          <summary className="line">
+            <span>Advanced{images || audio ? " PDF settings" : ""}</span>
+            <span className={pdfMode === "raster" ? "warning" : undefined}>
+              {modes[pdfMode]} <ChevronDown size={16} />
+            </span>
+          </summary>
+          <div className="pdf-options">
+            <div className="control">
+              <div className="line">PDF compression</div>
+              <div
+                className="options formats"
+                role="group"
+                aria-label="PDF compression"
+                aria-describedby="pdf-note"
+              >
+                {(["smart", "lossless", "raster"] as const).map((mode) => (
+                  <button key={mode} aria-pressed={mode === pdfMode} onClick={() => set({ pdfMode: mode })}>
+                    {modes[mode]}
+                  </button>
+                ))}
+              </div>
+              <p id="pdf-note" aria-live="polite" className={pdfMode === "raster" ? "warning" : undefined}>
+                {pdfMode === "smart" &&
+                  "Removes duplicate font data and optimizes photos while keeping text, links and forms."}
+                {pdfMode === "lossless" && "Compresses the document without changing image quality."}
+                {pdfMode === "raster" &&
+                  "Turns pages into images. Removes searchable text, links and forms. Larger results are discarded."}
+              </p>
+            </div>
+            {qualityControl(true)}
+            {adjustablePdf && (
+              <div className="line">
+                <label htmlFor="dpi">
+                  {pdfMode === "smart"
+                    ? "Max image resolution"
+                    : ceiling
+                      ? "Max PDF resolution"
+                      : "PDF resolution"}
+                </label>
+                <div className="select">
+                  <select id="dpi" value={dpi} onChange={(e) => set({ dpi: Number(e.target.value) })}>
+                    {[72, 96, 120, 150, 200, 300].map((n) => (
+                      <option key={n} value={n}>
+                        {n} DPI
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown />
+                </div>
+              </div>
+            )}
+          </div>
+        </details>
+      ) : null}
+      {qualityControl(false)}
+      {images && (
+        <Resize
+          edge={maxEdge}
+          max={info && Math.max(info.width, info.height)}
+          change={(value) => set({ maxEdge: value })}
+        />
+      )}
+      {images && (
+        <div className="detail">
+          <label>
+            <input
+              type="checkbox"
+              checked={settings.reencode}
+              onChange={(e) => set({ reencode: e.target.checked })}
+            />
+            {pdfs ? "Always re-encode images" : "Always re-encode"}
+          </label>
+          <p>Strips image metadata even if the file fits.</p>
+        </div>
+      )}
+    </div>
+  );
+}

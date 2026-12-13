@@ -1,141 +1,169 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { Check, CircleAlert, Files, X } from "lucide-react";
 import { TopBar } from "./components/TopBar";
 import { EmptyState } from "./components/EmptyState";
 import { Specimen } from "./components/Specimen";
 import { Instrument } from "./components/Instrument";
 import { Batch } from "./components/Batch";
 import { useWorkbench } from "./state/useWorkbench";
-import { bytes, deltaPct, parseSize } from "./lib/format";
-import { renderPdf } from "./lib/pdf";
-import { verdictLabel } from "./lib/image";
-import type { Doc, Format } from "./lib/types";
+import { bytes, parseSize } from "./lib/format";
+import { outputName } from "./lib/conversion";
+import { copyImage, download } from "./lib/export";
+import type { Doc, Preferences } from "./lib/types";
+
+const emptyEdits: NonNullable<Doc["pdfEdits"]> = [];
+const PdfEditor = lazy(() => import("./components/PdfEditor"));
+const AudioEditor = lazy(() => import("./components/AudioEditor"));
+
+const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
+const shortcuts = [
+  [mod + " O", "Choose files"],
+  [mod + " V", "Paste files"],
+  ["↑ ↓", "Previous or next file"],
+  ["L", "Toggle magnifier"],
+  ["Space", "Play audio or hold for image differences"],
+  [mod + " Z", "Undo edit"],
+  [mod + " Shift Z", "Redo edit"],
+  [mod + " C", "Copy output image"],
+  ["Enter", "Download file"],
+  ["Esc", "Return to batch"],
+  ["?", "Show shortcuts"],
+];
+
+function ShortcutDialog({ onClose }: { onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="shortcuts"
+      onClose={onClose}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) ref.current?.close();
+      }}
+    >
+      <div className="shortcuts">
+        <div className="line">
+          <h2 id="shortcuts">Keyboard shortcuts</h2>
+          <button className="icon" aria-label="Close shortcuts" onClick={() => ref.current?.close()}>
+            <X />
+          </button>
+        </div>
+        {shortcuts.map(([keys, title]) => (
+          <div key={keys} className="line">
+            {title}
+            <span>
+              {keys.split(" ").map((key) => (
+                <kbd key={key}>{key}</kbd>
+              ))}
+            </span>
+          </div>
+        ))}
+      </div>
+    </dialog>
+  );
+}
 
 export default function App() {
-  const wb = useWorkbench();
-  const [view, setView] = useState<"bench" | "all">("bench");
-  const [loupe, setLoupe] = useState(false);
+  const { docs, active, addFiles, setActiveId, baseline, update, edit, rename, updateAll, remove, clear } =
+    useWorkbench();
+  const [all, setAll] = useState(false);
+  const [loupe, setLoupe] = useState(() => new URLSearchParams(location.search).get("loupe") === "1");
   const [diff, setDiff] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [receipt, setReceipt] = useState<{ id: string; text: string } | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const demoRan = useRef(false);
+  const [help, setHelp] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
+  const [light, setLight] = useState(() => document.documentElement.dataset.theme === "light");
+  const [loading, setLoading] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const batch = all && docs.length > 1;
+  const pick = () => input.current?.click();
+  const select = (id: string) => {
+    setActiveId(id);
+    setAll(false);
+  };
+  function add(files: File[], prefs?: Preferences) {
+    if (!files.length) return;
+    setNotice(undefined);
+    setAll(files.length + docs.length > 1);
+    addFiles(files, prefs);
+  }
 
-  const formats = useMemo<Format[]>(() => {
-    const c = document.createElement("canvas");
-    const avif = c.toDataURL("image/avif").startsWith("data:image/avif");
-    return avif ? ["jpeg", "webp", "png", "avif"] : ["jpeg", "webp", "png"];
-  }, []);
-
-  const active = wb.active;
-  const totalSize = wb.docs.reduce((n, d) => n + (d.measure?.bytes ?? d.size), 0);
-
-  const pick = () => inputRef.current?.click();
-
-  const loadSamples = useCallback(
-    async (names: string[], limit?: number) => {
+  async function load(names: string[], prefs?: Preferences, signal?: AbortSignal) {
+    setLoading(true);
+    try {
       const files = await Promise.all(
         names.map(async (name) => {
-          const res = await fetch(`/samples/${name}`);
-          const blob = await res.blob();
-          const mime = name.endsWith(".pdf")
-            ? "application/pdf"
-            : name.endsWith(".png")
-              ? "image/png"
-              : name.endsWith(".webp")
-                ? "image/webp"
-                : name.endsWith(".avif")
-                  ? "image/avif"
-                  : blob.type || "image/jpeg";
-          return new File([blob], name, { type: mime });
+          const response = await fetch("/samples/" + name, { signal });
+          if (!response.ok) throw new Error();
+          const blob = await response.blob();
+          return new File([blob], name, { type: blob.type });
         }),
       );
-      await wb.addFiles(files, limit ? { ceiling: limit } : undefined);
-    },
-    [wb],
-  );
-
-  /* demo hooks, so the app can be opened at a given state */
-  useEffect(() => {
-    if (demoRan.current) return;
-    const p = new URLSearchParams(window.location.search);
-    if (!p.has("demo")) return;
-    demoRan.current = true;
-    const limit = parseSize(p.get("limit") ?? "") ?? undefined;
-    const names = ["fjord-export.png", "ridge-camera.jpg", "scan-pack.pdf", "photo-1018.jpg"];
-    if (p.get("demo") === "batch") setView("all");
-    loadSamples(p.get("demo") === "batch" ? names : ["fjord-export.png"], limit);
-    if (p.get("loupe") === "1") setLoupe(true);
-  }, [loadSamples]);
-
-  const save = useCallback(async (doc: Doc) => {
-    /* pdf: render every page at the chosen resolution and rebuild the file */
-    if (doc.kind === "pdf" && doc.file) {
-      setReceipt({ id: doc.id, text: "rendering pages at " + doc.settings.dpi + " DPI" });
-      try {
-        const blob = await renderPdf(doc.file, doc.settings.dpi, doc.settings.quality, (d, t) =>
-          setReceipt({ id: doc.id, text: `rendering page ${d} of ${t}` }),
-        );
-        triggerDownload(blob, outputName(doc));
-        setReceipt({
-          id: doc.id,
-          text: `${outputName(doc)} · ${bytes(doc.size)} → ${bytes(blob.size)} · ${doc.settings.dpi} DPI · ${Math.max(
-            0,
-            Math.round(100 - (blob.size / doc.size) * 100),
-          )}% smaller`,
-        });
-      } catch {
-        setReceipt({ id: doc.id, text: "render failed, try a lower DPI" });
-      }
-      return;
-    }
-
-    const url = doc.measure?.url;
-    if (!url) return;
-    const name = outputName(doc);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = name;
-    a.click();
-    const pct = deltaPct(doc.size, doc.measure!.bytes);
-    const limit = doc.settings.ceiling ? `, fits under ${bytes(doc.settings.ceiling)}` : "";
-    setReceipt({
-      id: doc.id,
-      text: `${name} · ${bytes(doc.size)} → ${bytes(doc.measure!.bytes)} · ${pct}% smaller · ${verdictLabel(
-        doc.measure!.verdict,
-      )}${limit}`,
-    });
-  }, []);
-
-  const copy = useCallback(async (doc: Doc) => {
-    const url = doc.measure?.url;
-    if (!url) return;
-    try {
-      const blob = await (await fetch(url)).blob();
-      const bmp = await createImageBitmap(blob);
-      const c = document.createElement("canvas");
-      c.width = bmp.width;
-      c.height = bmp.height;
-      c.getContext("2d")!.drawImage(bmp, 0, 0);
-      const png = await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
-      if (!png) return;
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
-      setReceipt({ id: doc.id, text: `copied to the clipboard · ${bytes(doc.measure!.bytes)} · ready to paste` });
+      if (!signal?.aborted) add(files, prefs);
     } catch {
-      setReceipt({ id: doc.id, text: "clipboard blocked, use Save instead" });
+      if (!signal?.aborted)
+        setNotice({ text: "Couldn't open this sample. Try again or choose a local file.", error: true });
+    } finally {
+      if (!signal?.aborted) setLoading(false);
     }
+  }
+
+  const loadDemo = useEffectEvent(load);
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (!params.has("demo")) return;
+    const controller = new AbortController();
+    const names = ["fjord-export.png", "ridge-camera.jpg", "scan-pack.pdf", "photo-1018.jpg"];
+    const timer = window.setTimeout(
+      () =>
+        loadDemo(
+          params.get("demo") === "batch" ? names : names.slice(0, 1),
+          { ceiling: parseSize(params.get("limit") ?? "") },
+          controller.signal,
+        ),
+      0,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, []);
 
-  useEffect(() => {
-    if (!receipt) return;
-    const t = window.setTimeout(() => setReceipt(null), 6000);
-    return () => window.clearTimeout(t);
-  }, [receipt]);
+  function save(doc: Doc) {
+    if (!doc.result || doc.result.blockedReason) return;
+    const name = outputName(doc);
+    download(doc.result.blob, name);
+    setNotice({ text: `Downloading ${name} · ${bytes(doc.result.blob.size)}` });
+  }
 
-  /* window drop and paste */
+  async function copy(doc: Doc) {
+    if (doc.kind !== "image" || !doc.result || doc.result.blockedReason) return;
+    try {
+      await copyImage(doc.result.blob);
+      setNotice({ text: "Image copied to clipboard" });
+    } catch {
+      setNotice({
+        text: "Couldn't access the clipboard. Allow clipboard access or download the image.",
+        error: true,
+      });
+    }
+  }
+
   useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(undefined), notice.error ? 7000 : 3600);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  // Keep shortcuts in sync with enabled controls on the first painted frame.
+  useLayoutEffect(() => {
     const over = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes("Files")) return;
       e.preventDefault();
-      if (e.dataTransfer?.types.includes("Files")) setDragging(true);
+      if (!document.querySelector("dialog[open]")) setDragging(true);
     };
     const leave = (e: DragEvent) => {
       if (!e.relatedTarget) setDragging(false);
@@ -143,156 +171,205 @@ export default function App() {
     const drop = (e: DragEvent) => {
       e.preventDefault();
       setDragging(false);
-      const files = Array.from(e.dataTransfer?.files ?? []);
-      if (files.length) {
-        if (files.length > 2) setView("all");
-        wb.addFiles(files);
-      }
+      if (!document.querySelector("dialog[open]")) add(Array.from(e.dataTransfer?.files ?? []));
     };
     const paste = (e: ClipboardEvent) => {
       const files = Array.from(e.clipboardData?.files ?? []);
-      if (files.length) wb.addFiles(files);
+      if (files.length && !document.querySelector("dialog[open]")) {
+        e.preventDefault();
+        add(files);
+      }
     };
-    window.addEventListener("dragover", over);
-    window.addEventListener("dragleave", leave);
-    window.addEventListener("drop", drop);
-    window.addEventListener("paste", paste);
-    return () => {
-      window.removeEventListener("dragover", over);
-      window.removeEventListener("dragleave", leave);
-      window.removeEventListener("drop", drop);
-      window.removeEventListener("paste", paste);
-    };
-  }, [wb]);
-
-  /* shortcuts */
-  useEffect(() => {
-    const meta = (e: KeyboardEvent) => !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement);
     const down = (e: KeyboardEvent) => {
-      if (!meta(e)) return;
-      if (e.key === " ") {
+      if (document.querySelector("dialog[open]") || e.defaultPrevented || e.altKey) return;
+      const target = e.target;
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && key === "o") {
+        e.preventDefault();
+        if (!e.repeat) pick();
+        return;
+      }
+      if (
+        target instanceof HTMLElement &&
+        target.closest("input, textarea, select, [contenteditable], [role=slider]")
+      )
+        return;
+      const single = active && !batch;
+      if (e.metaKey || e.ctrlKey) {
+        if (
+          key === "c" &&
+          single &&
+          active.result &&
+          active.kind === "image" &&
+          !window.getSelection()?.toString()
+        ) {
+          e.preventDefault();
+          if (!e.repeat) void copy(active);
+        }
+        return;
+      }
+      if (key === "?") setHelp(true);
+      if (!single) return;
+      if (key === "escape" && docs.length > 1) setAll(true);
+      if (key === "l" && !e.repeat && active.kind === "image") setLoupe((v) => !v);
+      if (active.kind === "pdf" && target instanceof HTMLElement && target.closest(".workspace > section"))
+        return;
+      if (key === "arrowdown" || key === "arrowup") {
+        const next = docs[docs.indexOf(active) + (key === "arrowdown" ? 1 : -1)];
+        if (next) {
+          e.preventDefault();
+          select(next.id);
+        }
+      }
+      if (target instanceof HTMLElement && target.closest("button,a,summary")) return;
+      if (key === "enter" && !e.repeat) save(active);
+      if (key === " " && active.kind === "image") {
         e.preventDefault();
         setDiff(true);
       }
-      if (e.key.toLowerCase() === "l") setLoupe((v) => !v);
-      if (e.key === "Enter" && wb.active) save(wb.active);
-      if (e.key.toLowerCase() === "c" && (e.metaKey || e.ctrlKey) && wb.active && wb.active.measure?.url) {
-        e.preventDefault();
-        copy(wb.active);
-      }
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        const i = wb.docs.findIndex((d) => d.id === wb.active?.id);
-        const next = wb.docs[i + (e.key === "ArrowDown" ? 1 : -1)];
-        if (next) wb.setActiveId(next.id);
-      }
+    };
+    const reset = () => {
+      setDiff(false);
+      setDragging(false);
     };
     const up = (e: KeyboardEvent) => {
       if (e.key === " ") setDiff(false);
     };
+    const pointer = () => {
+      document.documentElement.dataset.pointer = "1";
+    };
+    const keyboard = (e: KeyboardEvent) => {
+      if (e.key === "Tab") delete document.documentElement.dataset.pointer;
+    };
+    window.addEventListener("pointerdown", pointer, true);
+    window.addEventListener("keydown", keyboard, true);
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    window.addEventListener("paste", paste);
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
+    window.addEventListener("blur", reset);
     return () => {
+      window.removeEventListener("pointerdown", pointer, true);
+      window.removeEventListener("keydown", keyboard, true);
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+      window.removeEventListener("paste", paste);
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", reset);
     };
-  }, [wb, save, copy]);
+  });
+
+  function toggleLight() {
+    const theme = light ? "dark" : "light";
+    document.documentElement.dataset.theme = theme;
+    setLight(!light);
+    try {
+      localStorage.setItem("theme", theme);
+    } catch {
+      /* Session-only theme */
+    }
+  }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-paper">
+    <>
       <TopBar
-        docs={wb.docs}
-        activeId={wb.active?.id ?? null}
-        onSelect={(id) => {
-          wb.setActiveId(id);
-          setView("bench");
-        }}
-        onClose={wb.remove}
+        active={active}
+        docs={docs}
+        batch={batch}
+        onAll={() => setAll(true)}
+        onSelect={select}
+        onClose={remove}
         onAdd={pick}
-        view={view}
-        setView={setView}
-        totalSize={totalSize}
+        light={light}
+        toggleLight={toggleLight}
+        onHelp={() => setHelp(true)}
       />
-
-      {wb.docs.length === 0 ? (
+      {!active ? (
         <EmptyState
           onOpen={pick}
-          onSample={(file) => loadSamples([file])}
-          onPickConstraint={(b) => loadSamples(["fjord-export.png"], b)}
+          onSample={(names) => load(names)}
+          loading={loading}
+          mod={mod}
+          dragging={dragging}
         />
-      ) : view === "bench" && active ? (
-        <div className="flex min-h-0 flex-1">
-          <Specimen doc={active} loupe={loupe} onToggleLoupe={() => setLoupe((v) => !v)} diff={diff} />
+      ) : batch ? (
+        <Batch
+          docs={docs}
+          baseline={baseline}
+          updateAll={updateAll}
+          onSelect={select}
+          onSave={save}
+          onRemove={remove}
+          onClear={clear}
+          onReset={update}
+        />
+      ) : (
+        <main className="workspace">
+          {active.kind === "audio" ? (
+            <Suspense fallback={<div className="stage">Opening audio…</div>}>
+              <AudioEditor key={active.id} doc={active} onEdit={(timeline) => edit(active.id, { timeline })} />
+            </Suspense>
+          ) : active.kind === "pdf" ? (
+            <Suspense fallback={<div className="stage">Opening PDF…</div>}>
+              <PdfEditor
+                key={active.id}
+                doc={active}
+                edits={active.pdfEdits ?? emptyEdits}
+                onEdit={(pdfEdits) => edit(active.id, { pdfEdits })}
+              />
+            </Suspense>
+          ) : (
+            <Specimen
+              key={`preview-${active.id}`}
+              doc={active}
+              loupe={loupe}
+              onToggleLoupe={() => setLoupe((v) => !v)}
+              diff={diff}
+            />
+          )}
           <Instrument
+            key={active.id}
             doc={active}
-            formatOptions={formats}
-            onChange={(patch) => wb.update(active.id, patch)}
             onSave={() => save(active)}
             onCopy={() => copy(active)}
-            onClose={() => wb.remove(active.id)}
-            receipt={receipt?.id === active.id ? receipt.text : null}
+            onChange={(prefs) => update(active.id, prefs)}
+            onRename={(stem) => rename(active.id, stem)}
+            multiple={docs.length > 1}
+            onRemove={() => remove(active.id)}
           />
-        </div>
-      ) : (
-        <Batch
-          docs={wb.docs}
-          activeId={wb.active?.id ?? null}
-          baseline={wb.baseline}
-          onAll={wb.updateAll}
-          onSelect={(id) => {
-            wb.setActiveId(id);
-            setView("bench");
-          }}
-          onSaveAll={() => wb.docs.forEach((d) => save(d))}
-          onAdd={pick}
-        />
+        </main>
       )}
-
       <input
-        ref={inputRef}
         type="file"
+        ref={input}
         multiple
-        accept="image/*,application/pdf"
-        className="hidden"
+        hidden
+        accept="image/jpeg,image/png,image/webp,image/avif,application/pdf,.avif,.webp,.pdf,.mp3,.wav,.m4a,.ogg,.flac,.opus,.aac,.webm,audio/mpeg,audio/wav,audio/flac,audio/mp4,audio/ogg,audio/webm"
         onChange={(e) => {
-          const files = Array.from(e.target.files ?? []);
-          if (files.length > 2) setView("all");
-          wb.addFiles(files);
+          add(Array.from(e.target.files ?? []));
           e.target.value = "";
         }}
       />
-
-      {dragging && (
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-paper/80 backdrop-blur-[1px]">
-          <div className="rounded-[10px] border border-dashed border-line-strong px-10 py-8">
-            <p className="text-[14px] text-ink">Drop to add</p>
-            <p className="mt-1 text-[14px] text-ink-3">images and PDFs</p>
-          </div>
+      {dragging && active && (
+        <div className="drop-overlay">
+          <Files size={36} />
+          Drop to add files
         </div>
       )}
-
-      {wb.queue && wb.queue.total > 1 && (
-        <div className="pointer-events-none fixed bottom-5 left-5 z-40 rounded-[6px] border border-line bg-raise px-3 py-2">
-          <span className="num text-[12px] text-ink-2">
-            reading {wb.queue.done} of {wb.queue.total}
-          </span>
+      {notice && (
+        <div role="status" className="toast pop">
+          {notice.error ? <CircleAlert /> : <Check />}
+          <span>{notice.text}</span>
+          <button className="icon" aria-label="Dismiss" onClick={() => setNotice(undefined)}>
+            <X />
+          </button>
         </div>
       )}
-    </div>
+      {help && <ShortcutDialog onClose={() => setHelp(false)} />}
+    </>
   );
-}
-
-function triggerDownload(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  a.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
-
-function outputName(doc: Doc) {
-  const base = doc.name.replace(/\.[^.]+$/, "");
-  if (doc.kind === "pdf") return `${base}.optimized.pdf`;
-  const ext = doc.settings.format === "jpeg" ? "jpg" : doc.settings.format;
-  return `${base}.optimized.${ext}`;
 }

@@ -1,0 +1,277 @@
+import { expect, test, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import { unzipSync } from "fflate";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
+import sharp from "sharp";
+
+const samples = "public/samples/";
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const field = async (page: Page, name: string, value: string) => {
+  const input = page.getByLabel(name, { exact: true });
+  await input.fill(value);
+  await input.press("Enter");
+};
+async function save(page: Page, label = "Download") {
+  await expect(button(page, label)).toBeEnabled();
+  const [download] = await Promise.all([
+    page.waitForEvent("download", { timeout: 5000 }),
+    button(page, label).click(),
+  ]);
+  return { name: download.suggestedFilename(), data: await readFile(await download.path()) };
+}
+
+let errors: string[] = [];
+test.beforeEach(async ({ page }) => {
+  errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  await page.goto("/");
+  await expect(button(page, "Choose files")).toBeVisible();
+});
+test.afterEach(() => expect(errors).toEqual([]));
+
+test("landing page, help, comparison, native resolution and a real limit", async ({ page }) => {
+  await page.keyboard.press("?");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await button(page, "Use light theme").click();
+  await page.reload();
+  await expect(button(page, "Use dark theme")).toBeVisible();
+  await page.getByText("fjord-export.png").click();
+  await expect(button(page, "Download")).toBeEnabled();
+  await page.keyboard.down("Space");
+  await expect(page.getByText("Differences amplified 8×")).toBeVisible();
+  await page.keyboard.up("Space");
+  await page.keyboard.press("l");
+  await expect(page.locator(".lens")).toBeVisible();
+  await page.keyboard.press("l");
+  const slider = page.getByRole("slider", { name: "Compare original with output" });
+  await slider.press("Home");
+  await expect(slider).toHaveValue("0");
+  await field(page, "Size limit", "500 KB");
+  const reduced = await save(page);
+  expect(reduced.name).toBe("fjord-export.optimized.jpg");
+  expect(reduced.data.byteLength).toBeLessThanOrEqual(500000);
+  const meta = await sharp(reduced.data).metadata();
+  expect(meta.format).toBe("jpeg");
+  expect(meta.width).toBeLessThan(3200);
+  await page.getByLabel("Allow resizing to fit").uncheck();
+  const native = await save(page);
+  expect(native.data.byteLength).toBeLessThanOrEqual(500000);
+  expect((await sharp(native.data).metadata()).width).toBe(3200);
+  await field(page, "Size limit", "20 B");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.locator(".result .sizes span")).toContainText("12.6 MB");
+  await expect(page.locator(".result .sizes strong")).toBeVisible();
+  await expect(button(page, "Download")).toBeDisabled();
+  await button(page, "Remove size limit").click();
+  await expect(button(page, "Download")).toBeEnabled();
+});
+
+for (const format of ["PNG", "AVIF", "WebP"]) {
+  test(`convert a transparent image to ${format} and verify its pixels`, async ({ page }) => {
+    const source = await sharp({
+      create: {
+        width: 480,
+        height: 320,
+        channels: 4,
+        background: { r: 80, g: 127, b: 230, alpha: 0.5 },
+      },
+    })
+      .png()
+      .toBuffer();
+    await page
+      .locator("input[type=file]")
+      .setInputFiles({ name: "art.png", mimeType: "image/png", buffer: source });
+    await field(page, "Longest side", "240");
+    await button(page, format).click();
+    const output = await save(page);
+    const decoder = sharp(output.data);
+    const metadata = await decoder.metadata();
+    expect(metadata.width).toBe(240);
+    expect(metadata.format).toBe(format === "AVIF" ? "heif" : format.toLowerCase());
+    const pixels = await decoder.raw().toBuffer();
+    expect(pixels[3]).toBeGreaterThanOrEqual(125);
+    expect(pixels[3]).toBeLessThanOrEqual(130);
+  });
+}
+
+test("manual conversion, rename, metadata, preset reuse and clipboard", async ({
+  page,
+  context,
+  browserName,
+}) => {
+  if (browserName === "chromium") await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const source = await sharp(samples + "photo-1018.jpg")
+    .resize(480)
+    .withExif({ IFD0: { Artist: "Unit Test" } })
+    .jpeg()
+    .toBuffer();
+  const file = { name: "green.jpg", mimeType: "image/jpeg", buffer: source };
+  const input = page.locator("input[type=file]");
+  await input.setInputFiles(file);
+  await field(page, "Size limit", "1 MB");
+  expect((await save(page, "Download original")).data.equals(source)).toBeTruthy();
+  await page.getByLabel("Always re-encode").check();
+  const encoded = await save(page);
+  expect((await sharp(encoded.data).metadata()).exif).toBeUndefined();
+  await button(page, "Remove size limit").click();
+  await field(page, "Longest side", "240");
+  await button(page, "WebP").click();
+  await button(page, "Presets").click();
+  await page.getByPlaceholder("Preset name").fill("Small web image");
+  await button(page, "Save preset").click();
+  await page.keyboard.press("Escape");
+  await button(page, "Close file").click();
+  await page.reload();
+  await input.setInputFiles(file);
+  await button(page, "Presets").click();
+  await page.getByText("Small web image").click();
+  await expect(button(page, "Download")).toBeEnabled();
+  await page.getByTitle("Rename output").click();
+  await field(page, "Output filename", "meeting");
+  const renamed = await save(page);
+  expect(renamed.name).toBe("meeting.webp");
+  const zip = await save(page, "Download as ZIP");
+  expect(Buffer.from(unzipSync(zip.data)[renamed.name]).equals(renamed.data)).toBeTruthy();
+  if (browserName !== "chromium") return;
+  await button(page, "Copy").click();
+  await expect(page.getByText("Image copied to clipboard")).toBeVisible();
+  expect(await page.evaluate(async () => (await navigator.clipboard.read())[0].types)).toContain("image/png");
+});
+
+test("multi-page PDF, pass-through, navigation, blocked export and recovery", async ({ page }) => {
+  await page.getByText("scan-pack.pdf").click();
+  await field(page, "Size limit", "2 MB");
+  const untouched = await save(page, "Download original");
+  expect(untouched.data.equals(await readFile(samples + "scan-pack.pdf"))).toBeTruthy();
+  await field(page, "Size limit", "350 KB");
+  await expect(button(page, "Download")).toBeEnabled();
+  await button(page, "Next page").click();
+  await expect(page.getByText("Page 2 of 9")).toBeVisible();
+  await expect(page.locator('.pdf-page[data-page="2"] canvas')).toBeVisible();
+  const output = await save(page);
+  expect(output.data.length).toBeLessThanOrEqual(350_000);
+  const task = getDocument({ data: new Uint8Array(output.data) });
+  const pdf = await task.promise;
+  expect(pdf.numPages).toBe(9);
+  await task.destroy();
+  await field(page, "Size limit", "1 KB");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.locator(".result .sizes span")).toContainText("1.28 MB");
+  await expect(page.locator(".result .sizes strong")).toBeVisible();
+  await expect(button(page, "Download")).toBeDisabled();
+  await button(page, "Reset settings").click();
+  await expect(button(page, "Download")).toBeEnabled();
+});
+
+test("exclude broken files and keep individual settings in a ZIP with duplicate names", async ({ page }) => {
+  const photo = {
+    name: "scene.jpg",
+    mimeType: "image/jpeg",
+    buffer: await readFile(samples + "photo-1018.jpg"),
+  };
+  await page
+    .locator("input[type=file]")
+    .setInputFiles([photo, photo, { ...photo, name: "broken.jpg", buffer: Buffer.from("bad") }]);
+  await expect(page.getByText("2 of 3 ready")).toBeVisible();
+  await page.locator(".file-info").first().click();
+  await field(page, "Longest side", "900");
+  await button(page, "Batch, 3 files").click();
+  await field(page, "Longest side", "410");
+  await expect(page.getByText("1 file has custom settings.")).toBeVisible();
+  const zip = await save(page, "Download ZIP (2)");
+  const entries = Object.values(unzipSync(zip.data));
+  expect(entries.length).toBe(2);
+  const widths = await Promise.all(entries.map(async (data) => (await sharp(data).metadata()).width));
+  expect(widths).toEqual([900, 410]);
+  await button(page, "Clear all").click();
+  await button(page, "Remove all files").click();
+  await expect(button(page, "Choose files")).toBeVisible();
+});
+
+test("mobile layout, pasted files, rapid edits, cancellation and a new session", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const fits = async () =>
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  await fits();
+  await page.evaluate(async () => {
+    const blob = await (await fetch("/samples/ridge-camera.jpg")).blob();
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], "sample.jpg", { type: blob.type }));
+    const event = new Event("paste", { cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: transfer });
+    window.dispatchEvent(event);
+  });
+  await button(page, "AVIF").click();
+  await button(page, "WebP").click();
+  await button(page, "JPEG").click();
+  await field(page, "Longest side", "600");
+  const output = await save(page);
+  const metadata = await sharp(output.data).metadata();
+  expect(metadata.format).toBe("jpeg");
+  expect(metadata.width).toBe(600);
+  await fits();
+  await button(page, "AVIF").click();
+  await button(page, "Close file").click();
+  await button(page, "Try a batch").click();
+  await expect(page.getByText("4 of 4 ready")).toBeVisible();
+  await fits();
+});
+
+test("pinned batch tab, scrolling, keyboard selection and adjacent tab close", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 800 });
+  const buffer = await sharp("public/samples/photo-1018.jpg").resize(240).jpeg().toBuffer();
+  const files = Array.from({ length: 7 }, (_, i) => ({
+    name: "Long filename for the mountain trip " + (i + 1) + ".jpg",
+    mimeType: "image/jpeg",
+    buffer,
+  }));
+  await page.locator("input[type=file]").setInputFiles(files);
+  const batch = button(page, "Batch, 7 files");
+  await expect(batch).toHaveAttribute("aria-current", "page");
+  await expect(button(page, "Scroll tabs right")).toBeEnabled();
+  await button(page, "Scroll tabs right").click();
+  await expect(button(page, "Scroll tabs left")).toBeEnabled();
+  await batch.press("End");
+  const last = button(page, files[6].name);
+  await expect(last).toHaveAttribute("aria-current", "page");
+  await expect(last).toBeInViewport({ ratio: 0.95 });
+  await last.press("ArrowLeft");
+  await expect(button(page, files[5].name)).toBeFocused();
+  await button(page, "Close " + files[5].name).click();
+  await expect(last).toHaveAttribute("aria-current", "page");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await expect(last).toBeInViewport({ ratio: 0.95 });
+  await button(page, "Batch, 6 files").click();
+  await expect(page.locator(".batch")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.locator(".file-info").nth(2).click();
+  await expect(button(page, files[2].name)).toHaveAttribute("aria-current", "page");
+  await expect(button(page, files[2].name)).toBeInViewport({ ratio: 0.95 });
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".batch")).toBeVisible();
+});
+
+test("target slider scales with a small file, accepts exact units and resets to automatic", async ({
+  page,
+}) => {
+  const jpeg = await sharp("public/samples/photo-1018.jpg").resize(500).jpeg({ quality: 90 }).toBuffer();
+  await page
+    .locator("input[type=file]")
+    .setInputFiles({ name: "small.jpg", mimeType: "image/jpeg", buffer: jpeg });
+  const slider = page.getByRole("slider", { name: "Target size" });
+  await expect(slider).toHaveValue("100");
+  await expect(button(page, "500 KB")).toHaveCount(0);
+  await slider.fill("50");
+  const target = Math.floor(jpeg.length / 2);
+  await expect(page.locator("#limit")).toHaveValue(target / 1000 + " KB");
+  expect((await save(page)).data.length).toBeLessThanOrEqual(target);
+  await field(page, "Size limit", "14 KB");
+  expect((await save(page)).data.length).toBeLessThanOrEqual(14000);
+  await slider.press("End");
+  await expect(page.locator("#limit")).toHaveValue("");
+  await expect(button(page, "Download")).toBeEnabled();
+});

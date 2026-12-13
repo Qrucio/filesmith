@@ -1,74 +1,105 @@
+import type { PdfEdit } from "./pdf-edits";
+import type { Timeline } from "./audio-edits";
+
+export type AudioFormat = "mp3" | "wav" | "flac" | "m4a";
+export type AudioSource = AudioFormat | "ogg" | "aac" | "webm";
+export interface AudioInfo {
+  format: AudioSource;
+  channels: number;
+  sampleRate: number;
+  sourceSampleRate?: number;
+  length: number;
+  peaks: Float32Array;
+  initial: Timeline;
+}
+
 export type Format = "jpeg" | "webp" | "png" | "avif";
-
+export type PdfMode = "smart" | "lossless" | "raster";
 export type Verdict = "indistinguishable" | "softened" | "artifacted";
-
-export type MeasureState = "idle" | "estimating" | "measuring" | "measured" | "blocked" | "exempt";
 
 export interface Settings {
   format: Format;
-  /** hard ceiling in bytes, null means use the knee */
   ceiling: number | null;
-  /** 0..1 encoder quality */
   quality: number;
-  /** longest edge in px, null means native */
   maxEdge: number | null;
-  /** pdf raster resolution */
   dpi: number;
-  /** pinned by the user, excluded from baseline edits */
-  pinned: boolean;
-  stripMeta: boolean;
+  pdfMode: PdfMode;
+  reencode: boolean;
+  keepDimensions: boolean;
 }
 
-export interface Measure {
-  bytes: number;
-  quality: number;
+// Missing fields inherit the recommendations for that particular file.
+export type Preferences = Partial<Settings> & {
+  pdfQuality?: number;
+  audioFormat?: AudioFormat;
+  bitrate?: number;
+  mono?: boolean;
+  gainDb?: number;
+  fadeIn?: number;
+  fadeOut?: number;
+  sampleRate?: number;
+};
+
+export interface ImageColor {
+  graphic?: boolean;
+
+  jpegTrim?: Blob;
+  hasProfile?: boolean;
+  bitDepth?: number;
+}
+
+export interface ImageChanges {
+  paletteSize?: number;
+  lossless?: boolean;
+  resizeReason?: "canvas" | "webp" | "limit";
+  originalSamples?: boolean;
+}
+
+export interface Info extends ImageColor {
   width: number;
   height: number;
-  verdict: Verdict;
-  psnr: number;
-  dpi?: number;
-  /** true when the number is a model, not a real encode */
-  estimated?: boolean;
-  /** bytes for one page at 150 DPI, measured not modelled */
-  pageCost?: number;
-  state: MeasureState;
-  /** object url of the last real encode */
-  url?: string;
-  /** set when the ceiling cannot be honored */
-  blockedReason?: string;
+  thumb: string;
+  format?: Format;
+  quality?: number;
+  hasAlpha?: boolean;
+  sourceFormat?: Format;
+  pages?: number;
+  audio?: AudioInfo;
+  pdfRestriction?: string;
 }
 
-export interface CurvePoint {
-  q: number;
-  bytes: number;
+export interface Result extends ImageChanges {
+  blob: Blob;
+  width: number;
+  height: number;
+  quality?: number;
+  dpi?: number;
+  thumb?: string;
+  psnr?: number;
+  verdict?: Verdict;
+  original?: boolean;
+  blockedReason?: string;
+  blockedBytes?: number;
+  pdfMode?: PdfMode;
+  imagesOptimized?: number;
+  noEligibleImages?: boolean;
+  pdfNote?: string;
+  audio?: { format: AudioSource; duration: number; channels: number; sampleRate: number; bitrate?: number };
 }
 
 export interface Doc {
   id: string;
-  name: string;
-  size: number;
-  kind: "image" | "pdf";
-  width: number;
-  height: number;
-  pages?: number;
-  /** object url of the original */
-  url: string;
-  bitmap?: ImageBitmap;
-  curve?: CurvePoint[];
-  settings: Settings;
-  measure?: Measure;
-  /** pdf only, a tiny render of page one */
-  thumb?: string;
-  /** format the source arrived in, before any choice */
-  sourceFormat?: Format;
-  /** kept so a pdf can be re-rendered on save */
-  file?: File;
-}
-
-export interface Constraint {
-  id: string;
-  name: string;
-  ceiling: number;
-  format: Format | "any";
-  note: string;
+  file: File;
+  kind: "image" | "pdf" | "audio";
+  timeline?: Timeline;
+  pdfEdits?: PdfEdit[];
+  info?: Info;
+  preferences: Preferences;
+  pinned: boolean;
+  stem?: string;
+  result?: Result;
+  error?: string;
+  progress?: string;
+  revision: number;
+  readyAt?: number;
 }

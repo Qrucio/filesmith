@@ -1,0 +1,64 @@
+.working .file-tabs {
+  margin: 0; gap: 8px; min-width: 0; flex: 1;
+  padding-left: 14px; border-left: 1px solid var(--line);
+}
+.file-tabs button { font-size: 14px; }
+.file-tabs button:focus-visible { outline-offset: -2px; }
+.batch-tab, .file-tab {
+  flex: none; display: flex; align-items: center; height: 38px;
+  border-radius: 8px; color: var(--muted);
+  transition: background-color .16s, color .16s;
+}
+.batch-tab { gap: 7px; padding: 0 10px; }
+.batch-tab span {
+  font-size: 12px; min-width: 20px; padding: 1px 5px; border-radius: 5px;
+  background: var(--field); color: var(--muted);
+}
+.tab-strip { display: flex; align-items: center; flex: 1; min-width: 0; }
+.tab-scroll {
+  flex: none; width: 26px; height: 36px; border-radius: 6px; color: var(--muted);
+}
+.tab-scroll:disabled { opacity: .28; }
+.tab-rail {
+  position: relative; overflow-x: auto; overscroll-behavior-x: contain;
+  scrollbar-width: none; min-width: 0; flex: 1; container-type: inline-size;
+}
+.tab-track { display: flex; gap: 4px; width: max-content; }
+.file-tab { max-width: min(228px, 100cqi); padding-right: 5px; gap: 2px; }
+.tab-open {
+  min-width: 0; height: 100%; padding: 0 3px 0 10px; border-radius: 8px 4px 4px 8px;
+}
+.tab-open img, .tab-open svg {
+  width: 21px; height: 21px; flex: none; object-fit: cover; border-radius: 4px;
+}
+.tab-open svg { padding: 2px; color: var(--soft); }
+.tab-name { display: flex; min-width: 0; white-space: nowrap; }
+.tab-close {
+  width: 24px; height: 26px; border-radius: 5px; color: var(--soft); flex: none;
+}
+.batch-tab:hover, .file-tab:hover, .tab-scroll:hover:enabled { background: var(--panel); color: var(--ink); }
+.file-tab.current, .batch-tab[aria-current] { background: var(--field); color: var(--ink); }
+.batch-tab[aria-current] svg { color: var(--accent); }
+.batch-tab[aria-current] span { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.tab-close:hover { background: var(--hover); color: var(--ink); }
+@media (hover: hover) {
+  .file-tab:not(.current, :hover, :focus-within) .tab-close { opacity: 0; }
+}
+@media (max-width: 1040px) {
+  header.multi { padding-inline: 16px; gap: 12px; }
+  .multi .brand span { display: none; }
+  .working .file-tabs { padding-left: 8px; gap: 4px; }
+}
+@media (max-width: 740px) {
+  header.working.multi {
+    height: auto; flex-wrap: wrap; padding: 8px 12px; gap: 6px 12px;
+  }
+  header.multi .brand, header.multi .brand span { display: flex; }
+  header.multi .file-tabs { order: 1; flex-basis: 100%; padding: 0; border: 0; }
+  .file-tab, .batch-tab { height: 40px; }
+  .tab-close { width: 30px; height: 34px; }
+  .tab-scroll { display: none; }
+  .batch-tab { padding: 0 7px; gap: 5px; }
+  .tab-rail { scroll-snap-type: x proximity; }
+  .file-tab { scroll-snap-align: start; }
+}

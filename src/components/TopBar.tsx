@@ -1,103 +1,249 @@
-import { FileText, Image as ImageIcon, Plus, X, LayoutList, Frame } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  AudioLines,
+  ChevronLeft,
+  ChevronRight,
+  CircleAlert,
+  FileText,
+  Image,
+  Keyboard,
+  LayoutList,
+  Moon,
+  Plus,
+  Sun,
+  X,
+} from "lucide-react";
 import type { Doc } from "../lib/types";
-import { bytes } from "../lib/format";
 
 interface Props {
   docs: Doc[];
-  activeId: string | null;
+  active?: Doc;
+  batch: boolean;
+  onAll: () => void;
   onSelect: (id: string) => void;
-  onClose: (id: string) => void;
   onAdd: () => void;
-  view: "bench" | "all";
-  setView: (v: "bench" | "all") => void;
-  totalSize: number;
+  onClose: (id: string) => void;
+  light: boolean;
+  toggleLight: () => void;
+  onHelp: () => void;
 }
 
-export function TopBar({ docs, activeId, onSelect, onClose, onAdd, view, setView, totalSize }: Props) {
+type TabsProps = Pick<Props, "docs" | "onSelect" | "onAll" | "onClose"> & { current?: string };
+
+function FileTabs({ docs, current, onSelect, onAll, onClose }: TabsProps) {
+  const rail = useRef<HTMLDivElement>(null);
+  const [overflow, setOverflow] = useState(false);
+  const [edges, setEdges] = useState({ start: true, end: false });
+
+  function trackEdges() {
+    const el = rail.current!;
+    const start = el.scrollLeft <= 1;
+    const end = el.scrollLeft + el.clientWidth >= el.scrollWidth - 1;
+    setEdges((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+  }
+
+  useLayoutEffect(() => {
+    const el = rail.current!;
+    const resize = () => {
+      // Measure against the full container, independent of the scroll buttons.
+      setOverflow(el.firstElementChild!.scrollWidth > el.parentElement!.clientWidth + 1);
+      const selected = el.querySelector<HTMLElement>(".current");
+      if (selected) {
+        const left = selected.offsetLeft;
+        const right = left + selected.offsetWidth;
+        if (left < el.scrollLeft) el.scrollLeft = left;
+        else if (right > el.scrollLeft + el.clientWidth) el.scrollLeft = right - el.clientWidth;
+      }
+      trackEdges();
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(el);
+    observer.observe(el.firstElementChild!);
+    return () => observer.disconnect();
+  }, [current, docs.length, overflow]);
+
+  function scroll(direction: number) {
+    const el = rail.current!;
+    el.scrollBy({
+      left: direction * Math.max(100, el.clientWidth * 0.75),
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+    });
+  }
+
+  function navigate(event: KeyboardEvent<HTMLElement>) {
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-view]"));
+    const index = tabs.indexOf(event.target as HTMLButtonElement);
+    if (index < 0) return;
+    const last = tabs.length - 1;
+    const target = {
+      ArrowLeft: index === 0 ? last : index - 1,
+      ArrowRight: index === last ? 0 : index + 1,
+      Home: 0,
+      End: last,
+    }[event.key];
+    if (target === undefined) return;
+    event.preventDefault();
+    tabs[target].focus({ preventScroll: true });
+    tabs[target].click();
+  }
+
   return (
-    <header className="flex h-[52px] shrink-0 items-center gap-4 border-b border-line px-5">
-      <div className="flex shrink-0 items-center gap-2">
-        <svg width="15" height="15" viewBox="0 0 16 16" className="text-ink-2" aria-hidden>
-          <rect x="3.5" y="3.5" width="9" height="9" fill="none" stroke="currentColor" strokeWidth="1.5" />
-          <path d="M8 0.5v2.5M8 13v2.5M0.5 8H3M13 8h2.5" stroke="currentColor" strokeWidth="1.5" />
-        </svg>
-        <span className="text-[14px] font-medium text-ink">filesmith</span>
-      </div>
-
-      {docs.length > 0 && (
-        <>
-          <div className="h-4 w-px shrink-0 bg-line" />
-          <nav className="scroll-thin -mx-1 flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto px-1">
-            {docs.map((d) => (
-              <div
-                key={d.id}
-                className={`group flex h-7 shrink-0 items-center gap-2 rounded-[6px] pl-3 pr-2 transition-colors duration-150 ${
-                  d.id === activeId && view === "bench" ? "bg-raise text-ink" : "text-ink-3 hover:bg-raise/60 hover:text-ink-2"
-                }`}
-              >
-                <button onClick={() => onSelect(d.id)} className="flex max-w-[168px] items-center gap-1.5">
-                  {d.kind === "pdf" ? (
-                    <FileText size={14} strokeWidth={1.5} className="shrink-0" />
-                  ) : (
-                    <ImageIcon size={14} strokeWidth={1.5} className="shrink-0" />
-                  )}
-                  <span className="truncate text-[14px]">{d.name}</span>
-                </button>
-                <button
-                  onClick={() => onClose(d.id)}
-                  className="rounded-[3px] p-0.5 opacity-0 transition-opacity duration-150 hover:text-ink group-hover:opacity-100"
-                  aria-label={`Close ${d.name}`}
-                >
-                  <X size={14} strokeWidth={1.5} />
-                </button>
-              </div>
-            ))}
-            <button
-              onClick={onAdd}
-              className="ml-0.5 flex size-7 shrink-0 items-center justify-center rounded-[6px] text-ink-3 transition-colors duration-150 hover:bg-raise hover:text-ink"
-              aria-label="Add file"
-            >
-              <Plus size={14} strokeWidth={1.5} />
-            </button>
-          </nav>
-
-          <div className="flex shrink-0 items-center gap-3">
-            <span className="num hidden text-[12px] text-ink-3 lg:block">{bytes(totalSize)} on the bench</span>
-            <div className="flex items-center gap-0.5 rounded-[6px] border border-line p-0.5">
-              <Toggle active={view === "bench"} onClick={() => setView("bench")} title="Single file">
-                <Frame size={14} strokeWidth={1.5} />
-              </Toggle>
-              <Toggle active={view === "all"} onClick={() => setView("all")} title="All files">
-                <LayoutList size={14} strokeWidth={1.5} />
-              </Toggle>
-            </div>
+    <nav className="file-tabs" aria-label="Open files" onKeyDown={navigate}>
+      <button
+        className="batch-tab"
+        data-view
+        aria-label={`Batch, ${docs.length} files`}
+        aria-current={!current ? "page" : undefined}
+        tabIndex={current ? -1 : 0}
+        onClick={onAll}
+        title="Batch view (Esc)"
+      >
+        <LayoutList size={16} /> Batch <span>{docs.length}</span>
+      </button>
+      <div className="tab-strip">
+        {overflow && (
+          <button
+            className="tab-scroll"
+            aria-label="Scroll tabs left"
+            disabled={edges.start}
+            onClick={() => scroll(-1)}
+          >
+            <ChevronLeft />
+          </button>
+        )}
+        <div className="tab-rail" ref={rail} onScroll={trackEdges}>
+          <div className="tab-track">
+            {docs.map((doc) => {
+              const selected = doc.id === current;
+              const name = doc.file.name;
+              const dot = name.lastIndexOf(".");
+              const split = dot > 0 && name.length - dot <= 6;
+              return (
+                <div className={`file-tab${selected ? " current" : ""}`} key={doc.id}>
+                  <button
+                    className="tab-open"
+                    data-view
+                    aria-label={name}
+                    title={name}
+                    aria-current={selected ? "page" : undefined}
+                    tabIndex={selected ? 0 : -1}
+                    onClick={() => onSelect(doc.id)}
+                  >
+                    {doc.error ? (
+                      <CircleAlert className="bad" />
+                    ) : doc.kind === "audio" ? (
+                      <AudioLines />
+                    ) : doc.info?.thumb ? (
+                      <img src={doc.info.thumb} alt="" />
+                    ) : doc.kind === "pdf" ? (
+                      <FileText />
+                    ) : (
+                      <Image />
+                    )}
+                    <span className="tab-name">
+                      <span className="truncate">{split ? name.slice(0, dot) : name}</span>
+                      {split && name.slice(dot)}
+                    </span>
+                  </button>
+                  <button
+                    className="tab-close"
+                    tabIndex={selected ? 0 : -1}
+                    aria-label={`Close ${name}`}
+                    title={`Close ${name}`}
+                    onClick={() => onClose(doc.id)}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              );
+            })}
           </div>
-        </>
-      )}
-    </header>
+        </div>
+        {overflow && (
+          <button
+            className="tab-scroll"
+            aria-label="Scroll tabs right"
+            disabled={edges.end}
+            onClick={() => scroll(1)}
+          >
+            <ChevronRight />
+          </button>
+        )}
+      </div>
+    </nav>
   );
 }
 
-function Toggle({
+export function TopBar({
   active,
-  onClick,
-  title,
-  children,
-}: {
-  active: boolean;
-  onClick: () => void;
-  title: string;
-  children: React.ReactNode;
-}) {
+  docs,
+  batch,
+  onAll,
+  onSelect,
+  onAdd,
+  onClose,
+  light,
+  toggleLight,
+  onHelp,
+}: Props) {
   return (
-    <button
-      onClick={onClick}
-      title={title}
-      className={`flex size-6 items-center justify-center rounded-[4px] transition-colors duration-150 ${
-        active ? "bg-raise text-ink" : "text-ink-3 hover:text-ink-2"
-      }`}
-    >
-      {children}
-    </button>
+    <header className={active ? (docs.length > 1 ? "working multi" : "working") : ""}>
+      <div className="brand">
+        <img src="/favicon.svg" alt="" width="30" height="30" />
+        <span>filesmith</span>
+      </div>
+      {active &&
+        (docs.length > 1 ? (
+          <FileTabs
+            docs={docs}
+            current={batch ? undefined : active.id}
+            onSelect={onSelect}
+            onAll={onAll}
+            onClose={onClose}
+          />
+        ) : (
+          <div className="file-nav">
+            <strong className="truncate" title={active.file.name}>
+              {active.file.name}
+            </strong>
+            <button
+              className="icon"
+              aria-label="Close file"
+              title="Close file"
+              onClick={() => onClose(active.id)}
+            >
+              <X />
+            </button>
+          </div>
+        ))}
+      <nav aria-label="Tools">
+        {active && (
+          <button onClick={onAdd} className="secondary add">
+            <Plus />
+            Add files
+          </button>
+        )}
+        <button
+          className="quiet help"
+          onClick={onHelp}
+          title="Keyboard shortcuts (?)"
+          aria-label="Keyboard shortcuts"
+        >
+          <Keyboard size={19} />
+          {!active && <span>Shortcuts</span>}
+        </button>
+        <span className="divider" />
+        <button
+          className="icon"
+          onClick={toggleLight}
+          title={light ? "Use dark theme" : "Use light theme"}
+          aria-label={light ? "Use dark theme" : "Use light theme"}
+        >
+          {light ? <Moon size={18} /> : <Sun size={19} />}
+        </button>
+      </nav>
+    </header>
   );
 }

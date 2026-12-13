@@ -1,0 +1,698 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import {
+  ArrowLeft,
+  ArrowLeftToLine,
+  ArrowRight,
+  ArrowRightToLine,
+  AudioLines,
+  CopyPlus,
+  Crop,
+  GripVertical,
+  Headphones,
+  LoaderCircle,
+  Minus,
+  Pause,
+  Play,
+  Plus,
+  Redo2,
+  Repeat,
+  Scissors,
+  SkipBack,
+  SplitSquareHorizontal,
+  Undo2,
+} from "lucide-react";
+import { decode, maxSamples, schedule } from "../lib/audio";
+import {
+  editTimeline,
+  frames,
+  parseTime,
+  sliceClips,
+  timecode,
+  type Clip,
+  type Timeline,
+} from "../lib/audio-edits";
+import type { AudioInfo, Doc } from "../lib/types";
+import { formatLabel } from "../lib/format";
+import "../styles/audio.css";
+
+type Props = { doc: Doc; onEdit: (timeline: Timeline) => void };
+type Selection = { start: number; end: number };
+export default function AudioEditor(props: Props) {
+  const { info, error } = props.doc;
+  if (!info?.audio)
+    return <div className="stage">{error ? <AudioLines size={44} /> : <LoaderCircle className="spin" />}</div>;
+  return <Editor {...props} audio={info.audio} />;
+}
+
+function TimeField({
+  label,
+  position,
+  rate,
+  change,
+}: {
+  label: string;
+  position: number;
+  rate: number;
+  change: (frame: number) => void;
+}) {
+  const [draft, setDraft] = useState<string>();
+  return (
+    <label>
+      {label}
+      <input
+        aria-label={"Selection " + label.toLowerCase()}
+        value={draft ?? timecode(position / rate)}
+        onFocus={(e) => e.target.select()}
+        inputMode="decimal"
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Escape") setDraft(undefined);
+          if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+            e.preventDefault();
+            setDraft(undefined);
+            change(position + Math.round(rate * (e.shiftKey ? 1 : 0.01)) * (e.key === "ArrowUp" ? 1 : -1));
+          }
+        }}
+        onBlur={() => {
+          if (draft === undefined) return;
+          const value = parseTime(draft);
+          if (Number.isFinite(value)) change(Math.round(value * rate));
+          setDraft(undefined);
+        }}
+      />
+    </label>
+  );
+}
+
+function Wave({ audio, clips, zoom }: { audio: AudioInfo; clips: Clip[]; zoom: number }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    const el = canvas.current!;
+    function draw() {
+      const w = el.clientWidth,
+        h = el.clientHeight;
+      if (!w || !h) return;
+      const px = Math.min(devicePixelRatio, 2, 8192 / w);
+      el.width = Math.round(w * px);
+      el.height = Math.round(h * px);
+      const ctx = el.getContext("2d")!;
+      ctx.scale(px, px);
+      const count = frames(clips);
+      const { peaks, length } = audio;
+      ctx.fillStyle = "#ff965b";
+      let offset = 0;
+      const step = w > 3000 ? 2 : 3;
+      for (const clip of clips) {
+        const left = (w * offset) / count;
+        offset += clip.end - clip.start;
+        const right = (w * offset) / count;
+        for (let x = left; x < right; x += step) {
+          const first = Math.floor(((clip.start + ((x - left) * count) / w) * peaks.length) / length);
+          const last = Math.ceil(
+            (Math.min(clip.end, clip.start + ((x - left + step) * count) / w) * peaks.length) / length,
+          );
+          let peak = 0;
+          for (let i = first; i < last; i++) peak = Math.max(peak, peaks[i] || 0);
+          const height = Math.max(2, Math.min(1, peak) * h * 0.9);
+          ctx.fillRect(x, (h - height) / 2, Math.min(step - 0.85, right - x), height);
+        }
+      }
+    }
+    const observer = new ResizeObserver(draw);
+    observer.observe(el);
+    draw();
+    return () => observer.disconnect();
+  }, [clips, audio, zoom]);
+  return <canvas ref={canvas} aria-hidden="true" />;
+}
+
+function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
+  const timeline = doc.timeline ?? audio.initial;
+  const { clips } = timeline;
+  const total = frames(clips);
+  const rate = audio.sampleRate;
+  const [range, setRange] = useState<Selection>({ start: 0, end: 0 });
+  const { start, end } = range;
+  const chosen = end > start;
+  const [cursor, setCursor] = useState(0);
+  const [zoom, setZoom] = useState(1);
+  const [playing, setPlaying] = useState(false);
+  const [loop, setLoop] = useState(false);
+  const [previewRevision, setPreviewRevision] = useState<number>();
+  const output = previewRevision === doc.revision && !doc.result?.original ? doc.result?.blob : undefined;
+  const [warning, setWarning] = useState("");
+  const context = useRef<AudioContext | null>(null);
+  const playback = useRef<ReturnType<typeof schedule> | null>(null);
+  const generation = useRef(0);
+  const raf = useRef(0);
+
+  const scroll = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ anchor: number; x: number; mode: "handle" | "select" | "scrub"; resume?: boolean } | null>(
+    null,
+  );
+  const stop = useCallback(() => {
+    generation.current++;
+    cancelAnimationFrame(raf.current);
+    playback.current?.stop();
+    playback.current = null;
+    setPlaying(false);
+  }, []);
+  useEffect(
+    () => () => {
+      stop();
+      void context.current?.close();
+    },
+    [stop],
+  );
+  useEffect(() => () => stop(), [clips, doc.preferences, output, stop]);
+
+  async function play(startAt?: number, loopState = loop) {
+    if (playing && startAt === undefined) {
+      stop();
+      return;
+    }
+    const ticket = ++generation.current;
+    setWarning("");
+    setPlaying(true);
+    try {
+      const ctx = (context.current ??= new AudioContext());
+      await ctx.resume();
+      let buffer = await decode(output ?? doc.file, rate);
+      if (generation.current !== ticket) return;
+      const pos = startAt ?? cursor;
+      const scoped = chosen && (loopState || (pos >= start && pos < end));
+      const from = scoped ? start : 0;
+      const to = scoped ? end : total;
+      const at = pos >= from && pos < to ? pos : from;
+      if (loopState || output) {
+        // Browser looping is sample-clock driven and continues in background tabs.
+        if (!output) {
+          const mix = new OfflineAudioContext(doc.preferences.mono ? 1 : audio.channels, total, rate);
+          schedule(mix, buffer, clips, doc.preferences);
+          buffer = await mix.startRendering();
+          if (generation.current !== ticket) return;
+        }
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.loop = loopState;
+        source.loopStart = from / rate;
+        source.loopEnd = to / rate;
+        source.connect(ctx.destination);
+        const clock = ctx.currentTime;
+        if (loopState) source.start(clock, at / rate);
+        else source.start(clock, at / rate, (to - at) / rate);
+        playback.current = {
+          start: clock,
+          stop: () => {
+            source.stop();
+            source.disconnect();
+          },
+        };
+      } else playback.current = schedule(ctx, buffer, clips, doc.preferences, at, to);
+      const tick = () => {
+        if (!playback.current || generation.current !== ticket) return;
+        const now = at + Math.round((ctx.currentTime - playback.current.start) * rate);
+        if (now >= to && !loopState) {
+          stop();
+          setCursor(from);
+          return;
+        }
+        setCursor(from + ((now - from) % (to - from)));
+        raf.current = requestAnimationFrame(tick);
+      };
+      tick();
+    } catch {
+      if (generation.current === ticket) {
+        stop();
+        setWarning("Playback unavailable. Check the browser’s audio permissions.");
+      }
+    }
+  }
+
+  function seek(frame: number, resume = playing) {
+    stop();
+    setCursor(frame);
+    if (resume && (frame < total || loop)) void play(frame);
+  }
+  function select(a: number, b = a) {
+    stop();
+    setCursor(a);
+    setRange({ start: a, end: b });
+  }
+  function commit(edit: Clip[] | "undo" | "redo", a = 0, b = a) {
+    const next = editTimeline(timeline, edit);
+    if (next === timeline) return;
+    if (next.clips.length > 256 || frames(next.clips) * audio.channels > maxSamples) {
+      setWarning("This edit exceeds the track limit. Shorten it or use fewer than 256 clips.");
+      return;
+    }
+    setWarning("");
+    select(a, b);
+    onEdit(next);
+  }
+  const before = sliceClips(clips, 0, start);
+  const selected = sliceClips(clips, start, end);
+  const after = sliceClips(clips, end, total);
+  const splitPoint = cursor;
+  const boundaries = [0];
+  for (const clip of clips) boundaries.push(boundaries.at(-1)! + clip.end - clip.start);
+  const active = Math.max(
+    0,
+    boundaries.findLastIndex((n) => n <= Math.min(chosen ? start : cursor, total - 1)),
+  );
+  const clipStart = boundaries[active];
+  const clipEnd = boundaries[active + 1];
+  const canTrimHead = cursor > clipStart && cursor < clipEnd;
+  const canCut = (chosen && end - start < total) || clips.length > 1;
+  const canTrim = (chosen && end - start < total) || clips.length > 1;
+  const split = () =>
+    commit([...sliceClips(clips, 0, splitPoint), ...sliceClips(clips, splitPoint, total)], splitPoint);
+  const trimStart = () =>
+    canTrimHead && commit([...sliceClips(clips, 0, clipStart), ...sliceClips(clips, cursor, total)], clipStart);
+  const trimEnd = () =>
+    canTrimHead && commit([...sliceClips(clips, 0, cursor), ...sliceClips(clips, clipEnd, total)], cursor);
+  const cut = () => {
+    if (chosen && end - start < total) {
+      commit([...before, ...after], start);
+    } else if (clips.length > 1) {
+      const next = clips.filter((_, i) => i !== active);
+      commit(next, Math.min(clipStart, frames(next)));
+    }
+  };
+  const trim = () => {
+    if (chosen && end - start < total) commit(selected);
+    else if (clips.length > 1) commit([clips[active]]);
+  };
+  const duplicate = () => {
+    if (chosen) {
+      commit([...before, ...selected, ...selected, ...after], end, end + end - start);
+    } else {
+      const next = clips.slice();
+      next.splice(active + 1, 0, clips[active]);
+      commit(next, clipEnd);
+    }
+  };
+  const markIn = () => {
+    if (cursor >= total) return;
+    stop();
+    setRange({ start: cursor, end: chosen && end > cursor ? end : total });
+  };
+  const markOut = () => {
+    if (cursor <= 0) return;
+    stop();
+    setRange({ start: chosen && start < cursor ? start : 0, end: cursor });
+  };
+  const clamp = (n: number) => Math.max(0, Math.min(total, n));
+  const position = (event: PointerEvent<HTMLDivElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return clamp(Math.round(((event.clientX - rect.left) / rect.width) * total));
+  };
+  function pointerDown(event: PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || !event.isPrimary) return;
+    const el = event.currentTarget;
+    el.setPointerCapture(event.pointerId);
+    el.focus({ preventScroll: true });
+    const handle = (event.target as HTMLElement).dataset.handle;
+    const frame = position(event);
+    const mode = handle ? "handle" : event.shiftKey ? "select" : "scrub";
+    const resume = playing && mode === "scrub";
+    drag.current = {
+      anchor: handle === "start" ? end : handle === "end" ? start : frame,
+      x: event.clientX,
+      mode,
+      resume,
+    };
+    if (mode === "select") select(frame);
+    else if (mode === "scrub") seek(frame, false);
+    else stop();
+  }
+  function pointerMove(event: PointerEvent<HTMLDivElement>) {
+    const d = drag.current;
+    if (!d || !event.isPrimary) return;
+    const frame = position(event);
+    if (d.mode === "scrub") {
+      setCursor(frame);
+      return;
+    }
+    if (d.mode === "select" && Math.abs(event.clientX - d.x) < 3) return;
+    const a = Math.min(d.anchor, frame);
+    setRange({ start: a, end: Math.max(d.anchor, frame) });
+    setCursor(a);
+  }
+  function move(index: number, target: number) {
+    if (
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index >= clips.length ||
+      target === index ||
+      target < 0 ||
+      target >= clips.length
+    )
+      return;
+    const sequence = clips.slice();
+    sequence.splice(target, 0, ...sequence.splice(index, 1));
+    const a = frames(sequence.slice(0, target));
+    commit(sequence, a, a + sequence[target].end - sequence[target].start);
+  }
+  useLayoutEffect(() => {
+    const el = scroll.current!;
+    const x = (cursor / total) * el.scrollWidth;
+    if (x < el.scrollLeft || x > el.scrollLeft + el.clientWidth) el.scrollLeft = x - el.clientWidth * 0.25;
+  }, [zoom, cursor, total]);
+  useEffect(() => {
+    const typing = (target: EventTarget | null) =>
+      target instanceof HTMLElement &&
+      !!target.closest("input:not([type=range],[type=checkbox],[type=radio]),select,textarea,[contenteditable]");
+    function key(e: KeyboardEvent) {
+      if (document.querySelector("dialog[open]") || e.defaultPrevented || e.altKey || typing(e.target)) return;
+      if (e.ctrlKey || e.metaKey) {
+        if (e.key.toLowerCase() === "z") {
+          e.preventDefault();
+          commit(e.shiftKey ? "redo" : "undo");
+        }
+        return;
+      }
+      if (e.key === " ") {
+        e.preventDefault();
+        if (!e.repeat) void play();
+        return;
+      }
+      if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        if (!e.repeat) cut();
+      }
+      if (!e.repeat) {
+        const lower = e.key.toLowerCase();
+        if (lower === "s") split();
+        if (lower === "q") trimStart();
+        if (lower === "w") trimEnd();
+        if (lower === "i") markIn();
+        if (lower === "o") markOut();
+      }
+    }
+    function keyup(e: KeyboardEvent) {
+      if (e.key === " " && !document.querySelector("dialog[open]") && !typing(e.target)) e.preventDefault();
+    }
+    window.addEventListener("keydown", key, true);
+    window.addEventListener("keyup", keyup, true);
+    return () => {
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("keyup", keyup, true);
+    };
+  });
+  const ticks = zoom * 6;
+  const pct = (frame: number) => (100 * frame) / total + "%";
+  return (
+    <section className="audio-editor" aria-label="Audio editor">
+      <div className="audio-top">
+        <div className="audio-group">
+          <button
+            className="icon"
+            aria-label="Undo"
+            title="Undo"
+            disabled={!timeline.past.length}
+            onClick={() => commit("undo")}
+          >
+            <Undo2 />
+          </button>
+          <button
+            className="icon"
+            aria-label="Redo"
+            title="Redo"
+            disabled={!timeline.future.length}
+            onClick={() => commit("redo")}
+          >
+            <Redo2 />
+          </button>
+        </div>
+        <div className="audio-group edit-tools">
+          <button title="Trim clip start to playhead (Q)" disabled={!canTrimHead} onClick={trimStart}>
+            <ArrowLeftToLine />
+            Trim start
+          </button>
+          <button title="Trim clip end from playhead (W)" disabled={!canTrimHead} onClick={trimEnd}>
+            <ArrowRightToLine />
+            Trim end
+          </button>
+          <i className="tool-sep" aria-hidden="true" />
+          <button title="Split at playhead (S)" disabled={boundaries.includes(splitPoint)} onClick={split}>
+            <SplitSquareHorizontal />
+            Split
+          </button>
+          <button
+            title={chosen ? "Remove selection (Delete)" : "Delete selected clip (Delete)"}
+            disabled={!canCut}
+            onClick={cut}
+          >
+            <Scissors />
+            Cut
+          </button>
+          <button
+            title={chosen ? "Keep only selection" : "Keep only selected clip"}
+            disabled={!canTrim}
+            onClick={trim}
+          >
+            <Crop />
+            Trim
+          </button>
+          <button
+            className="icon"
+            aria-label="Duplicate selection"
+            title={chosen ? "Duplicate selection" : "Duplicate clip"}
+            onClick={duplicate}
+          >
+            <CopyPlus />
+          </button>
+        </div>
+        <div className="audio-group zoom">
+          <button
+            className="icon"
+            aria-label="Zoom out"
+            disabled={zoom === 1}
+            onClick={() => setZoom(zoom / 2)}
+          >
+            <Minus />
+          </button>
+          <button title="Fit track" aria-label="Fit track" onClick={() => setZoom(1)}>
+            {zoom}×
+          </button>
+          <button
+            className="icon"
+            aria-label="Zoom in"
+            disabled={zoom === 16}
+            onClick={() => setZoom(zoom * 2)}
+          >
+            <Plus />
+          </button>
+        </div>
+      </div>
+      <div className="audio-body">
+        <div ref={scroll} className="wave-scroll">
+          <div className="wave-track" style={{ width: zoom * 100 + "%" }}>
+            <div className="time-ruler" aria-hidden="true">
+              {Array.from({ length: ticks + 1 }, (_, i) => (
+                <span key={i} style={{ left: (i * 100) / ticks + "%" }}>
+                  {timecode(
+                    ((total / rate) * i) / ticks,
+                    total / rate / ticks < 0.1 ? 3 : (total / rate / ticks) % 1 ? 1 : 0,
+                  )}
+                </span>
+              ))}
+            </div>
+            <div
+              className="wave"
+              tabIndex={0}
+              role="slider"
+              aria-label="Audio position"
+              aria-valuemin={0}
+              aria-valuemax={total / rate}
+              aria-valuenow={cursor / rate}
+              aria-valuetext={timecode(cursor / rate)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  seek(
+                    clamp(
+                      cursor + Math.round(rate * (e.shiftKey ? 1 : 0.1)) * (e.key === "ArrowRight" ? 1 : -1),
+                    ),
+                  );
+                }
+                if (e.key === "Home" || e.key === "End") {
+                  e.preventDefault();
+                  seek(e.key === "End" ? total : 0);
+                }
+              }}
+              onPointerDown={pointerDown}
+              onPointerMove={pointerMove}
+              onPointerUp={(e) => {
+                const d = drag.current;
+                pointerMove(e);
+                drag.current = null;
+                if (d?.resume && e.isPrimary) {
+                  const frame = position(e);
+                  if (frame < total || loop) void play(frame);
+                }
+              }}
+              onLostPointerCapture={() => (drag.current = null)}
+              onDoubleClick={() => {
+                if (clips.length > 1) select(boundaries[active], boundaries[active + 1]);
+              }}
+            >
+              <Wave audio={audio} clips={clips} zoom={zoom} />
+              {clips.length > 1 && !chosen && (
+                <i className="clip-active" style={{ left: pct(clipStart), width: pct(clipEnd - clipStart) }} />
+              )}
+              {boundaries.slice(1, -1).map((n) => (
+                <i key={n} className="splice" style={{ left: pct(n) }} />
+              ))}
+              {chosen && (
+                <div className="wave-range" style={{ left: pct(start), width: pct(end - start) }}>
+                  <i data-handle="start" />
+                  <i data-handle="end" />
+                </div>
+              )}
+              <i className="playhead" style={{ left: pct(cursor) }} />
+            </div>
+          </div>
+        </div>
+        <div className="transport">
+          <button className="icon" title="Go to start" aria-label="Go to start" onClick={() => seek(0)}>
+            <SkipBack size={19} />
+          </button>
+          <button
+            className="primary audio-play"
+            aria-label={playing ? "Pause" : "Play"}
+            title={playing ? "Pause" : "Play"}
+            onClick={() => void play()}
+          >
+            {playing ? <Pause size={19} fill="currentColor" /> : <Play size={19} fill="currentColor" />}
+          </button>
+          <div className="clock">
+            <strong>{timecode(cursor / rate)}</strong>
+            <span>/ {timecode(total / rate)}</span>
+          </div>
+          <button
+            className="icon"
+            title="Loop playback"
+            aria-pressed={loop}
+            aria-label="Loop playback"
+            onClick={() => {
+              const next = !loop;
+              setLoop(next);
+              if (playing) {
+                stop();
+                void play(cursor, next);
+              }
+            }}
+          >
+            <Repeat size={18} />
+          </button>
+        </div>
+        <div className="selection">
+          <button className="quiet" title="Mark In at playhead (I)" disabled={cursor >= total} onClick={markIn}>
+            In
+          </button>
+          <TimeField
+            label="Start"
+            position={start}
+            rate={rate}
+            change={(n) => select(clamp(n), chosen ? Math.max(clamp(n), end) : clamp(n))}
+          />
+          <TimeField
+            label="End"
+            position={end}
+            rate={rate}
+            change={(n) => select(Math.min(start, clamp(n)), clamp(n))}
+          />
+          <button className="quiet" title="Mark Out at playhead (O)" disabled={cursor <= 0} onClick={markOut}>
+            Out
+          </button>
+          <button className="quiet" onClick={() => (chosen ? select(start) : select(0, total))}>
+            {chosen ? "Clear" : "Select all"}
+          </button>
+        </div>
+        {clips.length > 1 && (
+          <div className="arrange">
+            <div className="line">
+              <h2>Clips</h2>
+              <div className="audio-group">
+                <button
+                  className="icon"
+                  title="Move clip left"
+                  aria-label="Move clip left"
+                  disabled={active === 0}
+                  onClick={() => move(active, active - 1)}
+                >
+                  <ArrowLeft />
+                </button>
+                <button
+                  className="icon"
+                  title="Move clip right"
+                  aria-label="Move clip right"
+                  disabled={active === clips.length - 1}
+                  onClick={() => move(active, active + 1)}
+                >
+                  <ArrowRight />
+                </button>
+              </div>
+            </div>
+            <div className="clips">
+              {clips.map((clip, i) => (
+                <button
+                  key={i}
+                  draggable
+                  aria-label={"Clip " + (i + 1)}
+                  aria-pressed={i === active}
+                  onClick={() => select(boundaries[i])}
+                  onDragStart={(e) => e.dataTransfer.setData("application/x-filesmith-clip", String(i))}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    const index = e.dataTransfer.getData("application/x-filesmith-clip");
+                    if (index !== "") {
+                      e.preventDefault();
+                      move(Number(index), i);
+                    }
+                  }}
+                >
+                  <GripVertical />
+                  {i + 1}
+                  <span>{timecode((clip.end - clip.start) / rate, 1)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <p className={warning ? "warning" : ""}>
+          {warning ||
+            (clips.length > 1
+              ? "Click a clip to select, Cut to delete, or drag clips to reorder."
+              : chosen
+                ? "Drag handles to adjust range. Trim keeps it; Cut removes it."
+                : "Click or drag to move playhead. Use Trim start/end, Split (S), or In/Out (I/O).")}
+        </p>
+      </div>
+      <div className="audio-details">
+        <span>
+          <AudioLines />
+          {formatLabel(audio.format)} · {(audio.sourceSampleRate ?? rate) / 1000} kHz ·{" "}
+          {audio.channels === 1 ? "Mono" : "Stereo"}
+        </span>
+        {chosen && <span>{timecode((end - start) / rate)} selected</span>}
+        <button
+          className="quiet listen"
+          aria-pressed={!!output}
+          disabled={!doc.result || doc.result.original || !doc.result.blob.size}
+          title="Listen to the encoded download"
+          onClick={() => {
+            stop();
+            setPreviewRevision(output ? undefined : doc.revision);
+          }}
+        >
+          <Headphones />
+          Preview output
+        </button>
+      </div>
+    </section>
+  );
+}
