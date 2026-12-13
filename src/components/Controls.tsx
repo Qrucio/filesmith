@@ -3,8 +3,8 @@ import { useState } from "react";
 import { frames } from "../lib/audio-edits";
 import { AudioSettings } from "./AudioSettings";
 import { Presets } from "./Presets";
-import { ChevronDown, Minimize2, Pencil, RotateCcw, X } from "lucide-react";
-import { bytes, formatLabel, KB, MB, parseSize } from "../lib/format";
+import { ChevronDown, Minimize2, RotateCcw, X } from "lucide-react";
+import { bytes, formatLabel, KB, MB, parseSize, sliderLimit, type SizeUnit } from "../lib/format";
 import { imageBounds } from "../lib/image-fit";
 import { settingsFor } from "../lib/conversion";
 import type { Doc, Format, Preferences } from "../lib/types";
@@ -25,40 +25,46 @@ function Limit({
   batch: boolean;
   edited?: boolean;
 }) {
-  const rawPercent = value && size ? Math.round((value / size) * 100) : 100;
-  const percent = value && size ? Math.min(100, Math.max(1, rawPercent)) : 100;
+  const ratio = value && size ? (value * 100) / size : 100;
+  // Recover the thumb position after rounding a slider target down.
+  const tick = Math.ceil(ratio);
+  const percent = value && ratio < 100
+    ? Math.max(1, Math.min(99, sliderLimit(size, tick) === value ? tick : Math.round(ratio)))
+    : 100;
   const [draft, setDraft] = useState<string>();
   const [invalid, setInvalid] = useState(false);
-  const current = value
-    ? value % MB === 0
-      ? bytes(value)
-      : value >= KB
-        ? `${value / KB} KB`
-        : bytes(value)
-    : "";
-  function setLimit(next: number | null) {
+  const [emptyUnit, setEmptyUnit] = useState<SizeUnit>();
+  const unit = value ? (value >= MB ? "MB" : "KB") : emptyUnit ?? (size >= MB ? "MB" : "KB");
+  const current = value ? String(value / (unit === "MB" ? MB : KB)) : "";
+
+  function setLimit(next: number | null, preferredUnit?: SizeUnit) {
     setDraft(undefined);
     setInvalid(false);
+    setEmptyUnit(next ? undefined : preferredUnit);
     if (value !== next) change(next);
   }
-  function commit() {
-    if (draft === undefined) return;
-    const size = parseSize(draft);
-    if (draft.trim() && !size) {
+  function commit(input: string, selected: SizeUnit) {
+    const next = parseSize(input, selected);
+    if (input.trim() && !next) {
       setInvalid(true);
       setDraft(undefined);
-    } else setLimit(size);
+    } else setLimit(next, selected);
   }
   return (
     <div className="control size-control">
       <div className="line">
         <label htmlFor="limit">Size limit{batch ? " per file" : ""}</label>
-        <div className="text-field limit">
+        <div
+          className="text-field limit"
+          onBlur={(e) => {
+            if (draft !== undefined && !e.currentTarget.contains(e.relatedTarget)) commit(draft, unit);
+          }}
+        >
           <input
             id="limit"
             type="text"
             placeholder="Set a limit"
-            title="Enter a size such as 750 KB or 1.5 MB"
+            title="Enter a number in the selected unit or type a size such as 750 KB or 1.5 MB"
             value={draft ?? current}
             autoComplete="off"
             onFocus={(e) => e.target.select()}
@@ -73,17 +79,7 @@ function Limit({
                 setInvalid(false);
               }
             }}
-            onBlur={commit}
           />
-          {!value && (
-            <span
-              className="limit-pencil"
-              aria-hidden="true"
-              onClick={(e) => (e.currentTarget.previousElementSibling as HTMLInputElement | null)?.focus()}
-            >
-              <Pencil size={14} />
-            </span>
-          )}
           {value && (
             <button
               className="icon"
@@ -94,6 +90,17 @@ function Limit({
               <X size={14} />
             </button>
           )}
+          <div className="limit-unit">
+            <select
+              aria-label="Size limit unit"
+              value={unit}
+              onChange={(e) => commit(draft ?? current, e.target.value as SizeUnit)}
+            >
+              <option value="KB">KB</option>
+              <option value="MB">MB</option>
+            </select>
+            <ChevronDown size={14} />
+          </div>
         </div>
       </div>
       <input
@@ -102,18 +109,15 @@ function Limit({
         min={1}
         max={100}
         value={percent}
-        aria-valuetext={value ? bytes(value) : "No limit"}
+        aria-valuetext={value ? `${current} ${unit}` : "No limit"}
         style={{ backgroundSize: value === null ? "0% 100%" : ((percent - 1) / 99) * 100 + "% 100%" }}
-        onChange={(e) => {
-          const n = Number(e.target.value);
-          setLimit(n === 100 ? null : Math.max(1, Math.floor((size * n) / 100)));
-        }}
+        onChange={(e) => setLimit(sliderLimit(size, Number(e.target.value)))}
       />
       <div className="line size-scale">
         <small>
           {value
             ? value < size
-              ? (rawPercent < 1 ? "<1" : percent) +
+              ? (ratio < 1 ? "<1" : percent) +
                 "% of " +
                 (batch ? "largest file" : edited ? "edited" : "original")
               : "Custom limit"

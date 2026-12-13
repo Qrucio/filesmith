@@ -127,10 +127,18 @@
 .select select { appearance: none; color: var(--ink); padding: 0 32px 0 14px; width: 128px; }
 .select #bitrate { width: auto; }
 .select svg { pointer-events: none; position: absolute; right: 10px; top: 9px; }
-.size-control .limit { width: 148px; cursor: text; background: var(--field); border-color: var(--edge); gap: 10px; }
-.limit input { text-align: left; }
+.size-control label { text-wrap: balance; }
+.size-control .limit { width: 176px; padding-right: 0; background: var(--field); gap: 0; }
+.limit .icon { margin: 0 3px; }
+.limit-unit { position: relative; height: 100%; border-left: 1px solid var(--edge); }
+.limit-unit select {
+  appearance: none; height: 100%; padding: 0 25px 0 10px; border: 0; border-radius: 0 6px 6px 0;
+  color: var(--ink); background: transparent; font-weight: 500;
+}
+.limit-unit select:hover { background: var(--hover); }
+.limit-unit svg { pointer-events: none; position: absolute; top: 50%; right: 7px; transform: translateY(-50%); }
+.limit input { text-align: left; height: 100%; }
 .limit input::placeholder { color: var(--muted); }
-.limit-pencil { cursor: text; color: var(--muted); display: inline-flex; align-items:center; height: 100%; }
 .size-control .limit:focus-within { border-color: var(--accent); }
 .size-scale { margin-top: -7px; }
 .size-scale small { font-size: 12px; color: var(--soft); }

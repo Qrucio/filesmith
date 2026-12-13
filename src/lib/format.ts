@@ -15,7 +15,17 @@ export function change(from: number, to: number): string {
   return `${pct < 1 ? "<1" : pct < 100 && pct > 99 ? ">99" : Math.round(pct)}% ${to < from ? "smaller" : "larger"}`;
 }
 
-export function parseSize(input: string): number | null {
+export type SizeUnit = "KB" | "MB";
+
+export function sliderLimit(size: number, percent: number): number | null {
+  if (percent === 100 || !size) return null;
+  const target = (size * percent) / 100;
+  // Round down to readable increments, never coarser than one slider step.
+  const step = target >= MB ? MB / 100 : size >= 100 * KB ? KB : size >= 10 * KB ? 100 : size >= KB ? 10 : 1;
+  return Math.max(1, Math.floor(target / step) * step);
+}
+
+export function parseSize(input: string, defaultUnit?: SizeUnit): number | null {
   const match = input
     .trim()
     .toLowerCase()
@@ -24,7 +34,7 @@ export function parseSize(input: string): number | null {
   const amount = match[1];
   const grouped = /^[1-9]\d{0,2},\d{3}$/.test(amount);
   const value = amount.replace(",", grouped ? "" : ".");
-  const unit = match[3]?.[0] ?? (Number(value) >= 10 ? "k" : "m");
+  const unit = match[3]?.[0] ?? defaultUnit?.[0].toLowerCase() ?? (Number(value) >= 10 ? "k" : "m");
   // Shift decimal digits directly. Binary rounding can drop a byte, e.g.
   // 1.001 KB can otherwise become 1000 when the limit is committed.
   const places = { b: 0, k: 3, m: 6, g: 9 }[unit] ?? 0;
