@@ -2,7 +2,7 @@ import { useState } from "react";
 import { frames } from "../lib/audio-edits";
 import { AudioSettings } from "./AudioSettings";
 import { Presets } from "./Presets";
-import { ChevronDown, Pencil, RotateCcw, X } from "lucide-react";
+import { ChevronDown, Minimize2, Pencil, RotateCcw, X } from "lucide-react";
 import { bytes, formatLabel, KB, MB, parseSize } from "../lib/format";
 import { imageBounds } from "../lib/image-fit";
 import { settingsFor } from "../lib/conversion";
@@ -212,8 +212,20 @@ export function Controls({ preferences, onChange, onReset, doc, batchMax, audio,
             ? "jpeg"
             : undefined;
   const knownFormat = preferences.format ?? info?.format ?? guessedFormat;
-  const adjustablePdf = pdfs && pdfMode !== "lossless" && !doc?.result?.noEligibleImages;
-  const adjustableImage = images && (doc ? !!knownFormat && knownFormat !== "png" : preferences.format !== "png");
+  const compressActive = !!(
+    preferences.compress ||
+    ceiling ||
+    preferences.quality !== undefined ||
+    preferences.pdfQuality !== undefined ||
+    preferences.bitrate !== undefined ||
+    (pdfs && (preferences.pdfMode === "smart" || preferences.pdfMode === "raster"))
+  );
+  const pdfChoice = preferences.pdfMode ?? (preferences.compress || ceiling ? "smart" : "off");
+  const adjustablePdf = pdfs && pdfChoice !== "off" && pdfMode !== "lossless" && !doc?.result?.noEligibleImages;
+  const adjustableImage =
+    images &&
+    (compressActive || (!!preferences.format && preferences.format !== "png")) &&
+    (doc ? !!knownFormat && knownFormat !== "png" : preferences.format !== "png");
   const chosen = preferences.format ?? "auto";
 
   function qualityControl(pdf: boolean) {
@@ -274,6 +286,29 @@ export function Controls({ preferences, onChange, onReset, doc, batchMax, audio,
           </button>
         </div>
       </div>
+      <button
+        type="button"
+        aria-label="Compress"
+        className={`compress-toggle${compressActive ? " active" : ""}`}
+        aria-pressed={compressActive}
+        onClick={() =>
+          compressActive
+            ? onChange({
+                ...preferences,
+                compress: undefined,
+                ceiling: undefined,
+                quality: undefined,
+                pdfQuality: undefined,
+                bitrate: undefined,
+                pdfMode: preferences.pdfMode === "lossless" ? "lossless" : undefined,
+              })
+            : set({ compress: true })
+        }
+      >
+        <Minimize2 size={16} />
+        <span>{compressActive ? "Compress · On" : "Compress"}</span>
+        <small>{ceiling ? bytes(ceiling) : compressActive ? "Automatic" : "One-click auto"}</small>
+      </button>
       <Limit
         batch={!doc}
         edited={editedAudio}
@@ -281,12 +316,14 @@ export function Controls({ preferences, onChange, onReset, doc, batchMax, audio,
         value={ceiling}
         change={(value) => set({ ceiling: value })}
       />
-      {audio && <AudioSettings doc={doc} prefs={preferences} set={set} />}
+      {audio && <AudioSettings doc={doc} prefs={preferences} set={set} compress={compressActive} />}
       {images && (
         <div className="control">
           <div className="line">
             <span>{pdfs || audio ? "Image format" : "Format"}</span>
-            {chosen === "auto" && info && !doc?.result?.original && <small>Auto · {formatLabel(format)}</small>}
+            {chosen === "auto" && info && (
+              <small>{doc?.result?.original || !compressActive ? "Original" : `Auto · ${formatLabel(format)}`}</small>
+            )}
           </div>
           <div className="options formats" role="group" aria-label="Output format">
             {(["auto", ...formats] as const).map((f) => (
@@ -299,10 +336,10 @@ export function Controls({ preferences, onChange, onReset, doc, batchMax, audio,
               </button>
             ))}
           </div>
-          {format === "jpeg" && (info?.hasAlpha || (!doc && chosen === "jpeg")) && (
+          {(knownFormat ?? format) === "jpeg" && (info?.hasAlpha || (!doc && chosen === "jpeg")) && (
             <p className="warning">JPEG fills transparent areas with white.</p>
           )}
-          {format === "avif" && <p>AVIF takes longer to encode. WebP is faster.</p>}
+          {knownFormat === "avif" && <p>AVIF takes longer to encode. WebP is faster.</p>}
         </div>
       )}
       {images && (ceiling || resizeRequired || settings.keepDimensions) && (
@@ -321,8 +358,8 @@ export function Controls({ preferences, onChange, onReset, doc, batchMax, audio,
         <details className="pdf-advanced" key={doc?.id ?? "batch"}>
           <summary className="line">
             <span>Advanced{images || audio ? " PDF settings" : ""}</span>
-            <span className={pdfMode === "raster" ? "warning" : undefined}>
-              {modes[pdfMode]} <ChevronDown size={16} />
+            <span className={pdfChoice === "raster" ? "warning" : undefined}>
+              {pdfChoice === "off" ? "Off" : modes[pdfMode]} <ChevronDown size={16} />
             </span>
           </summary>
           <div className="pdf-options">
@@ -335,16 +372,23 @@ export function Controls({ preferences, onChange, onReset, doc, batchMax, audio,
                 aria-describedby="pdf-note"
               >
                 {(["smart", "lossless", "raster"] as const).map((mode) => (
-                  <button key={mode} aria-pressed={mode === pdfMode} onClick={() => set({ pdfMode: mode })}>
+                  <button
+                    key={mode}
+                    aria-pressed={mode === pdfChoice}
+                    onClick={() =>
+                      set({ pdfMode: mode, ...(mode === "lossless" ? {} : { compress: true }) })
+                    }
+                  >
                     {modes[mode]}
                   </button>
                 ))}
               </div>
-              <p id="pdf-note" aria-live="polite" className={pdfMode === "raster" ? "warning" : undefined}>
-                {pdfMode === "smart" &&
+              <p id="pdf-note" aria-live="polite" className={pdfChoice === "raster" ? "warning" : undefined}>
+                {pdfChoice === "off" && "Compression is off. Original quality is preserved unless edited."}
+                {pdfChoice === "smart" &&
                   "Removes duplicate font data and optimizes photos while keeping text, links and forms."}
-                {pdfMode === "lossless" && "Compresses the document without changing image quality."}
-                {pdfMode === "raster" &&
+                {pdfChoice === "lossless" && "Compresses the document without changing image quality."}
+                {pdfChoice === "raster" &&
                   "Turns pages into images. Removes searchable text, links and forms. Larger results are discarded."}
               </p>
             </div>

@@ -27,6 +27,8 @@ test("Auto shrinks photos from every supported image format at native dimensions
   ];
   await page.locator("input[type=file]").setInputFiles(files);
   await expect(page.getByText("4 of 4 ready")).toBeVisible();
+  await button(page, "Compress").click();
+  await expect(page.getByText("4 of 4 ready")).toBeVisible();
   const zip = unzipSync(await save(page, "Download ZIP (4)"));
   const outputs = [
     "camera.optimized.jpg",
@@ -50,6 +52,8 @@ test("unscaled PNG optimization preserves low-alpha and hidden channel values", 
     .png({ compressionLevel: 0 })
     .toBuffer();
   await page.locator("input[type=file]").setInputFiles({ name: "low.png", mimeType: "image/png", buffer });
+  await expect(button(page, "Download original")).toBeEnabled();
+  await button(page, "Compress").click();
   const out = await save(page);
   expect(out.length).toBeLessThan(buffer.length);
   expect((await sharp(out).ensureAlpha().raw().toBuffer()).equals(raw)).toBe(true);
@@ -61,6 +65,7 @@ test("file contents override a misleading PDF suffix and EXIF rotation is applie
     .locator("input[type=file]")
     .setInputFiles({ name: "scan.pdf", mimeType: "application/pdf", buffer });
   await expect(button(page, "JPEG")).toBeVisible();
+  await button(page, "Compress").click();
   const out = await save(page);
   const meta = await sharp(out).metadata();
   expect(meta).toMatchObject({ width: 682, height: 1024, format: "jpeg" });
@@ -217,6 +222,7 @@ test("48 MP rotated JPEG is scaled within the canvas budget and dimension locks 
     .jpeg({ quality: 93 })
     .toBuffer();
   await page.locator("input[type=file]").setInputFiles({ name: "camera.jpg", mimeType: "image/jpeg", buffer });
+  await button(page, "Compress").click();
   await expect(page.locator(".result")).toContainText("Resized to fit browser canvas limits.", {
     timeout: 45000,
   });
@@ -258,6 +264,7 @@ test("Auto keeps artwork in PNG and WebP requires explicit selection", async ({ 
     .png({ compressionLevel: 0 })
     .toBuffer();
   await page.locator("input[type=file]").setInputFiles({ name: "art.png", mimeType: "image/png", buffer });
+  await button(page, "Compress").click();
   const [download] = await Promise.all([page.waitForEvent("download"), button(page, "Download").click()]);
   expect(download.suggestedFilename()).toBe("art.optimized.png");
   const bytes = await readFile(await download.path());
@@ -318,6 +325,7 @@ test("Auto keeps full resolution and alpha across strips of oversized 16-bit P3 
   await page
     .locator("input[type=file]")
     .setInputFiles({ name: "wallpaper.png", mimeType: "image/png", buffer });
+  await button(page, "Compress").click();
   await expect(page.locator(".result")).toContainText("PNG · 4101 × 4096 px", { timeout: 50000 });
   await expect(page.locator(".result")).toContainText("Converted from 16-bit to 8-bit");
   await expect(page.locator(".result")).not.toContainText("Resized");

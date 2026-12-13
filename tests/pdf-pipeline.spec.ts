@@ -62,6 +62,8 @@ test("Automatic and Lossless preserve PDF structure and only Automatic resamples
 }) => {
   const source = interactivePdf();
   await open(page, source);
+  await expect(button(page, "Download original")).toBeEnabled();
+  await button(page, "Compress").click();
   await expect(button(page, "Rasterize")).toBeHidden();
   await page.locator(".pdf-advanced summary").click();
   await expect(button(page, "Automatic")).toHaveAttribute("aria-pressed", "true");
@@ -172,6 +174,7 @@ test("a mixed ZIP honors per-PDF settings, even after changes to the batch", asy
   await button(page, "Lossless").click();
   await expect(page.locator("#dpi")).toHaveCount(0);
   await button(page, "Batch, 3 files").click();
+  await button(page, "Compress").click();
   await page.locator(".pdf-advanced summary").click();
   await page.locator("#dpi").selectOption("96");
   await expect(page.getByText("3 of 3 ready")).toBeVisible();
@@ -196,6 +199,7 @@ test("Automatic compresses a 72 DPI scan while preserving its indirect ICC profi
   if (!icc) throw new Error("Missing test color profile");
   const source = profiledScan(jpeg, icc);
   await open(page, source);
+  await button(page, "Compress").click();
   const data = await download(page);
   expect(data.length).toBeLessThan(source.length * 0.65);
   const qpdf = await createQpdfImageStreams();
@@ -228,6 +232,7 @@ test("PDF placement overrides EXIF rotation inside a wrapped JPEG with an identi
     .toBuffer();
   const source = wrappedPhoto(jpeg);
   await open(page, source);
+  await button(page, "Compress").click();
   const out = await download(page);
   expect(out.length).toBeLessThan(source.length * 0.7);
   const task = getDocument({ data: new Uint8Array(out), stopAtErrors: true });
@@ -280,6 +285,7 @@ test("Automatic compresses oversized 20 and 25 MP Adobe scans with bounded canva
     const jpeg = await sharp(photo).resize(width, 4000).jpeg({ quality: 95 }).toBuffer();
     const source = largeScan(jpeg, width, 4000);
     await open(page, source);
+    await button(page, "Compress").click();
     await expect(page.locator(".result")).toContainText("1 image optimized", { timeout: 35000 });
     const bytes = await download(page);
     expect(bytes.length).toBeLessThan(source.length);
@@ -302,6 +308,7 @@ test("Automatic compresses oversized 20 and 25 MP Adobe scans with bounded canva
 test("Automatic shares duplicate Type 3 glyphs and rejects larger raster output", async ({ page }) => {
   const source = repeatedGlyphs();
   await open(page, source);
+  await button(page, "Compress").click();
   await expect(page.getByRole("group", { name: "PDF compression" })).toBeHidden();
   await expect(page.locator(".result")).toContainText("Lossless compression");
   const automatic = await download(page);
@@ -330,6 +337,7 @@ test("Automatic shares duplicate Type 3 glyphs and rejects larger raster output"
 
 test("duplicated photos are stored once with enough pixels for the largest use", async ({ page }) => {
   await open(page, repeatedPhoto());
+  await button(page, "Compress").click();
   const bytes = await download(page);
   await expect(page.locator(".result")).toContainText("1 image optimized");
   const task = getDocument({ data: new Uint8Array(bytes) });

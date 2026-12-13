@@ -90,6 +90,18 @@
 @keyframes spinning { to { transform: rotate(360deg); } }
 .controls { display: flex; flex-direction: column; padding: 18px var(--pad) 22px; gap: 22px; }
 .controls-heading .quiet, .pin-note .quiet { font-size: 13px; }
+.compress-toggle {
+  width: 100%; justify-content: flex-start; gap: 10px; padding: 10px 12px;
+  border-radius: 9px; border: 1px solid var(--edge); background: var(--bg); color: var(--ink);
+}
+.compress-toggle:hover { border-color: var(--soft); background: var(--field); }
+.compress-toggle.active {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  color: var(--accent);
+}
+.compress-toggle small { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--muted); }
+.compress-toggle.active small { color: var(--accent); }
 .control { display: flex; flex-direction: column; gap: 10px; }
 .controls .line { font-weight: 500; }
 .control small, .control output { font-size: 13px; font-weight: 400; color: var(--muted); }

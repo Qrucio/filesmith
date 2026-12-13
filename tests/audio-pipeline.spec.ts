@@ -86,10 +86,18 @@ test("Auto shrinks WAV to MP3, enforces actual byte limits and keeps in-budget a
 }) => {
   const file = recording();
   await page.locator("input[type=file]").setInputFiles(file);
+  expect((await save(page, "Download original")).data.equals(file.buffer)).toBe(true);
+  await expect(button(page, "Preview original")).toBeDisabled();
+  await button(page, "Compress").click();
   const auto = await save(page);
   expect(auto.name).toMatch(/\.mp3$/);
   expect(auto.data.length).toBeLessThan(file.buffer.length);
   checkMp3(auto.data);
+  await expect(button(page, "Preview original")).toBeEnabled();
+  await button(page, "Preview original").click();
+  await expect(button(page, "Preview original")).toHaveAttribute("aria-pressed", "true");
+  await button(page, "Preview original").click();
+  await expect(button(page, "Preview original")).toHaveAttribute("aria-pressed", "false");
   await field(page, "Size limit", "30 KB");
   const limited = await save(page);
   expect(limited.data.length).toBeLessThanOrEqual(30_000);
@@ -112,6 +120,7 @@ test("a generous size limit on edited audio never inflates the bitrate above aut
   await page.locator("input[type=file]").setInputFiles(recording());
   await field(page, "Selection start", "2.000");
   await button(page, "Trim start").click();
+  await button(page, "Compress").click();
   const auto = await save(page);
   await field(page, "Size limit", "200 KB");
   const limited = await save(page);
@@ -265,8 +274,8 @@ test("scrubbing hides pointer focus ring and Space always toggles audio playback
   const rect = (await wave.boundingBox())!;
   await page.mouse.click(rect.x + rect.width * 0.4, rect.y + 30);
   expect(await wave.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("none");
-  await expect(button(page, "Download")).toBeEnabled();
-  await button(page, "Download").focus();
+  await expect(button(page, "Download original")).toBeEnabled();
+  await button(page, "Download original").focus();
   let downloaded = false;
   page.once("download", () => {
     downloaded = true;
@@ -290,8 +299,21 @@ test("hi-res >96 kHz audio decodes to a browser-safe rate and converts cleanly",
   const hires = recording(176_400, [440]);
   await page.locator("input[type=file]").setInputFiles({ ...hires, name: "hires.wav" });
   await expect(page.locator(".audio-details")).toContainText("176.4 kHz");
+  await button(page, "Compress").click();
   const mp3 = await save(page);
   expect(mp3.name).toMatch(/\.mp3$/);
   checkMp3(mp3.data);
   await expect(page.locator(".result")).toContainText("44.1 kHz");
+});
+
+test("bitrate slider and sample rate selector update encoded audio", async ({ page }) => {
+  await page.locator("input[type=file]").setInputFiles(recording());
+  const slider = page.getByRole("slider", { name: "Bitrate slider" });
+  await slider.fill("0");
+  await expect(page.getByLabel("Bitrate (kbps)")).toHaveValue("32");
+  await page.getByLabel("Sample rate (kHz)").selectOption("32000");
+  const mp3 = await save(page);
+  checkMp3(mp3.data);
+  await expect(page.locator(".result")).toContainText("32 kbps");
+  await expect(page.locator(".result")).toContainText("32 kHz");
 });

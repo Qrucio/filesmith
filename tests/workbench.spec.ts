@@ -40,7 +40,10 @@ test("landing page, help, comparison, native resolution and a real limit", async
   await page.reload();
   await expect(button(page, "Use dark theme")).toBeVisible();
   await page.getByText("fjord-export.png").click();
+  await expect(button(page, "Download original")).toBeEnabled();
+  await button(page, "Compress").click();
   await expect(button(page, "Download")).toBeEnabled();
+  await button(page, "Compress").evaluate((el) => el.blur());
   await page.keyboard.down("Space");
   await expect(page.getByText("Differences amplified 8×")).toBeVisible();
   await page.keyboard.up("Space");
@@ -164,7 +167,7 @@ test("multi-page PDF, pass-through, navigation, blocked export and recovery", as
   await expect(page.locator(".result .sizes strong")).toBeVisible();
   await expect(button(page, "Download")).toBeDisabled();
   await button(page, "Reset settings").click();
-  await expect(button(page, "Download")).toBeEnabled();
+  await expect(button(page, "Download original")).toBeEnabled();
 });
 
 test("exclude broken files and keep individual settings in a ZIP with duplicate names", async ({ page }) => {
@@ -273,5 +276,5 @@ test("target slider scales with a small file, accepts exact units and resets to 
   expect((await save(page)).data.length).toBeLessThanOrEqual(14000);
   await slider.press("End");
   await expect(page.locator("#limit")).toHaveValue("");
-  await expect(button(page, "Download")).toBeEnabled();
+  await expect(button(page, "Download original")).toBeEnabled();
 });

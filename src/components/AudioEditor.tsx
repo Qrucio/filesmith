@@ -139,8 +139,8 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
   const [zoom, setZoom] = useState(1);
   const [playing, setPlaying] = useState(false);
   const [loop, setLoop] = useState(false);
-  const [previewRevision, setPreviewRevision] = useState<number>();
-  const output = previewRevision === doc.revision && !doc.result?.original ? doc.result?.blob : undefined;
+  const [previewOriginal, setPreviewOriginal] = useState(false);
+  const output = !doc.result?.original && doc.result?.blob.size ? doc.result.blob : undefined;
   const [warning, setWarning] = useState("");
   const context = useRef<AudioContext | null>(null);
   const playback = useRef<ReturnType<typeof schedule> | null>(null);
@@ -165,9 +165,9 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
     },
     [stop],
   );
-  useEffect(() => () => stop(), [clips, doc.preferences, output, stop]);
+  useEffect(() => () => stop(), [clips, doc.preferences, stop]);
 
-  async function play(startAt?: number, loopState = loop) {
+  async function play(startAt?: number, loopState = loop, forceOriginal = previewOriginal) {
     if (playing && startAt === undefined) {
       stop();
       return;
@@ -178,16 +178,17 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
     try {
       const ctx = (context.current ??= new AudioContext());
       await ctx.resume();
-      let buffer = await decode(output ?? doc.file, rate);
+      const targetOutput = !forceOriginal ? output : undefined;
+      let buffer = await decode(targetOutput ?? doc.file, rate);
       if (generation.current !== ticket) return;
       const pos = startAt ?? cursor;
       const scoped = chosen && (loopState || (pos >= start && pos < end));
       const from = scoped ? start : 0;
       const to = scoped ? end : total;
       const at = pos >= from && pos < to ? pos : from;
-      if (loopState || output) {
+      if (loopState || targetOutput) {
         // Browser looping is sample-clock driven and continues in background tabs.
-        if (!output) {
+        if (!targetOutput) {
           const mix = new OfflineAudioContext(doc.preferences.mono ? 1 : audio.channels, total, rate);
           schedule(mix, buffer, clips, doc.preferences);
           buffer = await mix.startRendering();
@@ -681,16 +682,20 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
         {chosen && <span>{timecode((end - start) / rate)} selected</span>}
         <button
           className="quiet listen"
-          aria-pressed={!!output}
+          aria-pressed={previewOriginal}
           disabled={!doc.result || doc.result.original || !doc.result.blob.size}
-          title="Listen to the encoded download"
+          title="Listen to the original uncompressed audio"
           onClick={() => {
-            stop();
-            setPreviewRevision(output ? undefined : doc.revision);
+            const next = !previewOriginal;
+            setPreviewOriginal(next);
+            if (playing) {
+              stop();
+              void play(cursor, loop, next);
+            }
           }}
         >
           <Headphones />
-          Preview output
+          Preview original
         </button>
       </div>
     </section>

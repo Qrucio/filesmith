@@ -6,14 +6,21 @@ import { inspectImage, measure } from "./image";
 import type { Doc, Info, Result, Settings, Preferences } from "./types";
 
 export function settingsFor(prefs: Preferences, info?: Info, pdf = !!info?.pages): Settings {
-  const pdfMode = prefs.pdfMode ?? "smart";
+  const compressing = !!(prefs.compress || prefs.ceiling);
+  const pdfMode = prefs.pdfMode ?? (compressing ? "smart" : "lossless");
   const format = pdf ? "jpeg" : (prefs.format ?? info?.format ?? "jpeg");
   const defaultQuality = pdf
     ? pdfMode === "smart"
       ? 0.75
       : 0.82
-    : ((format === info?.format ? info.quality : undefined) ??
-      (format === "avif" ? 0.55 : format === "webp" ? 0.8 : 0.82));
+    : !compressing && prefs.quality === undefined
+      ? format === "avif"
+        ? 0.82
+        : format === "webp"
+          ? 0.9
+          : 0.92
+      : ((format === info?.format ? info.quality : undefined) ??
+        (format === "avif" ? 0.55 : format === "webp" ? 0.8 : 0.82));
   return {
     format,
     // PDF size targets use automatic quality independently of the hidden slider.
@@ -96,6 +103,13 @@ export async function convert(
   const settings = settingsFor(prefs, info);
   const { ceiling, maxEdge } = settings;
   const original = { blob: file, width, height, original: true };
+  const imageCompression = !!(prefs.compress || ceiling || prefs.quality !== undefined || prefs.reencode);
+  const pdfCompression = !!(prefs.compress || ceiling || prefs.pdfMode);
+  if (kind === "image" && !imageCompression && !prefs.format && !maxEdge) return original;
+  if (kind === "pdf" && !pdfCompression && !doc.pdfEdits?.length) {
+    if (info.pdfRestriction) throw new Error(info.pdfRestriction);
+    return original;
+  }
   // Auto may return any input byte-for-byte, including WebP. Only a
   // requested conversion, resize or re-encode requires new image data.
   const canKeep =
@@ -137,12 +151,15 @@ export async function convert(
         graphic: info.graphic,
         tryLosslessWebP:
           settings.format === "webp" &&
-          ((!ceiling && settings.quality === 1) ||
+          ((!ceiling && (settings.quality === 1 || !imageCompression)) ||
             (info.graphic && (prefs.quality === undefined || !!ceiling))),
         indexedPng: !prefs.format && settings.format === "png" && !fitsCanvas(width, height),
         sourceSize: { w: width, h: height },
         automatic:
-          prefs.quality === undefined && !ceiling && (!prefs.format || prefs.format === info.sourceFormat),
+          imageCompression &&
+          prefs.quality === undefined &&
+          !ceiling &&
+          (!prefs.format || prefs.format === info.sourceFormat),
       },
       signal,
     );

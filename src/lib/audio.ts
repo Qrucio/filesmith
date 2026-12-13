@@ -1,5 +1,5 @@
 import { frames, sliceClips, type Clip } from "./audio-edits";
-import type { AudioInfo, AudioSource, Doc, Info, Preferences, Result } from "./types";
+import type { AudioFormat, AudioInfo, AudioSource, Doc, Info, Preferences, Result } from "./types";
 
 const mime = { mp3: "mpeg", wav: "wav", m4a: "mp4", aac: "aac", webm: "webm", ogg: "ogg", flac: "flac" };
 export const maxSamples = 120_000_000;
@@ -143,8 +143,15 @@ export async function convertAudio(
   const clips = (doc.timeline ?? audio.initial).clips;
   const seconds = frames(clips) / audio.sampleRate;
   const { ceiling } = prefs;
+  const compressing = !!(prefs.compress || ceiling || prefs.bitrate);
   const channels = prefs.mono ? 1 : audio.channels;
-  const format = prefs.audioFormat ?? "mp3";
+  const sourceOut: AudioFormat =
+    audio.format === "mp3" || audio.format === "m4a" || audio.format === "flac" || audio.format === "wav"
+      ? audio.format
+      : audio.format === "aac"
+        ? "m4a"
+        : "mp3";
+  const format = prefs.audioFormat ?? (compressing ? "mp3" : sourceOut);
   const lossy = format === "mp3" || format === "m4a";
   const supportedRates = lossy
     ? [32000, 44100, 48000]
@@ -181,9 +188,14 @@ export async function convertAudio(
     !prefs.bitrate &&
     (!ceiling || file.size <= ceiling);
   const standard = channels === 1 ? 96 : 160;
-  if (canKeep && (ceiling || !lossy || file.size * 8 <= seconds * standard * 1000)) return original;
+  if (
+    canKeep &&
+    (!compressing || ceiling || !lossy || file.size * 8 <= seconds * standard * 1000)
+  )
+    return original;
   const maxBitrate = format === "m4a" ? (channels === 1 ? 192 : 256) : 320;
-  const targetBitrate = prefs.bitrate ?? standard;
+  const targetBitrate =
+    prefs.bitrate ?? (compressing || prefs.audioFormat ? standard : Math.min(maxBitrate, 256));
   const budget = ceiling ? Math.min(targetBitrate, (ceiling * 8) / (1000 * seconds)) : targetBitrate;
   let bitrate = bitrates.filter((b) => b <= Math.min(maxBitrate, budget)).at(-1) ?? 32;
   const length = Math.round(seconds * rate);

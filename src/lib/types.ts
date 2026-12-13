@@ -30,6 +30,7 @@ export interface Settings {
 
 // Missing fields inherit the recommendations for that particular file.
 export type Preferences = Partial<Settings> & {
+  compress?: boolean;
   pdfQuality?: number;
   audioFormat?: AudioFormat;
   bitrate?: number;

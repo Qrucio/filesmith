@@ -10,9 +10,11 @@ function valid({ name, settings: s }: Preset) {
   return (
     typeof name === "string" &&
     s &&
+    (s.compress === undefined || typeof s.compress === "boolean") &&
     (!s.audioFormat || ["mp3", "m4a", "wav", "flac"].includes(s.audioFormat)) &&
     (s.bitrate === undefined || [32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320].includes(s.bitrate)) &&
-    (s.sampleRate === undefined || [32000, 44100, 48000].includes(s.sampleRate)) &&
+    (s.sampleRate === undefined ||
+      [16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000].includes(s.sampleRate)) &&
     (s.mono === undefined || typeof s.mono === "boolean") &&
     (s.gainDb === undefined || (Number.isFinite(s.gainDb) && s.gainDb >= -24 && s.gainDb <= 12)) &&
     [s.fadeIn, s.fadeOut].every((v) => v === undefined || (Number.isFinite(v) && v >= 0 && v <= 10)) &&
@@ -43,6 +45,7 @@ function read(): Preset[] {
 function describe(s: Preferences) {
   return (
     [
+      s.compress && !s.ceiling && "Compress",
       s.ceiling && bytes(s.ceiling),
       s.format && formatLabel(s.format),
       s.audioFormat && formatLabel(s.audioFormat),

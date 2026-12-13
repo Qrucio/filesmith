@@ -9,15 +9,15 @@ let seq = 0;
 function revise(doc: Doc, preferences: Preferences, pinned: boolean, readyAt: number): Doc {
   // Image-only edits shouldn't restart a PDF and vice versa.
   const relevant = (prefs: Preferences) => {
-    const { format, maxEdge, keepDimensions, reencode, dpi, pdfMode, quality, ceiling } = prefs;
+    const { compress, format, maxEdge, keepDimensions, reencode, dpi, pdfMode, quality, ceiling } = prefs;
     if (doc.kind === "audio") {
       const { audioFormat, bitrate, mono, gainDb, fadeIn, fadeOut, sampleRate } = prefs;
-      return { ceiling, audioFormat, bitrate, mono, gainDb, fadeIn, fadeOut, sampleRate };
+      return { compress, ceiling, audioFormat, bitrate, mono, gainDb, fadeIn, fadeOut, sampleRate };
     }
-    if (doc.kind === "image") return { format, maxEdge, keepDimensions, reencode, quality, ceiling };
+    if (doc.kind === "image") return { compress, format, maxEdge, keepDimensions, reencode, quality, ceiling };
     return pdfMode === "lossless"
-      ? { pdfMode, ceiling }
-      : { pdfMode, dpi, pdfQuality: ceiling ? undefined : prefs.pdfQuality, ceiling };
+      ? { compress, pdfMode, ceiling }
+      : { compress, pdfMode, dpi, pdfQuality: ceiling ? undefined : prefs.pdfQuality, ceiling };
   };
   if (JSON.stringify(relevant(doc.preferences)) === JSON.stringify(relevant(preferences))) {
     return { ...doc, preferences, pinned };

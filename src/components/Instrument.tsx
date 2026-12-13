@@ -81,7 +81,17 @@ function ResultSummary({ doc }: { doc: Doc }) {
               ? "Couldn’t reduce further at these settings."
               : preferences.ceiling
                 ? "Already within the limit."
-                : "No size savings at these settings.")}
+                : !preferences.compress &&
+                    !preferences.format &&
+                    !preferences.maxEdge &&
+                    !preferences.reencode &&
+                    !preferences.audioFormat &&
+                    !preferences.pdfMode &&
+                    !preferences.quality &&
+                    !preferences.pdfQuality &&
+                    !preferences.bitrate
+                  ? "Compression is off. Click Compress or set a size limit."
+                  : "No size savings at these settings.")}
           {doc.info?.sourceFormat === "webp" && !preferences.format && " Select PNG to convert this WebP."}
         </p>
       ) : result.audio ? (
