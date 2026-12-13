@@ -1,5 +1,5 @@
-// Clip boundaries are sample offsets into the immutable, decoded source.
-// Edits only store ranges, so undo and duplication never copy PCM.
+// Source ranges use sample offsets for audio and seconds for video.
+// Only boundaries are stored, so edit history never copies media.
 export interface Clip {
   start: number;
   end: number;

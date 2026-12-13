@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Archive, AudioLines, ChevronRight, Download, File, PinOff, X } from "lucide-react";
+import { Archive, AudioLines, Film, ChevronRight, Download, File, PinOff, X } from "lucide-react";
 import { outputFormat, outputName } from "../lib/conversion";
 import { download, zipFiles } from "../lib/export";
 import { timecode } from "../lib/audio-edits";
@@ -92,7 +92,9 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
           return (
           <div key={d.id} className="file-row">
             <button className="file-info" onClick={() => onSelect(d.id)} title={`Edit ${d.file.name}`}>
-              {d.kind === "audio" ? (
+              {d.kind === "video" ? (
+                <Film className="audio-tile" size={22} />
+              ) : d.kind === "audio" ? (
                 <AudioLines className="audio-tile" size={22} />
               ) : d.info ? (
                 <img alt="" src={d.info.thumb} />
@@ -117,7 +119,7 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
                         ·{" "}
                         {d.result.audio
                           ? timecode(d.result.audio.duration, 1)
-                          : d.kind === "image"
+                          : d.kind === "image" || d.kind === "video"
                             ? `${d.result.width} × ${d.result.height}`
                             : d.pdfEdits?.length
                               ? d.pdfEdits.some((e) => e.type === "redact")
@@ -164,7 +166,7 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
                       ? change(d.file.size, outSize)
                       : d.pdfEdits?.length || d.timeline?.past.length
                         ? "Edited"
-                        : d.kind !== "pdf" && outputFormat(d) !== (d.info?.audio?.format ?? d.info?.sourceFormat)
+                        : d.kind !== "pdf" && outputFormat(d) !== (d.info?.video?.format ?? d.info?.audio?.format ?? d.info?.sourceFormat)
                           ? "Converted"
                           : "Re-encoded"}
             </span>
@@ -227,6 +229,7 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
             preferences={baseline}
             onChange={updateAll}
             onReset={() => updateAll({})}
+            video={docs.some((d) => d.kind === "video")}
             audio={docs.some((d) => d.kind === "audio")}
             images={docs.some((d) => d.kind === "image")}
             pdfs={docs.some((d) => d.kind === "pdf")}

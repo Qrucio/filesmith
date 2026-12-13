@@ -39,6 +39,13 @@ export function settingsFor(prefs: Preferences, info?: Info, pdf = !!info?.pages
 }
 
 export function outputFormat(doc: Doc) {
+  if (doc.kind === "video")
+    return (
+      doc.result?.video?.format ??
+      (doc.result?.original ? doc.info?.video?.format : doc.preferences.video?.format) ??
+      doc.info?.video?.format ??
+      "mp4"
+    );
   if (doc.kind === "pdf") return "pdf";
   if (doc.kind === "audio") return doc.result?.audio?.format ?? doc.preferences.audioFormat ?? "mp3";
   return doc.result?.original && doc.info?.sourceFormat
@@ -54,9 +61,11 @@ export function outputName(doc: Doc) {
       ? ".edited"
       : ".optimized";
   const conversion =
-    doc.kind === "audio"
-      ? outputFormat(doc) !== doc.info?.audio?.format
-      : doc.kind === "image" && doc.preferences.format && doc.preferences.format !== doc.info?.sourceFormat;
+    doc.kind === "video"
+      ? outputFormat(doc) !== doc.info?.video?.format
+      : doc.kind === "audio"
+        ? outputFormat(doc) !== doc.info?.audio?.format
+        : doc.kind === "image" && doc.preferences.format && doc.preferences.format !== doc.info?.sourceFormat;
   return safeName(
     doc.stem?.trim() || (doc.result?.original || conversion ? stem : stem + suffix),
     extFor(outputFormat(doc)),
@@ -67,7 +76,10 @@ export function sourceLabel(doc: Doc) {
   const format =
     doc.kind === "pdf"
       ? "pdf"
-      : (doc.info?.audio?.format ?? doc.info?.sourceFormat ?? doc.file.name.split(".").pop());
+      : (doc.info?.video?.format ??
+        doc.info?.audio?.format ??
+        doc.info?.sourceFormat ??
+        doc.file.name.split(".").pop());
   return formatLabel(format || "image");
 }
 
@@ -75,6 +87,11 @@ export async function inspect(file: File, signal: AbortSignal) {
   if (!file.size) throw new Error("This file is empty. Choose a different file.");
   const format = await identify(file, signal);
   if (typeof format === "object") {
+    if (format.audio === "m4a" || format.audio === "webm") {
+      const { inspectVideo } = await import("./video");
+      const video = await inspectVideo(file, signal);
+      if (video) return video;
+    }
     const { inspectAudio } = await import("./audio");
     return inspectAudio(file, format.audio, signal);
   }
@@ -95,6 +112,10 @@ export async function convert(
   progress: (label: string) => void,
 ): Promise<Result> {
   const { file, kind, preferences: prefs } = doc;
+  if (info.video) {
+    const { convertVideo } = await import("./video");
+    return convertVideo(doc, info.video, signal, progress);
+  }
   if (info.audio) {
     const { convertAudio } = await import("./audio");
     return convertAudio(doc, info.audio, signal, progress);

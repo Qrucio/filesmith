@@ -13,6 +13,7 @@ import type { Doc, Preferences } from "./lib/types";
 
 const emptyEdits: NonNullable<Doc["pdfEdits"]> = [];
 const PdfEditor = lazy(() => import("./components/PdfEditor"));
+const VideoEditor = lazy(() => import("./components/VideoEditor"));
 const AudioEditor = lazy(() => import("./components/AudioEditor"));
 
 const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
@@ -21,7 +22,7 @@ const shortcuts = [
   [mod + " V", "Paste files"],
   ["↑ ↓", "Previous or next file"],
   ["L", "Toggle magnifier"],
-  ["Space", "Play audio or hold for image differences"],
+  ["Space", "Play media or hold for image differences"],
   [mod + " Z", "Undo edit"],
   [mod + " Shift Z", "Redo edit"],
   [mod + " C", "Copy output image"],
@@ -309,7 +310,11 @@ export default function App() {
         />
       ) : (
         <main className="workspace">
-          {active.kind === "audio" ? (
+          {active.kind === "video" ? (
+            <Suspense fallback={<div className="stage">Opening video…</div>}>
+              <VideoEditor key={active.id} doc={active} onEdit={(timeline) => edit(active.id, { timeline })} />
+            </Suspense>
+          ) : active.kind === "audio" ? (
             <Suspense fallback={<div className="stage">Opening audio…</div>}>
               <AudioEditor key={active.id} doc={active} onEdit={(timeline) => edit(active.id, { timeline })} />
             </Suspense>
@@ -348,7 +353,7 @@ export default function App() {
         ref={input}
         multiple
         hidden
-        accept="image/jpeg,image/png,image/webp,image/avif,application/pdf,.avif,.webp,.pdf,.mp3,.wav,.m4a,.ogg,.flac,.opus,.aac,.webm,audio/mpeg,audio/wav,audio/flac,audio/mp4,audio/ogg,audio/webm"
+        accept="image/jpeg,image/png,image/webp,image/avif,application/pdf,.avif,.webp,.pdf,.mp3,.wav,.m4a,.ogg,.flac,.opus,.aac,.mp4,.m4v,.mov,.mkv,.webm,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/wav,audio/flac,audio/mp4,audio/ogg,audio/webm"
         onChange={(e) => {
           add(Array.from(e.target.files ?? []));
           e.target.value = "";

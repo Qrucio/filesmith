@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   AudioLines,
+  Film,
   ChevronLeft,
   ChevronRight,
   CircleAlert,
@@ -133,6 +134,8 @@ function FileTabs({ docs, current, onSelect, onAll, onClose }: TabsProps) {
                   >
                     {doc.error ? (
                       <CircleAlert className="bad" />
+                    ) : doc.kind === "video" ? (
+                      <Film />
                     ) : doc.kind === "audio" ? (
                       <AudioLines />
                     ) : doc.info?.thumb ? (

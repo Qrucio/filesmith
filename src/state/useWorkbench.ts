@@ -10,11 +10,13 @@ function revise(doc: Doc, preferences: Preferences, pinned: boolean, readyAt: nu
   // Image-only edits shouldn't restart a PDF and vice versa.
   const relevant = (prefs: Preferences) => {
     const { compress, format, maxEdge, keepDimensions, reencode, dpi, pdfMode, quality, ceiling } = prefs;
+    if (doc.kind === "video") return { compress, ceiling, video: prefs.video };
     if (doc.kind === "audio") {
       const { audioFormat, bitrate, mono, gainDb, fadeIn, fadeOut, sampleRate } = prefs;
       return { compress, ceiling, audioFormat, bitrate, mono, gainDb, fadeIn, fadeOut, sampleRate };
     }
-    if (doc.kind === "image") return { compress, format, maxEdge, keepDimensions, reencode, quality, ceiling };
+    if (doc.kind === "image")
+      return { compress, format, maxEdge, keepDimensions, reencode, quality, ceiling };
     return pdfMode === "lossless"
       ? { compress, pdfMode, ceiling }
       : { compress, pdfMode, dpi, pdfQuality: ceiling ? undefined : prefs.pdfQuality, ceiling };
@@ -49,6 +51,17 @@ export function useWorkbench() {
     };
   }, []);
 
+  const previousRenders = useRef<string[]>([]);
+  useEffect(() => {
+    const names = docs.flatMap((d) => d.result?.video?.temporary ?? []);
+    for (const name of previousRenders.current) {
+      // Give downloads that have just started time to acquire the file.
+      if (!names.includes(name))
+        window.setTimeout(() => void import("../lib/video").then((m) => m.removeTemporary(name)), 30000);
+    }
+    previousRenders.current = names;
+  }, [docs]);
+
   // Deduplicate queued edits and immediately discard stale results, even during the debounce.
   useEffect(() => {
     const running = jobs.current;
@@ -64,6 +77,7 @@ export function useWorkbench() {
     // A large bitmap and its codec buffers can occupy hundreds of MB.
     // Keep only one such job resident, including the initial decode.
     const large = (doc: Doc) =>
+      doc.kind === "video" ||
       doc.kind === "audio" ||
       doc.file.size >= 32 * 1024 * 1024 ||
       (doc.info && doc.info.width * doc.info.height > 16_777_216);
@@ -92,7 +106,8 @@ export function useWorkbench() {
             patch({ result, progress: undefined });
           } catch (error) {
             patch({
-              error: error instanceof Error ? error.message : "Unable to read the file. Try a different file.",
+              error:
+                error instanceof Error ? error.message : "Unable to read the file. Try a different file.",
               progress: undefined,
             });
           } finally {
@@ -119,11 +134,13 @@ export function useWorkbench() {
         revision: 0,
         pinned: false,
         kind:
-          file.type.startsWith("audio/") || /\.(mp3|wav|flac|m4a|ogg|opus|aac|webm)$/i.test(file.name)
-            ? "audio"
-            : file.type === "application/pdf" || /\.pdf$/i.test(file.name)
-              ? "pdf"
-              : "image",
+          file.type.startsWith("video/") || /\.(mp4|m4v|mov|mkv)$/i.test(file.name)
+            ? "video"
+            : file.type.startsWith("audio/") || /\.(mp3|wav|flac|m4a|ogg|opus|aac|webm)$/i.test(file.name)
+              ? "audio"
+              : file.type === "application/pdf" || /\.pdf$/i.test(file.name)
+                ? "pdf"
+                : "image",
       }));
       setDocs((list) => [...list, ...added]);
       setActiveId(added[0].id);

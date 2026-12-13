@@ -1,3 +1,4 @@
+import type { VideoInfo, VideoSettings, VideoFormat, Codec } from "./video-plan";
 import type { PdfEdit } from "./pdf-edits";
 import type { Timeline } from "./audio-edits";
 
@@ -30,6 +31,7 @@ export interface Settings {
 
 // Missing fields inherit the recommendations for that particular file.
 export type Preferences = Partial<Settings> & {
+  video?: VideoSettings;
   compress?: boolean;
   pdfQuality?: number;
   audioFormat?: AudioFormat;
@@ -65,6 +67,7 @@ export interface Info extends ImageColor {
   hasAlpha?: boolean;
   sourceFormat?: Format;
   pages?: number;
+  video?: VideoInfo;
   audio?: AudioInfo;
   pdfRestriction?: string;
 }
@@ -85,13 +88,14 @@ export interface Result extends ImageChanges {
   imagesOptimized?: number;
   noEligibleImages?: boolean;
   pdfNote?: string;
+  video?: { format: VideoFormat; codec: Codec; duration: number; audio: boolean; temporary?: string };
   audio?: { format: AudioSource; duration: number; channels: number; sampleRate: number; bitrate?: number };
 }
 
 export interface Doc {
   id: string;
   file: File;
-  kind: "image" | "pdf" | "audio";
+  kind: "image" | "pdf" | "audio" | "video";
   timeline?: Timeline;
   pdfEdits?: PdfEdit[];
   info?: Info;

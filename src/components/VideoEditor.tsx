@@ -1,0 +1,490 @@
+import { useEffectEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Eye,
+  Pause,
+  Play,
+  Redo2,
+  Repeat,
+  Scissors,
+  SkipBack,
+  Trash2,
+  Undo2,
+} from "lucide-react";
+import {
+  editTimeline,
+  frames,
+  parseTime,
+  sliceClips,
+  timecode,
+  type Clip,
+  type Timeline,
+} from "../lib/audio-edits";
+import { codecs, geometry, type Codec, type VideoInfo } from "../lib/video-plan";
+import { thumbnails } from "../lib/video";
+import type { Doc } from "../lib/types";
+import "../styles/video.css";
+
+type Props = { doc: Doc; onEdit: (timeline: Timeline) => void };
+
+function locate(clips: Clip[], cursor: number) {
+  let offset = 0;
+  for (const [index, clip] of clips.entries()) {
+    const end = offset + (clip.end - clip.start);
+    if (cursor < end || index === clips.length - 1)
+      return { index, offset, end, source: clip.start + (cursor - offset) };
+    offset = end;
+  }
+  throw new Error("Empty timeline");
+}
+
+function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
+  const monitor = useRef<HTMLVideoElement>(null);
+  const [original, setOriginal] = useState(false);
+  const [loop, setLoop] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [cursor, setCursor] = useState(0);
+  const [mark, setMark] = useState<number>();
+  const [draft, setDraft] = useState<string>();
+  const [images, setImages] = useState<string[]>([]);
+  const [warning, setWarning] = useState("");
+  const settings = doc.preferences.video;
+  const initial = [{ start: 0, end: info.duration }];
+  const timeline = doc.timeline ?? { clips: initial, past: [], future: [] };
+  const output = doc.result?.video && !original ? doc.result.blob : undefined;
+  const media = output ?? doc.file;
+  const draftPreview = !original && !output && !doc.result?.original;
+  const crop = draftPreview && geometry(info, settings ?? {}).crop;
+  useLayoutEffect(() => {
+    const el = monitor.current!;
+    el.muted = draftPreview && !!settings?.mute;
+    el.volume = draftPreview ? (settings?.volume ?? 100) / 100 : 1;
+  }, [draftPreview, settings?.mute, settings?.volume]);
+  const clips = original ? initial : timeline.clips;
+  const total = frames(clips);
+  const here = locate(clips, cursor);
+  const position = useRef(0);
+  const currentClip = useRef(0);
+  const resume = useRef(false);
+  const step = 1 / info.fps;
+
+  useEffect(() => {
+    if (info.issue) return;
+    const controller = new AbortController();
+    let urls: string[] = [];
+    void thumbnails(doc.file, controller.signal)
+      .then((blobs) => {
+        if (controller.signal.aborted) return;
+        urls = blobs.map((blob) => URL.createObjectURL(blob));
+        setImages(urls);
+      })
+      .catch(() => {}); // Playback and export work without a filmstrip.
+    return () => {
+      controller.abort();
+      urls.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [doc.file, info]);
+
+  function seek(time: number) {
+    const value = Math.min(total, Math.max(0, time));
+    const at = locate(clips, value);
+    currentClip.current = at.index;
+    position.current = value;
+    setCursor(value);
+    const el = monitor.current!;
+    el.currentTime = output ? value : at.source;
+  }
+  function play() {
+    const el = monitor.current!;
+    if (!el.paused) {
+      el.pause();
+      return;
+    }
+    if (position.current >= total - 0.001) seek(0);
+    void el.play().catch((err) => {
+      if (err.name !== "AbortError") setWarning("Playback unavailable here. Try a different output format.");
+    });
+  }
+  const loaded = useEffectEvent(() => {
+    setWarning("");
+    seek(position.current);
+    if (resume.current) {
+      resume.current = false;
+      play();
+    }
+  });
+  useLayoutEffect(() => {
+    const el = monitor.current!;
+    const url = URL.createObjectURL(media);
+    el.src = url;
+    const ready = () => loaded();
+    el.addEventListener("loadedmetadata", ready);
+    return () => {
+      resume.current = !el.paused;
+      el.removeEventListener("loadedmetadata", ready);
+      el.pause();
+      URL.revokeObjectURL(url);
+    };
+  }, [media, original, doc.timeline]);
+
+  const updateCursor = useEffectEvent(() => {
+    const el = monitor.current!;
+    if (!el.seeking && !el.paused) {
+      const i = currentClip.current;
+      const clip = clips[i];
+      if (!output && clip && el.currentTime >= clip.end) {
+        if (i + 1 < clips.length) seek(frames(clips.slice(0, i + 1)));
+        else if (loop) seek(0);
+        else {
+          el.pause();
+          seek(total);
+        }
+      } else if (clip) {
+        const time = output ? el.currentTime : frames(clips.slice(0, i)) + el.currentTime - clip.start;
+        position.current = Math.min(total, Math.max(0, time));
+        setCursor(position.current);
+      }
+    }
+  });
+  useEffect(() => {
+    if (!playing) return;
+    let handle = 0;
+    let previous = -Infinity;
+    const tick = (now: number) => {
+      if (now - previous >= 32) {
+        updateCursor();
+        previous = now;
+      }
+      handle = requestAnimationFrame(tick);
+    };
+    tick(performance.now());
+    return () => cancelAnimationFrame(handle);
+  }, [playing]);
+
+  function compare() {
+    setMark(undefined);
+    if (original) {
+      let offset = 0;
+      position.current = 0;
+      for (const clip of timeline.clips) {
+        if (cursor >= clip.start && cursor < clip.end) {
+          position.current = offset + cursor - clip.start;
+          break;
+        }
+        offset += clip.end - clip.start;
+      }
+    } else position.current = here.source;
+    setOriginal(!original);
+  }
+
+  function edit(next: Clip[] | "undo" | "redo", to = cursor) {
+    const changed = editTimeline(timeline, next);
+    if (changed === timeline || original) return;
+    setMark(undefined);
+    monitor.current?.pause();
+    position.current = Math.min(to, frames(changed.clips));
+    setCursor(position.current);
+    onEdit(changed);
+  }
+
+  function move(direction: number) {
+    const index = here.index;
+    const reordered = [...clips];
+    const adjacent = reordered[index + direction];
+    reordered.splice(index + direction, 0, ...reordered.splice(index, 1));
+    edit(reordered, cursor + direction * (adjacent.end - adjacent.start));
+  }
+
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (
+        e.defaultPrevented ||
+        document.querySelector("dialog[open]") ||
+        (e.target instanceof HTMLElement &&
+          e.target.closest("select,textarea,[contenteditable],input:not(.video-seek)"))
+      )
+        return;
+      if (e.key === " ") {
+        e.preventDefault();
+        if (!e.repeat) play();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !original) {
+        e.preventDefault();
+        edit(e.shiftKey ? "redo" : "undo");
+      }
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+
+  const from = Math.min(mark ?? cursor, cursor);
+  const to = Math.max(mark ?? cursor, cursor);
+  const before = cursor - here.offset >= step * 0.99;
+  const after = here.end - cursor >= step * 0.99;
+  const split = () => edit([...sliceClips(clips, 0, cursor), ...sliceClips(clips, cursor, total)]);
+  const active = doc.result?.video && !original ? doc.result : undefined;
+  const codec = active?.video?.codec ?? info.codec;
+  return (
+    <section className="video-editor" aria-label="Video editor">
+      <div className="line video-meta">
+        <span>
+          {active?.width ?? info.width} × {active?.height ?? info.height} ·{" "}
+          {codecs[codec as Codec] ?? codec.toUpperCase()} ·{" "}
+          {Number(Math.min((active && settings?.fps) || info.fps, info.fps).toFixed(2))} fps
+        </span>
+        <button
+          className="quiet"
+          aria-pressed={original}
+          disabled={!original && !doc.result?.video}
+          onClick={compare}
+        >
+          <Eye />
+          Preview original
+        </button>
+      </div>
+      <div className="video-monitor">
+        <video
+          ref={monitor}
+          playsInline
+          preload="metadata"
+          style={
+            crop
+              ? {
+                  width: "min(100%, " + (100 * crop.width) / crop.height + "cqh)",
+                  height: "min(100%, " + (100 * crop.height) / crop.width + "cqw)",
+                  objectFit: "cover",
+                  objectPosition: (settings?.position ?? 50) + "% " + (settings?.position ?? 50) + "%",
+                }
+              : undefined
+          }
+          onClick={play}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onError={() => setWarning("This browser can’t preview the current format.")}
+          onEnded={() => {
+            const next = currentClip.current + 1;
+            if (!output && next < clips.length) {
+              seek(frames(clips.slice(0, next)));
+              play();
+            } else if (loop) {
+              seek(0);
+              play();
+            } else seek(total);
+          }}
+        />
+        {warning && <p className="badge">{warning}</p>}
+        {draftPreview && <span className="badge left">Source preview</span>}
+      </div>
+      <div className="video-transport">
+        <button className="icon" title="Go to start" aria-label="Go to start" onClick={() => seek(0)}>
+          <SkipBack />
+        </button>
+        <button className="primary" aria-label={playing ? "Pause" : "Play"} onClick={play}>
+          {playing ? <Pause /> : <Play />}
+        </button>
+        <button
+          className="icon"
+          title="Loop"
+          aria-label="Loop"
+          aria-pressed={loop}
+          onClick={() => setLoop(!loop)}
+        >
+          <Repeat />
+        </button>
+        <label>
+          <input
+            aria-label="Playhead time"
+            value={draft ?? timecode(cursor)}
+            onFocus={(e) => {
+              monitor.current?.pause();
+              e.target.select();
+            }}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
+            onBlur={() => {
+              const value = parseTime(draft ?? "");
+              if (Number.isFinite(value)) seek(value);
+              setDraft(undefined);
+            }}
+          />{" "}
+          / {timecode(total, 2)}
+        </label>
+      </div>
+      <div className="video-timeline">
+        <div className="video-scale">
+          {[0, 0.25, 0.5, 0.75, 1].map((n) => (
+            <span key={n}>{timecode(total * n, total < 10 ? 1 : 0)}</span>
+          ))}
+        </div>
+        <div className="filmstrip">
+          {clips.map((clip, i) => {
+            const length = clip.end - clip.start;
+            const count = Math.max(1, Math.round((12 * length) / total));
+            return (
+              <div key={i} className={here.index === i ? "current" : ""} style={{ flex: length }}>
+                {!!images.length &&
+                  Array.from({ length: count }, (_, j) => (
+                    <img
+                      key={j}
+                      alt=""
+                      src={
+                        images[
+                          Math.min(
+                            images.length - 1,
+                            Math.floor(((clip.start + (j * length) / count) / info.duration) * images.length),
+                          )
+                        ]
+                      }
+                    />
+                  ))}
+                {clips.length > 1 && <span>{i + 1}</span>}
+              </div>
+            );
+          })}
+        </div>
+        {mark !== undefined && (
+          <span
+            className="video-range"
+            style={{ left: (from / total) * 100 + "%", width: ((to - from) / total) * 100 + "%" }}
+          />
+        )}
+        <i style={{ left: (cursor / total) * 100 + "%" }} />
+        <input
+          type="range"
+          className="video-seek"
+          aria-label="Video timeline"
+          min={0}
+          max={total}
+          step="any"
+          value={cursor}
+          aria-valuetext={timecode(cursor)}
+          onChange={(e) => seek(+e.target.value)}
+          onKeyDown={(e) => {
+            if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
+              e.preventDefault();
+              seek(cursor + (e.key === "ArrowLeft" ? -step : step));
+            }
+          }}
+        />
+      </div>
+      <div className="video-tools">
+        <div>
+          {mark === undefined ? (
+            <>
+              <button disabled={original || !before || !after} onClick={split}>
+                <Scissors />
+                Split
+              </button>
+              <button
+                disabled={
+                  original || cursor < step || total - cursor < step || (!after && cursor !== here.end)
+                }
+                title="Discard everything before the playhead"
+                onClick={() => edit(sliceClips(clips, cursor, total), 0)}
+              >
+                Trim start
+              </button>
+              <button
+                disabled={
+                  original || cursor < step || total - cursor < step || (!before && cursor !== here.offset)
+                }
+                title="Discard everything after the playhead"
+                onClick={() => edit(sliceClips(clips, 0, cursor))}
+              >
+                Trim end
+              </button>
+              <button
+                disabled={original}
+                title="Mark one end of a range, then seek to the other"
+                onClick={() => {
+                  monitor.current?.pause();
+                  setMark(cursor);
+                }}
+              >
+                Mark
+              </button>
+            </>
+          ) : (
+            <>
+              <button onClick={() => setMark(undefined)}>Cancel</button>
+              <button
+                disabled={to - from < step || total - (to - from) < step}
+                title="Remove the marked range"
+                onClick={() => edit([...sliceClips(clips, 0, from), ...sliceClips(clips, to, total)], from)}
+              >
+                <Scissors /> Cut {timecode(to - from, 2)}
+              </button>
+              <button
+                disabled={to - from < step}
+                title="Keep only the marked range"
+                onClick={() => edit(sliceClips(clips, from, to), 0)}
+              >
+                Keep range
+              </button>
+            </>
+          )}
+        </div>
+        <div className="clip-actions">
+          <button
+            aria-label="Move clip left"
+            title="Move clip left"
+            disabled={!here.index}
+            onClick={() => move(-1)}
+          >
+            <ArrowLeft />
+          </button>
+          <button
+            aria-label="Move clip right"
+            title="Move clip right"
+            disabled={here.index === clips.length - 1}
+            onClick={() => move(1)}
+          >
+            <ArrowRight />
+          </button>
+          <button
+            aria-label="Remove clip"
+            title="Remove clip"
+            disabled={clips.length === 1}
+            onClick={() =>
+              edit(
+                clips.filter((_, i) => i !== here.index),
+                here.offset,
+              )
+            }
+          >
+            <Trash2 />
+          </button>
+        </div>
+        <div>
+          <button
+            aria-label="Undo"
+            title="Undo"
+            disabled={original || !timeline.past.length}
+            onClick={() => edit("undo")}
+          >
+            <Undo2 />
+          </button>
+          <button
+            aria-label="Redo"
+            title="Redo"
+            disabled={original || !timeline.future.length}
+            onClick={() => edit("redo")}
+          >
+            <Redo2 />
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export default function VideoEditor(props: Props) {
+  const info = props.doc.info?.video;
+  return info ? (
+    <Editor {...props} info={info} />
+  ) : (
+    <div className="stage">{props.doc.error ?? "Opening video…"}</div>
+  );
+}

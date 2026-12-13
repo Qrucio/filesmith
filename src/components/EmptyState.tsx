@@ -87,7 +87,7 @@ export function EmptyState({ onOpen, onSample, loading, dragging, mod }: Props) 
           <i className="corner br" />
           <Folder />
           <h1>{dragging ? "Release to add files" : "Drop files here"}</h1>
-          <p>Compress, convert and edit images, audio and PDFs.</p>
+          <p>Compress, convert and edit images, video, audio and PDFs.</p>
           <div className="pick-row">
             <button className="primary choose">
               <Plus size={19} />
@@ -98,7 +98,7 @@ export function EmptyState({ onOpen, onSample, loading, dragging, mod }: Props) 
             </span>
           </div>
           <div className="supported">
-            JPEG <b /> PNG <b /> WebP <b /> AVIF <b /> PDF <b /> Audio
+            JPEG <b /> PNG <b /> WebP <b /> AVIF <b /> PDF <b /> Audio <b /> Video
           </div>
         </section>
         <section className="samples">

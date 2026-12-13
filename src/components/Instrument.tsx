@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { Archive, AlertTriangle, ArrowRight, Check, Copy, Download, LoaderCircle, Pencil } from "lucide-react";
+import {
+  Archive,
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  Copy,
+  Download,
+  LoaderCircle,
+  Pencil,
+} from "lucide-react";
 import { timecode } from "../lib/audio-edits";
 import { bytes, change, extFor, formatLabel } from "../lib/format";
 import { outputFormat, outputName, sourceLabel } from "../lib/conversion";
@@ -27,7 +36,9 @@ function ResultSummary({ doc }: { doc: Doc }) {
   const format = outputFormat(doc);
   const saved = size < file.size;
   const blocked = result.blockedReason;
-  const changedFormat = doc.kind !== "pdf" && format !== (doc.info?.audio?.format ?? doc.info?.sourceFormat);
+  const changedFormat =
+    doc.kind !== "pdf" &&
+    format !== (doc.info?.video?.format ?? doc.info?.audio?.format ?? doc.info?.sourceFormat);
   const converted = doc.kind === "image" && !result.original && !result.originalSamples;
   const reducedDepth = converted && (doc.info?.bitDepth ?? 0) > 8;
   const resizeNote =
@@ -85,6 +96,8 @@ function ResultSummary({ doc }: { doc: Doc }) {
                     !preferences.format &&
                     !preferences.maxEdge &&
                     !preferences.reencode &&
+                    !preferences.video?.kbps &&
+                    !preferences.video?.quality &&
                     !preferences.audioFormat &&
                     !preferences.pdfMode &&
                     !preferences.quality &&
@@ -93,6 +106,11 @@ function ResultSummary({ doc }: { doc: Doc }) {
                   ? "Compression is off. Click Compress or set a size limit."
                   : "No size savings at these settings.")}
           {doc.info?.sourceFormat === "webp" && !preferences.format && " Select PNG to convert this WebP."}
+        </p>
+      ) : result.video ? (
+        <p>
+          {formatLabel(format)} · {result.width} × {result.height} · {timecode(result.video.duration, 1)}
+          {result.video.audio ? (format === "mp4" ? " · AAC" : " · Opus") : " · Silent"}
         </p>
       ) : result.audio ? (
         <p>
@@ -255,6 +273,7 @@ export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, 
             doc={doc}
             onChange={onChange}
             onReset={() => onChange()}
+            video={doc.kind === "video"}
             audio={doc.kind === "audio"}
             images={doc.kind === "image"}
             pdfs={doc.kind === "pdf"}
@@ -271,11 +290,7 @@ export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, 
           </div>
         )}
         <div className="action-row">
-          <button
-            className="primary"
-            onClick={onSave}
-            disabled={!doc.result || !!doc.result.blockedReason}
-          >
+          <button className="primary" onClick={onSave} disabled={!doc.result || !!doc.result.blockedReason}>
             <Download />
             {doc.result?.original && !doc.result.blockedReason ? "Download original" : "Download"}
           </button>

@@ -1,20 +1,32 @@
 # Filesmith
 
-Filesmith compresses still images and PDFs in your browser. Drop a file, paste a screenshot or choose a batch. An automatic result is prepared immediately. Only Download and Copy send that result to disk or the clipboard.
+Filesmith edits and converts images, PDFs, audio and video in your browser. Drop a file, paste a screenshot or choose a batch. Compression starts off. Choose **Compress** for automatic settings or set a **Size limit**. Files stay on your device.
 
 ## Using the workbench
 
 - Set a per-file limit such as `500 KB` or `1.5 MB`. One KB is 1,000 bytes and one MB is 1,000,000 bytes. Filesmith checks the actual encoded bytes before enabling download. If you need fixed pixel dimensions, turn off **Allow resizing to fit**.
 - Choose JPEG, PNG, WebP or AVIF for images. The longest side is a maximum in pixels. Aspect ratio is preserved and small images are never enlarged. Single-canvas image conversions fit within 16,777,216 pixels and 16,384 pixels per side. Auto PNG and explicit WebP exports can process larger images in strips up to 40 megapixels. WebP limits each side to 16,383 pixels. If memory is insufficient, Filesmith retries at a smaller size only when resizing is allowed. Filesmith shows when it scales an image to fit and blocks resizing when dimensions are locked. JPEG uses a white background for transparency. Animated files are rejected.
 - Auto keeps the original when compression would save no space or the file already meets the size limit. This includes WebP inputs. Auto can convert WebP photos to JPEG and WebP graphics or transparent images to PNG when that saves space. To convert regardless of size, select the desired format. Only an explicit WebP selection or preset creates a new WebP file. Auto keeps AVIF and can convert opaque photographic PNGs to JPEG. Large PNG artwork can use an indexed PNG with up to 256 colors at full resolution. This reduction is lossy. Filesmith reports the palette size and falls back to full color when the image needs more colors or alpha levels. Select PNG to avoid automatic palette reduction. At native size, PNG optimization can preserve 16-bit samples and RGB values under transparent pixels. Resizing and format changes use 8-bit sRGB. The result flags detected profile and bit-depth changes. Clear the limit for manual quality control. The comparison slider, magnifier and amplified difference view help check the result. PSNR samples the image at output resolution, so it measures compression error separately from resizing.
-- **Automatic** is the default PDF mode. It packs document structure, shares duplicate font, image and color profile data, packs diagrams into exact palettes and compresses eligible embedded photos and scans while keeping searchable text, vector graphics, links and standard form fields. Resolution is a cap on optimized images. A size limit uses automatic quality and tries lossless compression first.
+- **Compress** selects **Automatic** for PDFs. It packs document structure, shares duplicate font, image and color profile data, packs diagrams into exact palettes and compresses eligible embedded photos and scans while keeping searchable text, vector graphics, links and standard form fields. Resolution is a cap on optimized images. A size limit uses automatic quality and tries lossless compression first.
 - **Advanced** contains PDF mode, quality and resolution settings. **Lossless** rewrites PDF structure and compresses eligible streams without reducing image quality. **Rasterize** turns each page into a JPEG inside a new PDF. Choose it only if losing search, selection, links, form controls and other interactive features is acceptable. A small size limit never activates this mode automatically. If the image-only copy would be at least as large as its source, Filesmith discards it and uses the lossless result or the original.
 - Automatic and Lossless keep the original byte-for-byte when it already fits or the rewrite would be larger. If a requested limit is unreachable, increase it or split the document. Export an unlocked, unsigned copy before rewriting encrypted documents or PDFs with signature fields. XFA forms require a static copy.
 - PDF optimization retains document metadata and may keep embedded files and actions. Use a separate redaction or sanitization tool for sensitive content. For standalone images, select **Always re-encode** to strip metadata even when the original fits.
 - Edit the output filename before downloading. The archive icon saves a single file as a ZIP. Batch ZIPs include ready files, disambiguate duplicate names and exclude errors. Standard ZIP limits apply (under 4 GiB and up to 65,535 entries).
-- Individual settings override later batch edits. Reset a file to rejoin the batch. **Presets** stores named settings in local browser storage. Files and previews are held for the session and aren't uploaded or saved in local storage.
+- Individual settings override later batch edits. Reset a file to rejoin the batch. **Presets** stores named settings in local browser storage. Large video exports can use temporary browser-private files for preview and download.
 
 Press **?** for shortcuts. Use **L** for the magnifier, hold **Space** for differences, use **↑** and **↓** to switch files and press **Enter** to download. Clipboard copy writes PNG pixels, regardless of export format. Clipboard access requires localhost or HTTPS and browser permission.
+
+## Editing video
+
+Open MP4, MOV, WebM or MKV with supported tracks. Click or drag the filmstrip to seek. Enter a time in seconds or minutes and seconds for precise placement. **Space** toggles playback. When the timeline has focus, the left and right arrows step by the estimated frame interval.
+
+- **Trim start** and **Trim end** discard the material before or after the playhead. **Mark** sets one end of a range. Seek to the other end and choose **Cut** or **Keep range**.
+- **Split** makes a clip boundary. Seek into a clip to select it, then move it left or right or remove it. Undo and redo store source ranges. Splitting alone keeps the original bytes.
+- Choose a crop ratio and position, then set a maximum output height. **Video settings** contains codec, frame rate, quality and bitrate. **Audio track** lets you lower volume, change bitrate or remove sound. Removing sound alone copies compatible video packets without recompression.
+- During export, a source preview shows edits. Once ready, playback switches to the encoded file. Use **Preview original** to compare. The filmstrip shows source thumbnails in edit order.
+- Auto keeps the original if compression saves nothing. If edits would exceed the original size, choose a lower resolution or explicitly select an output format. A hard size limit always blocks oversized downloads.
+
+See [local video support](docs/video.md) for codecs, browser differences, temporary storage and verification.
 
 ## Development
 
@@ -38,7 +50,7 @@ npx playwright install chromium firefox webkit
 npm run test:e2e
 ```
 
-The browser suite builds the app, serves it on loopback and checks the downloaded files. Use `npm run test:e2e -- --project=chromium` to run one engine. Set `PLAYWRIGHT_CHANNEL=chrome` to use an installed Chrome. The clipboard permission and readback test runs in Chromium.
+The browser suite builds the app, serves it on loopback and checks the downloaded files. Video tests require FFmpeg with libx264 and libopus and ffprobe on the test machine. The app itself uses browser codecs and locally bundled libraries. Use `npm run test:e2e -- --project=chromium` to run one engine. Set `PLAYWRIGHT_CHANNEL=chrome` to use an installed Chrome. The clipboard permission and readback test runs in Chromium.
 
 ## Implementation
 

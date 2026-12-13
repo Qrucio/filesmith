@@ -6,13 +6,35 @@ import type { Preferences } from "../lib/types";
 const key = "filesmith.presets.v1";
 type Preset = { name: string; settings: Preferences };
 
+function validVideo(v: Preferences["video"]) {
+  return (
+    v === undefined ||
+    (!!v &&
+      typeof v === "object" &&
+      (!v.format || ["mp4", "webm"].includes(v.format)) &&
+      (!v.codec ||
+        (["avc", "vp9", "vp8"].includes(v.codec) &&
+          (v.codec === "avc" ? v.format === "mp4" : v.format === "webm"))) &&
+      (!v.crop || ["1:1", "16:9", "9:16", "4:3"].includes(v.crop)) &&
+      (!v.quality || ["smaller", "balanced", "higher"].includes(v.quality)) &&
+      (v.mute === undefined || typeof v.mute === "boolean") &&
+      (v.fps === undefined || [60, 50, 30, 25, 24, 20, 15, 12, 10].includes(v.fps)) &&
+      (v.height === undefined || [2160, 1440, 1080, 720, 540, 480, 360, 240, 144].includes(v.height)) &&
+      (v.audioKbps === undefined || [32, 64, 96, 128, 160, 192].includes(v.audioKbps)) &&
+      (v.kbps === undefined || (Number.isSafeInteger(v.kbps) && v.kbps >= 64 && v.kbps <= 20000)) &&
+      [v.position, v.volume].every((n) => n === undefined || (Number.isFinite(n) && n >= 0 && n <= 100)))
+  );
+}
+
 function valid({ name, settings: s }: Preset) {
   return (
     typeof name === "string" &&
     s &&
+    validVideo(s.video) &&
     (s.compress === undefined || typeof s.compress === "boolean") &&
     (!s.audioFormat || ["mp3", "m4a", "wav", "flac"].includes(s.audioFormat)) &&
-    (s.bitrate === undefined || [32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320].includes(s.bitrate)) &&
+    (s.bitrate === undefined ||
+      [32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320].includes(s.bitrate)) &&
     (s.sampleRate === undefined ||
       [16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000].includes(s.sampleRate)) &&
     (s.mono === undefined || typeof s.mono === "boolean") &&
@@ -49,6 +71,13 @@ function describe(s: Preferences) {
       s.ceiling && bytes(s.ceiling),
       s.format && formatLabel(s.format),
       s.audioFormat && formatLabel(s.audioFormat),
+      s.video?.format && formatLabel(s.video.format),
+      s.video?.height && s.video.height + "p",
+      s.video?.crop,
+      s.video?.quality,
+      s.video?.fps && s.video.fps + " fps",
+      s.video?.kbps && s.video.kbps + " kbps video",
+      s.video?.mute ? "Silent" : s.video?.volume !== undefined && s.video.volume + "% volume",
       s.bitrate && !s.ceiling && s.bitrate + " kbps",
       s.mono && "Mono",
       s.sampleRate && s.sampleRate / 1000 + " kHz",
@@ -137,7 +166,8 @@ export function Presets({ settings, apply }: { settings: Preferences; apply: (ne
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (name.trim()) write([...items.filter((i) => i !== existing), { name: name.trim(), settings }]);
+              if (name.trim())
+                write([...items.filter((i) => i !== existing), { name: name.trim(), settings }]);
             }}
           >
             <label htmlFor="preset">Save current settings on this device</label>

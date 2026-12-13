@@ -1,7 +1,7 @@
 import type { AudioSource, Format } from "./types";
 
 const animated = "Animated images aren’t supported. Choose a still frame to convert.";
-const invalid = "Unrecognized file. Choose a supported image, PDF or audio file.";
+const invalid = "Unrecognized file. Choose a supported image, PDF, audio or video file.";
 
 /** Don't trust a file extension or browser MIME for original-file passthrough. */
 export async function identify(
@@ -48,7 +48,7 @@ export async function identify(
       offset += block.length;
     }
     if (avif) return "avif";
-    if (/^(M4A |isom|iso[2-9]|mp4[12]|dash|qt  )$/.test(tag(start))) return { audio: "m4a" };
+    if (/^(M4A |M4V |avc1|isom|iso[2-9]|mp4[12]|dash|qt  )$/.test(tag(start))) return { audio: "m4a" };
   }
   if (tag(0, 8) === "\x89PNG\r\n\x1a\n") {
     // An APNG animation control chunk must precede IDAT. Skip metadata by

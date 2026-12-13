@@ -1,3 +1,4 @@
+import { VideoSettings } from "./VideoSettings";
 import { useState } from "react";
 import { frames } from "../lib/audio-edits";
 import { AudioSettings } from "./AudioSettings";
@@ -112,7 +113,9 @@ function Limit({
         <small>
           {value
             ? value < size
-              ? (rawPercent < 1 ? "<1" : percent) + "% of " + (batch ? "largest file" : edited ? "edited" : "original")
+              ? (rawPercent < 1 ? "<1" : percent) +
+                "% of " +
+                (batch ? "largest file" : edited ? "edited" : "original")
               : "Custom limit"
             : "Smaller"}
         </small>
@@ -182,13 +185,25 @@ interface Props {
   onReset: () => void;
   doc?: Doc;
   batchMax?: number;
+  video: boolean;
   audio: boolean;
   images: boolean;
   pdfs: boolean;
   dirty: boolean;
 }
 
-export function Controls({ preferences, onChange, onReset, doc, batchMax, audio, images, pdfs, dirty }: Props) {
+export function Controls({
+  preferences,
+  onChange,
+  onReset,
+  doc,
+  batchMax,
+  video,
+  audio,
+  images,
+  pdfs,
+  dirty,
+}: Props) {
   const info = doc?.info;
   const settings = settingsFor(preferences, info, pdfs && !images);
   const { ceiling, format, dpi, quality, maxEdge, pdfMode } = settings;
@@ -214,14 +229,16 @@ export function Controls({ preferences, onChange, onReset, doc, batchMax, audio,
   const knownFormat = preferences.format ?? info?.format ?? guessedFormat;
   const compressActive = !!(
     preferences.compress ||
+    (video && (preferences.video?.kbps || preferences.video?.quality)) ||
     ceiling ||
-    preferences.quality !== undefined ||
-    preferences.pdfQuality !== undefined ||
-    preferences.bitrate !== undefined ||
+    (images && preferences.quality !== undefined) ||
+    (pdfs && preferences.pdfQuality !== undefined) ||
+    (audio && preferences.bitrate !== undefined) ||
     (pdfs && (preferences.pdfMode === "smart" || preferences.pdfMode === "raster"))
   );
   const pdfChoice = preferences.pdfMode ?? (preferences.compress || ceiling ? "smart" : "off");
-  const adjustablePdf = pdfs && pdfChoice !== "off" && pdfMode !== "lossless" && !doc?.result?.noEligibleImages;
+  const adjustablePdf =
+    pdfs && pdfChoice !== "off" && pdfMode !== "lossless" && !doc?.result?.noEligibleImages;
   const adjustableImage =
     images &&
     (compressActive || (!!preferences.format && preferences.format !== "png")) &&
@@ -265,10 +282,15 @@ export function Controls({ preferences, onChange, onReset, doc, batchMax, audio,
 
   const audioInfo = doc?.kind === "audio" ? info?.audio : undefined;
   const audioFrames = audioInfo ? frames((doc?.timeline ?? audioInfo.initial).clips) : 0;
-  const editedAudio = !!audioInfo && audioFrames !== audioInfo.length;
-  const limitSize = audioInfo
-    ? Math.max(1, Math.round((doc!.file.size * audioFrames) / audioInfo.length))
-    : (doc?.file.size ?? batchMax ?? 0);
+  const videoInfo = info?.video;
+  const seconds = videoInfo && doc?.timeline ? frames(doc.timeline.clips) : videoInfo?.duration;
+  const edited = (!!audioInfo && audioFrames !== audioInfo.length) || seconds !== videoInfo?.duration;
+  const limitSize =
+    videoInfo && seconds
+      ? Math.round((doc!.file.size * seconds) / videoInfo.duration)
+      : audioInfo
+        ? Math.max(1, Math.round((doc!.file.size * audioFrames) / audioInfo.length))
+        : (doc?.file.size ?? batchMax ?? 0);
   return (
     <div className="controls">
       <div className="line controls-heading">
@@ -296,6 +318,7 @@ export function Controls({ preferences, onChange, onReset, doc, batchMax, audio,
             ? onChange({
                 ...preferences,
                 compress: undefined,
+                video: preferences.video && { ...preferences.video, kbps: undefined, quality: undefined },
                 ceiling: undefined,
                 quality: undefined,
                 pdfQuality: undefined,
@@ -311,18 +334,21 @@ export function Controls({ preferences, onChange, onReset, doc, batchMax, audio,
       </button>
       <Limit
         batch={!doc}
-        edited={editedAudio}
+        edited={edited}
         size={limitSize}
         value={ceiling}
         change={(value) => set({ ceiling: value })}
       />
+      {video && <VideoSettings doc={doc} prefs={preferences} set={set} />}
       {audio && <AudioSettings doc={doc} prefs={preferences} set={set} compress={compressActive} />}
       {images && (
         <div className="control">
           <div className="line">
-            <span>{pdfs || audio ? "Image format" : "Format"}</span>
+            <span>{pdfs || audio || video ? "Image format" : "Format"}</span>
             {chosen === "auto" && info && (
-              <small>{doc?.result?.original || !compressActive ? "Original" : `Auto · ${formatLabel(format)}`}</small>
+              <small>
+                {doc?.result?.original || !compressActive ? "Original" : `Auto · ${formatLabel(format)}`}
+              </small>
             )}
           </div>
           <div className="options formats" role="group" aria-label="Output format">
@@ -375,9 +401,7 @@ export function Controls({ preferences, onChange, onReset, doc, batchMax, audio,
                   <button
                     key={mode}
                     aria-pressed={mode === pdfChoice}
-                    onClick={() =>
-                      set({ pdfMode: mode, ...(mode === "lossless" ? {} : { compress: true }) })
-                    }
+                    onClick={() => set({ pdfMode: mode, ...(mode === "lossless" ? {} : { compress: true }) })}
                   >
                     {modes[mode]}
                   </button>
