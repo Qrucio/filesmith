@@ -168,7 +168,9 @@ test("splitting and moving a clip changes the exported order without dropping au
   await page.locator("input[type=file]").setInputFiles(recording());
   await button(page, "WAV").click();
   await field(page, "Selection start", "1.000");
+  await page.getByLabel("Sample rate").selectOption("44100");
   await button(page, "Split").click();
+  expect((await save(page, "Download original")).data.equals(recording().buffer)).toBe(true);
   await button(page, "Move clip left").click();
   checkWav((await save(page)).data, [440, 880, 220]);
 });
@@ -319,4 +321,26 @@ test("bitrate slider and sample rate selector update encoded audio", async ({ pa
   checkMp3(mp3.data);
   await expect(page.locator(".result")).toContainText("32 kbps");
   await expect(page.locator(".result")).toContainText("32 kHz");
+});
+
+test("original preview plays the unedited timeline and preserves the cut", async ({ page }) => {
+  await page.locator("input[type=file]").setInputFiles(recording());
+  await field(page, "Selection start", "1.000");
+  await button(page, "Trim start").click();
+  const preview = button(page, "Preview original");
+  await expect(preview).toBeEnabled();
+  const wave = page.locator(".wave");
+  await expect(wave).toHaveAttribute("aria-valuemax", "2");
+  await preview.click();
+  await expect(wave).toHaveAttribute("aria-valuemax", "3");
+  await expect(wave).toHaveAttribute("aria-valuenow", "1");
+  await expect(button(page, "Split")).toBeDisabled();
+  await expect(button(page, "Duplicate selection")).toBeDisabled();
+  await button(page, "Play").click();
+  await expect.poll(async () => Number(await wave.getAttribute("aria-valuenow"))).toBeGreaterThan(1);
+  await preview.click();
+  await expect(wave).toHaveAttribute("aria-valuemax", "2");
+  await expect(button(page, "Pause")).toBeVisible();
+  await button(page, "Pause").click();
+  checkWav((await save(page)).data, [440, 880]);
 });

@@ -445,3 +445,19 @@ test("scroll through a document, jump by number, zoom and limit the mounted canv
   await expect(button(page, "Fit width")).toHaveText("125%");
   await expect(page.locator('[data-page="4"] canvas')).toBeVisible();
 });
+
+test("Lossless is explicit and Output can be exited during processing", async ({ page }) => {
+  await open(page, interactivePdf());
+  await button(page, "Output").click();
+  await page.locator(".pdf-advanced summary").click();
+  await button(page, "Lossless").click();
+  const compress = button(page, "Compress");
+  await expect(compress).toHaveAttribute("aria-pressed", "true");
+  await expect(compress).toContainText("Lossless");
+  await button(page, "Output").click();
+  await expect(button(page, "Read")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".pdf-page canvas").first()).toBeVisible();
+  await compress.click();
+  await expect(button(page, "Download original")).toBeEnabled();
+  await expect(button(page, "Lossless")).toHaveAttribute("aria-pressed", "false");
+});

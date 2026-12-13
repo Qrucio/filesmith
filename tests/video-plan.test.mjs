@@ -28,6 +28,7 @@ test("split markers preserve the source, reordering same-duration clips requires
 });
 
 test("crop offsets are in display pixels and resize never upscales", () => {
+  assert.equal(plan({ video: { crop: "16:9" } }).edited, false);
   const portrait = geometry(info, { crop: "1:1", position: 100, height: 720 });
   assert.deepEqual(portrait, {
     crop: { width: 1080, height: 1080, left: 840, top: 0 },

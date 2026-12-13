@@ -105,6 +105,22 @@ export async function inspect(file: File, signal: AbortSignal) {
   return { file, kind: "image" as const, info: await inspectImage(file, format, signal) };
 }
 
+function imageCompressionRequested(prefs: Preferences) {
+  return !!(prefs.compress || prefs.ceiling || prefs.quality !== undefined || prefs.reencode);
+}
+
+// The suggested Auto format can differ from the actual input format.
+export function unchangedImage(file: File, info: Info, prefs: Preferences): Result | undefined {
+  const { width, height, sourceFormat } = info;
+  if (
+    imageCompressionRequested(prefs) ||
+    (prefs.format && prefs.format !== sourceFormat) ||
+    (prefs.maxEdge && prefs.maxEdge < Math.max(width, height))
+  )
+    return undefined;
+  return { blob: file, width, height, original: true };
+}
+
 export async function convert(
   doc: Doc,
   info: Info,
@@ -124,9 +140,12 @@ export async function convert(
   const settings = settingsFor(prefs, info);
   const { ceiling, maxEdge } = settings;
   const original = { blob: file, width, height, original: true };
-  const imageCompression = !!(prefs.compress || ceiling || prefs.quality !== undefined || prefs.reencode);
+  const imageCompression = imageCompressionRequested(prefs);
+  if (kind === "image") {
+    const unchanged = unchangedImage(file, info, prefs);
+    if (unchanged) return unchanged;
+  }
   const pdfCompression = !!(prefs.compress || ceiling || prefs.pdfMode);
-  if (kind === "image" && !imageCompression && !prefs.format && !maxEdge) return original;
   if (kind === "pdf" && !pdfCompression && !doc.pdfEdits?.length) {
     if (info.pdfRestriction) throw new Error(info.pdfRestriction);
     return original;
@@ -161,7 +180,12 @@ export async function convert(
   } else {
     // Keep JPEG coefficients intact if removing optional headers suffices.
     const trimmed = info.jpegTrim;
-    if (canKeep && trimmed && trimmed.size <= (ceiling ?? file.size * 0.9)) {
+    if (
+      canKeep &&
+      trimmed &&
+      (ceiling || prefs.quality === undefined) &&
+      trimmed.size <= (ceiling ?? file.size * 0.9)
+    ) {
       return { blob: trimmed, width, height, originalSamples: true, lossless: true };
     }
     result = await measure(

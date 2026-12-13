@@ -93,12 +93,9 @@ function ResultSummary({ doc }: { doc: Doc }) {
               : preferences.ceiling
                 ? "Already within the limit."
                 : !preferences.compress &&
-                    !preferences.format &&
-                    !preferences.maxEdge &&
                     !preferences.reencode &&
                     !preferences.video?.kbps &&
                     !preferences.video?.quality &&
-                    !preferences.audioFormat &&
                     !preferences.pdfMode &&
                     !preferences.quality &&
                     !preferences.pdfQuality &&

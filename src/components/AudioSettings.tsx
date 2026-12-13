@@ -129,7 +129,12 @@ export function AudioSettings({
         </summary>
         <div className="pdf-options">
           <label className="mono-check">
-            <input type="checkbox" checked={!!prefs.mono} onChange={(e) => set({ mono: e.target.checked })} />
+            <input
+              type="checkbox"
+              checked={!!mono}
+              disabled={track?.channels === 1}
+              onChange={(e) => set({ mono: e.target.checked || undefined })}
+            />
             Mix down to mono
           </label>
           {(["gainDb", "fadeIn", "fadeOut"] as const).map((key) => {

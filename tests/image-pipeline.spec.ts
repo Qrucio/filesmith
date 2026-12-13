@@ -198,6 +198,8 @@ test("P3 PNG retains its profile until converted and odd AVIF dimensions survive
   const buffer = await photo().resize(801, 601).withIccProfile("p3").png({ compressionLevel: 0 }).toBuffer();
   await page.locator("input[type=file]").setInputFiles({ name: "color.png", mimeType: "image/png", buffer });
   await button(page, "PNG").click();
+  expect((await save(page, "Download original")).equals(buffer)).toBe(true);
+  await button(page, "Compress").click();
   const png = await save(page);
   expect((await sharp(png).metadata()).icc).toEqual((await sharp(buffer).metadata()).icc);
   await expect(page.locator(".result")).not.toContainText("sRGB");
@@ -325,6 +327,9 @@ test("Auto keeps full resolution and alpha across strips of oversized 16-bit P3 
   await page
     .locator("input[type=file]")
     .setInputFiles({ name: "wallpaper.png", mimeType: "image/png", buffer });
+  await button(page, "PNG").click();
+  expect((await save(page, "Download original")).equals(buffer)).toBe(true);
+  await button(page, "Auto").click();
   await button(page, "Compress").click();
   await expect(page.locator(".result")).toContainText("PNG · 4101 × 4096 px", { timeout: 50000 });
   await expect(page.locator(".result")).toContainText("Converted from 16-bit to 8-bit");
@@ -427,4 +432,79 @@ test("batch Auto keeps compact WebPs byte-for-byte and reports deliberate conver
   await expect(sizes).toHaveText([bytes(converted["ridge.png"].length), bytes(converted["copy.png"].length)]);
   for (const name of ["ridge.png", "copy.png"])
     expect((await sharp(converted[name]).metadata()).format).toBe("png");
+});
+
+test("selecting the source format keeps the original bytes until an edit is requested", async ({ page }) => {
+  const formats = { png: "PNG", jpeg: "JPEG", webp: "WebP", avif: "AVIF" };
+  for (const format of ["png", "jpeg", "webp", "avif"] as const) {
+    const label = formats[format];
+    const image = photo().resize(320);
+    const encoded = format === "png" ? image.png({ compressionLevel: 0 }) : image.toFormat(format);
+    const buffer = await encoded.toBuffer();
+    await page
+      .locator("input[type=file]")
+      .setInputFiles({ name: `photo.${format}`, mimeType: `image/${format}`, buffer });
+    await expect(button(page, "Download original")).toBeEnabled();
+    await button(page, label).click();
+    await expect(page.locator(".result")).toContainText("Compression is off");
+    await expect(page.getByRole("slider", { name: "Quality" })).toHaveCount(0);
+    expect((await save(page, "Download original")).equals(buffer)).toBe(true);
+    await button(page, "Close file").click();
+  }
+});
+
+test("batch dimensions only resize images that exceed the limit", async ({ page }) => {
+  const small = await photo().resize(200).png({ compressionLevel: 0 }).toBuffer();
+  const large = await photo().resize(600).png().toBuffer();
+  await page.locator("input[type=file]").setInputFiles([
+    { name: "small.png", mimeType: "image/png", buffer: small },
+    { name: "large.png", mimeType: "image/png", buffer: large },
+  ]);
+  await button(page, "PNG").click();
+  await page.locator("#edge").fill("300");
+  await page.locator("#edge").press("Enter");
+  const zip = unzipSync(await save(page, "Download ZIP (2)"));
+  expect(Buffer.from(zip["small.png"]).equals(small)).toBe(true);
+  expect((await sharp(zip["large.optimized.png"]).metadata()).width).toBe(300);
+});
+
+test("black previews have clean edges in Compare and Difference", async ({ page }) => {
+  await page.setViewportSize({ width: 1733, height: 900 });
+  const buffer = await sharp({ create: { width: 1225, height: 335, channels: 3, background: "black" } })
+    .png({ compressionLevel: 0 }).toBuffer();
+  await page.locator("input[type=file]").setInputFiles({ name: "black.png", mimeType: "image/png", buffer });
+  await page.getByLabel("Always re-encode").check();
+  await expect(button(page, "Compare")).toBeEnabled();
+  await page.locator(".frame img").evaluateAll((images) =>
+    Promise.all(images.map((img) => (img as HTMLImageElement).decode())),
+  );
+  for (const mode of ["Compare", "Difference"]) {
+    await button(page, mode).click();
+    const frame = page.locator(".frame");
+    const { data, info } = await sharp(await frame.screenshot())
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    let brightest = 0;
+    for (let y = 0; y < info.height; y++) {
+      for (let x = 0; x < info.width; x++) {
+        if (mode === "Compare" && Math.abs(x - info.width / 2) < 8) continue;
+        if (x < 3 || y < 3 || x >= info.width - 3 || y >= info.height - 3)
+          brightest = Math.max(brightest, data[(y * info.width + x) * info.channels]);
+      }
+    }
+    // A fractional screenshot boundary can include the dark stage (RGB 16).
+    expect.soft(brightest, mode).toBeLessThan(32);
+  }
+});
+
+test("returning to PNG clears the hidden JPEG quality setting", async ({ page }) => {
+  const buffer = await photo().png({ compressionLevel: 0 }).toBuffer();
+  await page.locator("input[type=file]").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer });
+  await button(page, "JPEG").click();
+  await page.getByRole("slider", { name: "Quality" }).fill("70");
+  await expect(button(page, "Compress")).toContainText("Custom");
+  await button(page, "PNG").click();
+  await expect(button(page, "Compress")).toHaveAttribute("aria-pressed", "false");
+  expect((await save(page, "Download original")).equals(buffer)).toBe(true);
 });

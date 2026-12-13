@@ -228,16 +228,30 @@ export function Controls({
             : undefined;
   const knownFormat = preferences.format ?? info?.format ?? guessedFormat;
   const extension = doc?.file.name.match(/^.+\.([^.]+)$/)?.[1].toUpperCase();
-  const compressActive = !!(
-    preferences.compress ||
+  const pdfOnly = pdfs && !images && !audio && !video;
+  const manual = !!(
     (video && (preferences.video?.kbps || preferences.video?.quality)) ||
-    ceiling ||
     (images && preferences.quality !== undefined) ||
-    (pdfs && preferences.pdfQuality !== undefined) ||
-    (audio && preferences.bitrate !== undefined) ||
-    (pdfs && (preferences.pdfMode === "smart" || preferences.pdfMode === "raster"))
+    (pdfs && preferences.pdfMode !== "lossless" && preferences.pdfQuality !== undefined) ||
+    (audio && preferences.bitrate !== undefined)
   );
-  const formatHint = doc?.result?.original || !compressActive
+  const compressActive = !!(
+    manual ||
+    preferences.compress ||
+    ceiling ||
+    (pdfs && preferences.pdfMode && (pdfOnly || preferences.pdfMode !== "lossless"))
+  );
+  const subtitle = ceiling
+    ? bytes(ceiling)
+    : !compressActive
+      ? "One-click auto"
+      : manual
+        ? "Custom"
+        : pdfOnly
+          ? modes[pdfMode]
+          : "Automatic";
+  const showSource = doc?.result ? doc.result.original : !compressActive;
+  const formatHint = showSource
     ? extension && `Source · ${extension}`
     : `Auto · ${formatLabel(format)}`;
   const pdfChoice = preferences.pdfMode ?? (preferences.compress || ceiling ? "smart" : "off");
@@ -245,7 +259,9 @@ export function Controls({
     pdfs && pdfChoice !== "off" && pdfMode !== "lossless" && !doc?.result?.noEligibleImages;
   const adjustableImage =
     images &&
-    (compressActive || (!!preferences.format && preferences.format !== "png")) &&
+    (compressActive ||
+      settings.reencode ||
+      (!!preferences.format && preferences.format !== info?.sourceFormat)) &&
     (doc ? !!knownFormat && knownFormat !== "png" : preferences.format !== "png");
   const chosen = preferences.format ?? "auto";
 
@@ -327,14 +343,14 @@ export function Controls({
                 quality: undefined,
                 pdfQuality: undefined,
                 bitrate: undefined,
-                pdfMode: preferences.pdfMode === "lossless" ? "lossless" : undefined,
+                pdfMode: !pdfOnly && preferences.pdfMode === "lossless" ? "lossless" : undefined,
               })
             : set({ compress: true })
         }
       >
         <Minimize2 size={16} />
         <span>{compressActive ? "Compress · On" : "Compress"}</span>
-        <small>{ceiling ? bytes(ceiling) : compressActive ? "Automatic" : "One-click auto"}</small>
+        <small>{subtitle}</small>
       </button>
       <Limit
         batch={!doc}
@@ -356,7 +372,11 @@ export function Controls({
               <button
                 key={f}
                 aria-pressed={chosen === f}
-                onClick={() => set({ format: f === "auto" ? undefined : f })}
+                onClick={() => set({
+                  format: f === "auto" ? undefined : f,
+                  // PNG has no quality slider. Don't carry a hidden lossy setting into it.
+                  quality: f === "png" ? undefined : preferences.quality,
+                })}
               >
                 {f === "auto" ? "Auto" : formatLabel(f)}
               </button>
@@ -368,7 +388,7 @@ export function Controls({
           {knownFormat === "avif" && <p>AVIF takes longer to encode. WebP is faster.</p>}
         </div>
       )}
-      {images && (ceiling || resizeRequired || settings.keepDimensions) && (
+      {images && (ceiling || resizeRequired) && (
         <div className="detail resize-toggle">
           <label>
             <input

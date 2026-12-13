@@ -40,7 +40,7 @@ export function geometry(video: VideoInfo, settings: VideoSettings) {
     height = even(Math.min(height, width / ratio));
   }
   const position = (settings.position ?? 50) / 100;
-  const crop = settings.crop
+  const crop = settings.crop && (width !== video.width || height !== video.height)
     ? {
         left: Math.round((video.width - width) * position),
         top: Math.round((video.height - height) * position),

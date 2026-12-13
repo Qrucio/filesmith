@@ -30,14 +30,16 @@
   position: relative; display: grid; place-items: center; grid-template-columns: minmax(0,1fr);
   grid-template-rows: minmax(0,1fr); color: var(--soft); min-height: 0;
 }
-.frame { position: relative; user-select: none; box-shadow: 0 8px 36px #0002; border-radius: 3px; }
-.layer { position: absolute; inset: 0; overflow: hidden; border-radius: inherit;
+.frame { position: relative; user-select: none; box-shadow: 0 8px 36px #0002; }
+.layer { position: absolute; inset: 0; }
+/* Paint the matte and image together so fractional clips cannot expose a seam. */
+.layer img {
+  position: absolute; width: 100%; height: 100%; inset: 0;
   background: repeating-conic-gradient(#bbb 0 25%,#eee 0 50%) 0 / 18px 18px;
 }
-.layer img { position: absolute; width: 100%; height: 100%; inset: 0; }
 .original .layer.output, .output .layer.source { visibility: hidden; }
 .difference { isolation: isolate; filter: brightness(8); }
-.difference .layer { background: white; }
+.difference .layer img { background: white; }
 .difference .output { mix-blend-mode: difference; }
 .badge {
   position: absolute; top: 12px; padding: 4px 9px; background: #0c0e12cb; border-radius: 5px;

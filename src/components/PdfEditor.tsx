@@ -335,7 +335,11 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
     ).catch(() => {
       if (!signal.aborted) setOpened({ blob });
     });
-    return () => controller.abort();
+    return () => {
+      // Returning to the same blob must not reuse a destroyed PDF.js worker.
+      controller.abort();
+      setOpened(undefined);
+    };
   }, [blob]);
   const onMeasure = useCallback((n: number, value: number) => {
     setDimensions((old) => (old[n] === value ? old : { ...old, [n]: value }));
@@ -450,7 +454,7 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
             aria-label="Output"
             title="Preview exported PDF"
             aria-pressed={mode === "Output"}
-            disabled={!doc.result}
+            disabled={mode !== "Output" && !doc.result}
             onClick={() => setMode(mode === "Output" ? "Read" : "Output")}
           >
             <Eye />

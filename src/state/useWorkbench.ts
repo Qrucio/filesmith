@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Timeline } from "../lib/audio-edits";
-import { convert, inspect } from "../lib/conversion";
+import { convert, inspect, unchangedImage } from "../lib/conversion";
 import type { Doc, Preferences } from "../lib/types";
 
 const concurrency = navigator.hardwareConcurrency >= 6 ? 2 : 1;
@@ -31,7 +31,8 @@ function revise(doc: Doc, preferences: Preferences, pinned: boolean, readyAt: nu
     readyAt,
     revision: doc.revision + 1,
     error: undefined,
-    result: undefined,
+    // A no-op setting should never flash "Updating…" or disable downloads.
+    result: doc.kind === "image" && doc.info ? unchangedImage(doc.file, doc.info, preferences) : undefined,
     progress: undefined,
   };
 }

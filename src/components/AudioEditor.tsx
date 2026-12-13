@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import {
   ArrowLeft,
   ArrowLeftToLine,
@@ -128,7 +128,10 @@ function Wave({ audio, clips, zoom }: { audio: AudioInfo; clips: Clip[]; zoom: n
 }
 
 function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
-  const timeline = doc.timeline ?? audio.initial;
+  const [previewOriginal, setPreviewOriginal] = useState(false);
+  const edited = doc.timeline ?? audio.initial;
+  const timeline = previewOriginal ? audio.initial : edited;
+  if (previewOriginal && doc.result?.original) setPreviewOriginal(false);
   const { clips } = timeline;
   const total = frames(clips);
   const rate = audio.sampleRate;
@@ -139,7 +142,6 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
   const [zoom, setZoom] = useState(1);
   const [playing, setPlaying] = useState(false);
   const [loop, setLoop] = useState(false);
-  const [previewOriginal, setPreviewOriginal] = useState(false);
   const output = !doc.result?.original && doc.result?.blob.size ? doc.result.blob : undefined;
   const [warning, setWarning] = useState("");
   const context = useRef<AudioContext | null>(null);
@@ -167,7 +169,7 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
   );
   useEffect(() => () => stop(), [clips, doc.preferences, stop]);
 
-  async function play(startAt?: number, loopState = loop, forceOriginal = previewOriginal) {
+  async function play(startAt?: number, loopState = loop) {
     if (playing && startAt === undefined) {
       stop();
       return;
@@ -178,17 +180,17 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
     try {
       const ctx = (context.current ??= new AudioContext());
       await ctx.resume();
-      const targetOutput = !forceOriginal ? output : undefined;
-      let buffer = await decode(targetOutput ?? doc.file, rate);
+      const direct = previewOriginal ? doc.file : output;
+      let buffer = await decode(direct ?? doc.file, rate);
       if (generation.current !== ticket) return;
       const pos = startAt ?? cursor;
       const scoped = chosen && (loopState || (pos >= start && pos < end));
       const from = scoped ? start : 0;
       const to = scoped ? end : total;
       const at = pos >= from && pos < to ? pos : from;
-      if (loopState || targetOutput) {
+      if (loopState || direct) {
         // Browser looping is sample-clock driven and continues in background tabs.
-        if (!targetOutput) {
+        if (!direct) {
           const mix = new OfflineAudioContext(doc.preferences.mono ? 1 : audio.channels, total, rate);
           schedule(mix, buffer, clips, doc.preferences);
           buffer = await mix.startRendering();
@@ -231,6 +233,30 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
     }
   }
 
+  const resumePreview = useRef(false);
+  const resume = useEffectEvent(() => void play(cursor));
+  useEffect(() => {
+    if (resumePreview.current) resume();
+    resumePreview.current = false;
+  }, [previewOriginal]);
+
+  function togglePreview() {
+    // Match the same source sample across trims and rearranged clips.
+    let offset = 0;
+    let position = 0;
+    for (const clip of edited.clips) {
+      const length = clip.end - clip.start;
+      if (previewOriginal ? cursor >= clip.start && cursor < clip.end : cursor < offset + length) {
+        position = previewOriginal ? offset + cursor - clip.start : clip.start + cursor - offset;
+        break;
+      }
+      offset += length;
+    }
+    resumePreview.current = playing;
+    select(position);
+    setPreviewOriginal(!previewOriginal);
+  }
+
   function seek(frame: number, resume = playing) {
     stop();
     setCursor(frame);
@@ -242,6 +268,7 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
     setRange({ start: a, end: b });
   }
   function commit(edit: Clip[] | "undo" | "redo", a = 0, b = a) {
+    if (previewOriginal) return;
     const next = editTimeline(timeline, edit);
     if (next === timeline) return;
     if (next.clips.length > 256 || frames(next.clips) * audio.channels > maxSamples) {
@@ -264,9 +291,8 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
   );
   const clipStart = boundaries[active];
   const clipEnd = boundaries[active + 1];
-  const canTrimHead = cursor > clipStart && cursor < clipEnd;
-  const canCut = (chosen && end - start < total) || clips.length > 1;
-  const canTrim = (chosen && end - start < total) || clips.length > 1;
+  const canTrimHead = !previewOriginal && cursor > clipStart && cursor < clipEnd;
+  const canCutOrTrim = !previewOriginal && ((chosen && end - start < total) || clips.length > 1);
   const split = () =>
     commit([...sliceClips(clips, 0, splitPoint), ...sliceClips(clips, splitPoint, total)], splitPoint);
   const trimStart = () =>
@@ -437,13 +463,17 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
             Trim end
           </button>
           <i className="tool-sep" aria-hidden="true" />
-          <button title="Split at playhead (S)" disabled={boundaries.includes(splitPoint)} onClick={split}>
+          <button
+            title="Split at playhead (S)"
+            disabled={previewOriginal || boundaries.includes(splitPoint)}
+            onClick={split}
+          >
             <SplitSquareHorizontal />
             Split
           </button>
           <button
             title={chosen ? "Remove selection (Delete)" : "Delete selected clip (Delete)"}
-            disabled={!canCut}
+            disabled={!canCutOrTrim}
             onClick={cut}
           >
             <Scissors />
@@ -451,7 +481,7 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
           </button>
           <button
             title={chosen ? "Keep only selection" : "Keep only selected clip"}
-            disabled={!canTrim}
+            disabled={!canCutOrTrim}
             onClick={trim}
           >
             <Crop />
@@ -461,6 +491,7 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
             className="icon"
             aria-label="Duplicate selection"
             title={chosen ? "Duplicate selection" : "Duplicate clip"}
+            disabled={previewOriginal}
             onClick={duplicate}
           >
             <CopyPlus />
@@ -666,11 +697,13 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
         )}
         <p className={warning ? "warning" : ""}>
           {warning ||
-            (clips.length > 1
-              ? "Click a clip to select, Cut to delete, or drag clips to reorder."
-              : chosen
-                ? "Drag handles to adjust range. Trim keeps it; Cut removes it."
-                : "Click or drag to move playhead. Use Trim start/end, Split (S), or In/Out (I/O).")}
+            (previewOriginal
+              ? "Previewing the original recording. Turn off Preview original to edit."
+              : clips.length > 1
+                ? "Click a clip to select, Cut to delete, or drag clips to reorder."
+                : chosen
+                  ? "Drag handles to adjust range. Trim keeps it; Cut removes it."
+                  : "Click or drag to move playhead. Use Trim start/end, Split (S), or In/Out (I/O).")}
         </p>
       </div>
       <div className="audio-details">
@@ -683,16 +716,9 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
         <button
           className="quiet listen"
           aria-pressed={previewOriginal}
-          disabled={!doc.result || doc.result.original || !doc.result.blob.size}
-          title="Listen to the original uncompressed audio"
-          onClick={() => {
-            const next = !previewOriginal;
-            setPreviewOriginal(next);
-            if (playing) {
-              stop();
-              void play(cursor, loop, next);
-            }
-          }}
+          disabled={!previewOriginal && !output}
+          title="Listen to the original recording without edits or effects"
+          onClick={togglePreview}
         >
           <Headphones />
           Preview original

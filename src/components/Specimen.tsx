@@ -119,10 +119,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
               setPointer({ x: (e.clientX - rect.left) / width, y: (e.clientY - rect.top) / height });
             }}
           >
-            <div
-              className="layer source"
-              style={{ clipPath: compare ? `inset(0 ${100 - split}% 0 0)` : undefined }}
-            >
+            <div className="layer source">
               <img
                 ref={source}
                 src={before}
@@ -134,7 +131,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
             {after && (
               <div
                 className="layer output"
-                style={{ clipPath: compare ? `inset(0 0 0 ${split}%)` : undefined }}
+                style={{ clipPath: compare ? `inset(-1px -1px -1px ${split}%)` : undefined }}
               >
                 <img
                   ref={output}

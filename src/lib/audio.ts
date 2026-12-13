@@ -174,14 +174,13 @@ export async function convertAudio(
     },
   };
   const untouched =
-    clips.length === 1 &&
-    clips[0].start === 0 &&
-    clips[0].end === audio.length &&
+    clips.every((clip, i) => clip.start === (clips[i - 1]?.end ?? 0)) &&
+    clips.at(-1)?.end === audio.length &&
     !prefs.gainDb &&
     !prefs.fadeIn &&
     !prefs.fadeOut &&
     channels === audio.channels &&
-    !prefs.sampleRate;
+    (!prefs.sampleRate || prefs.sampleRate === (audio.sourceSampleRate ?? audio.sampleRate));
   const canKeep =
     untouched &&
     (!prefs.audioFormat || format === audio.format) &&
