@@ -21,7 +21,8 @@ export function AudioSettings({
   const max = format === "m4a" ? (mono ? 192 : 256) : 320;
   const allowedBitrates = [32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320].filter((b) => b <= max);
   const rate = prefs.bitrate ? Math.min(max, prefs.bitrate) : undefined;
-  const bitrateIndex = rate ? Math.max(0, allowedBitrates.indexOf(rate)) : allowedBitrates.indexOf(mono ? 96 : 160);
+  const defaultBitrate = mono ? 96 : 160;
+  const bitrateIndex = Math.max(0, allowedBitrates.indexOf(rate ?? defaultBitrate));
   const sampleRates = lossy
     ? [32000, 44100, 48000]
     : [16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000];
@@ -76,7 +77,7 @@ export function AudioSettings({
                 value={rate ?? ""}
                 onChange={(e) => set({ bitrate: Number(e.target.value) || undefined })}
               >
-                <option value="">Automatic</option>
+                <option value="">Automatic · {defaultBitrate} kbps</option>
                 {allowedBitrates.map((b) => (
                   <option key={b} value={b}>
                     {b} kbps
@@ -92,9 +93,9 @@ export function AudioSettings({
             min={0}
             max={allowedBitrates.length - 1}
             step={1}
-            value={Math.max(0, bitrateIndex)}
+            value={bitrateIndex}
             style={{
-              backgroundSize: (Math.max(0, bitrateIndex) / Math.max(1, allowedBitrates.length - 1)) * 100 + "% 100%",
+              backgroundSize: (bitrateIndex / Math.max(1, allowedBitrates.length - 1)) * 100 + "% 100%",
             }}
             onChange={(e) => set({ bitrate: allowedBitrates[Number(e.target.value)] })}
           />

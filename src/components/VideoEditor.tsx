@@ -309,7 +309,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
               setDraft(undefined);
             }}
           />{" "}
-          / {timecode(total, 2)}
+          / {timecode(total)}
         </label>
       </div>
       <div className="video-timeline">

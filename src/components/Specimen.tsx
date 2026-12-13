@@ -191,9 +191,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
                 <span>Differences amplified 8×</span>
               ) : magnify ? (
                 <span>Original on left · Output on right</span>
-              ) : result?.original ? (
-                <span>Original unchanged</span>
-              ) : after && result?.psnr !== undefined ? (
+              ) : !result?.original && after && result?.psnr !== undefined ? (
                 <span title="Peak signal-to-noise ratio, sampled at output resolution">
                   {formatLabel(outputFormat(doc))} ·{" "}
                   {Number.isFinite(result.psnr) ? `${result.psnr.toFixed(1)} dB PSNR` : "Identical samples"}

@@ -255,7 +255,11 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
           )}
           {failed > 0 && <p className="warning">Files with errors are excluded from the ZIP.</p>}
           {count === undefined ? (
-            <button className="primary" disabled={!ready.length || !!pending} onClick={saveAll}>
+            <button
+              className={ready.length > 0 && unchanged === ready.length ? "secondary" : "primary"}
+              disabled={!ready.length || !!pending}
+              onClick={saveAll}
+            >
               <Archive />
               {pending ? `Processing ${pending} more…` : `Download ZIP (${ready.length})`}
             </button>

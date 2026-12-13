@@ -180,12 +180,16 @@ test("exclude broken files and keep individual settings in a ZIP with duplicate 
     .locator("input[type=file]")
     .setInputFiles([photo, photo, { ...photo, name: "broken.jpg", buffer: Buffer.from("bad") }]);
   await expect(page.getByText("2 of 3 ready")).toBeVisible();
+  await expect(button(page, "Download ZIP (2)")).toBeEnabled();
+  await expect(button(page, "Download ZIP (2)")).toHaveClass("secondary");
+  await expect(page.getByRole("slider", { name: "Target size" })).toHaveCSS("background-size", "0% 100%");
   await page.locator(".file-info").first().click();
   await field(page, "Longest side", "900");
   await button(page, "Batch, 3 files").click();
   await field(page, "Longest side", "410");
   await expect(page.getByText("1 file has custom settings.")).toBeVisible();
   const zip = await save(page, "Download ZIP (2)");
+  await expect(button(page, "Download ZIP (2)")).toHaveClass("primary");
   const entries = Object.values(unzipSync(zip.data));
   expect(entries.length).toBe(2);
   const widths = await Promise.all(entries.map(async (data) => (await sharp(data).metadata()).width));
@@ -267,6 +271,9 @@ test("target slider scales with a small file, accepts exact units and resets to 
     .setInputFiles({ name: "small.jpg", mimeType: "image/jpeg", buffer: jpeg });
   const slider = page.getByRole("slider", { name: "Target size" });
   await expect(slider).toHaveValue("100");
+  await expect(slider).toHaveCSS("background-size", "0% 100%");
+  await expect(page.getByText("Source · JPG")).toBeVisible();
+  await expect(button(page, "Download original")).toHaveClass("secondary");
   await expect(button(page, "500 KB")).toHaveCount(0);
   await slider.fill("50");
   const target = Math.floor(jpeg.length / 2);

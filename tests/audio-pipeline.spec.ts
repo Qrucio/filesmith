@@ -309,6 +309,9 @@ test("hi-res >96 kHz audio decodes to a browser-safe rate and converts cleanly",
 test("bitrate slider and sample rate selector update encoded audio", async ({ page }) => {
   await page.locator("input[type=file]").setInputFiles(recording());
   const slider = page.getByRole("slider", { name: "Bitrate slider" });
+  await expect(slider).toBeVisible();
+  await expect(slider).toBeEnabled();
+  await expect(page.locator("#bitrate option:checked")).toHaveText("Automatic · 96 kbps");
   await slider.fill("0");
   await expect(page.getByLabel("Bitrate (kbps)")).toHaveValue("32");
   await page.getByLabel("Sample rate (kHz)").selectOption("32000");

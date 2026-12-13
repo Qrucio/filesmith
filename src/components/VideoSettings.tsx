@@ -104,7 +104,7 @@ export function VideoSettings({
         change={(n) => update({ height: +n || undefined })}
       />
       <Choice
-        name="Crop"
+        name="Aspect ratio"
         value={v.crop}
         items={[
           ["", "Full frame"],

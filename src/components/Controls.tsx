@@ -103,7 +103,7 @@ function Limit({
         max={100}
         value={percent}
         aria-valuetext={value ? bytes(value) : "No limit"}
-        style={{ backgroundSize: ((percent - 1) / 99) * 100 + "% 100%" }}
+        style={{ backgroundSize: value === null ? "0% 100%" : ((percent - 1) / 99) * 100 + "% 100%" }}
         onChange={(e) => {
           const n = Number(e.target.value);
           setLimit(n === 100 ? null : Math.max(1, Math.floor((size * n) / 100)));
@@ -227,6 +227,7 @@ export function Controls({
             ? "jpeg"
             : undefined;
   const knownFormat = preferences.format ?? info?.format ?? guessedFormat;
+  const extension = doc?.file.name.match(/^.+\.([^.]+)$/)?.[1].toUpperCase();
   const compressActive = !!(
     preferences.compress ||
     (video && (preferences.video?.kbps || preferences.video?.quality)) ||
@@ -236,6 +237,9 @@ export function Controls({
     (audio && preferences.bitrate !== undefined) ||
     (pdfs && (preferences.pdfMode === "smart" || preferences.pdfMode === "raster"))
   );
+  const formatHint = doc?.result?.original || !compressActive
+    ? extension && `Source · ${extension}`
+    : `Auto · ${formatLabel(format)}`;
   const pdfChoice = preferences.pdfMode ?? (preferences.compress || ceiling ? "smart" : "off");
   const adjustablePdf =
     pdfs && pdfChoice !== "off" && pdfMode !== "lossless" && !doc?.result?.noEligibleImages;
@@ -345,11 +349,7 @@ export function Controls({
         <div className="control">
           <div className="line">
             <span>{pdfs || audio || video ? "Image format" : "Format"}</span>
-            {chosen === "auto" && info && (
-              <small>
-                {doc?.result?.original || !compressActive ? "Original" : `Auto · ${formatLabel(format)}`}
-              </small>
-            )}
+            {chosen === "auto" && info && formatHint && <small>{formatHint}</small>}
           </div>
           <div className="options formats" role="group" aria-label="Output format">
             {(["auto", ...formats] as const).map((f) => (

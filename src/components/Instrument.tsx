@@ -290,7 +290,11 @@ export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, 
           </div>
         )}
         <div className="action-row">
-          <button className="primary" onClick={onSave} disabled={!doc.result || !!doc.result.blockedReason}>
+          <button
+            className={doc.result?.original ? "secondary" : "primary"}
+            onClick={onSave}
+            disabled={!doc.result || !!doc.result.blockedReason}
+          >
             <Download />
             {doc.result?.original && !doc.result.blockedReason ? "Download original" : "Download"}
           </button>

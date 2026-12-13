@@ -123,6 +123,7 @@
 .text-field input::-webkit-inner-spin-button { appearance: none; }
 .select { position: relative; }
 .select select { appearance: none; color: var(--ink); padding: 0 32px 0 14px; width: 128px; }
+.select #bitrate { width: auto; }
 .select svg { pointer-events: none; position: absolute; right: 10px; top: 9px; }
 .size-control .limit { width: 148px; cursor: text; background: var(--field); border-color: var(--edge); gap: 10px; }
 .limit input { text-align: left; }
@@ -149,8 +150,8 @@
 .pin-note .quiet { display: flex; color: var(--accent); }
 .actions { padding: 16px var(--pad) 24px; display: flex; flex-direction: column; border-top: 1px solid var(--line); gap: 12px; }
 .action-row { display: flex; gap: 10px; }
-.action-row .primary { flex: 1; }
-.actions .primary, .action-row .secondary { height: 44px; font-size: 15px; }
+.action-row > :first-child { flex: 1; }
+.actions > .primary, .actions > .secondary, .action-row > button { height: 44px; font-size: 15px; }
 .actions .filename { font-size: 13px; justify-content: flex-start; width: fit-content; max-width: 100%; }
 .rename { padding-left: 10px; height: 32px; }
 .rename input { text-align: left; }
@@ -176,7 +177,7 @@
 .file-info > span { min-width: 0; }
 .file-info strong { display: block; font-size: 15px; font-weight: 500; }
 .file-info small { display: block; color: var(--soft); font-weight: 400; margin-top: 4px; font-size: 13px; }
-.file-info svg:last-child { color: var(--soft); }
+.file-info svg:last-child { margin-left: auto; flex: none; color: var(--soft); }
 .file-info:hover strong, .file-info:hover svg { color: var(--accent); }
 .row-actions { display: flex; justify-content: flex-end; }
 .mobile-bytes { display: none; }
@@ -189,7 +190,8 @@
   .view-tools .options button { padding: 0 9px; }
   .view-tools { gap: 8px; }
   .view-tools .loupe { position: static; }
-  .file-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .file-row { grid-template-columns: minmax(0, 1fr) 64px; }
+  .list:has(.row-actions > :nth-child(3)) .file-row { grid-template-columns: minmax(0, 1fr) 96px; }
   .file-row > span, .file-row.columns { display: none; }
   .mobile-bytes { display: inline; }
   .file-info img, .file-info .audio-tile { width: 52px; height: 42px; }
@@ -221,7 +223,6 @@
   .list { padding-bottom: 24px; max-height: 50dvh; }
   .list-heading { padding: 18px 0 8px; }
   .list-heading h1 { font-size: 21px; }
-  .file-info svg:last-child { display: none; }
   .view-details { gap: 6px; flex-wrap: wrap; justify-content: space-around; }
 }
 @media (max-width: 480px) {

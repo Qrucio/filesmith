@@ -145,7 +145,7 @@ test("clip order, crop, resize, frame rate and volume survive export", async ({ 
   await expect(button(page, "Download original")).toBeEnabled();
   await button(page, "Split").click();
   await button(page, "Move clip left").click();
-  await page.getByLabel("Crop", { exact: true }).selectOption("1:1");
+  await page.getByLabel("Aspect ratio", { exact: true }).selectOption("1:1");
   await page.getByLabel("Resolution").selectOption("144");
   await page.getByText("Video settings", { exact: true }).click();
   await page.getByLabel("Frame rate").selectOption("12");
