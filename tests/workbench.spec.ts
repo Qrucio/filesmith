@@ -41,8 +41,12 @@ test("landing page, help, comparison, native resolution and a real limit", async
   await expect(button(page, "Use dark theme")).toBeVisible();
   await page.getByText("fjord-export.png").click();
   await expect(button(page, "Download original")).toBeEnabled();
+  await expect(button(page, "Output")).toHaveAttribute("aria-pressed", "true");
+  await expect(button(page, "Show original")).toBeDisabled();
   await button(page, "Compress").click();
   await expect(button(page, "Download")).toBeEnabled();
+  await expect(button(page, "Output")).toHaveAttribute("aria-pressed", "true");
+  await expect(button(page, "Show original")).toBeEnabled();
   await button(page, "Compress").evaluate((el) => el.blur());
   await page.keyboard.down("Space");
   await expect(page.getByText("Differences amplified 8×")).toBeVisible();
@@ -50,6 +54,7 @@ test("landing page, help, comparison, native resolution and a real limit", async
   await page.keyboard.press("l");
   await expect(page.locator(".lens")).toBeVisible();
   await page.keyboard.press("l");
+  await button(page, "Compare").click();
   const slider = page.getByRole("slider", { name: "Compare original with output" });
   await slider.press("Home");
   await expect(slider).toHaveValue("0");

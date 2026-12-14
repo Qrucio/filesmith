@@ -199,3 +199,39 @@ export function repeatedPhoto() {
     image,
   ]);
 }
+
+export function partialRedactionPdf() {
+  const fonts = "<< /Font << /F1 7 0 R >> >>";
+  return assemble([
+    "<< /Type /Catalog /Pages 2 0 R /AcroForm 13 0 R >>",
+    "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R
+      /Resources << /Font << /F1 7 0 R >> /XObject << /Photo 8 0 R >> >>
+      /Annots [9 0 R 11 0 R] >>`,
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R
+      /Resources << /Font << /F1 7 0 R >> >>
+      /Annots [10 0 R 12 0 R] >>`,
+    stream("q 504 0 0 336 54 330 cm /Photo Do Q\nBT /F1 24 Tf 54 704 Td (CONFIDENTIAL CODE 9942) Tj ET"),
+    stream("BT /F1 20 Tf 54 704 Td (Public summary) Tj ET\nBT /F1 14 Tf 54 218 Td (Public guide) Tj ET"),
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    stream(
+      photo.toString("latin1"),
+      "/Type /XObject /Subtype /Image /Width 3200 /Height 2133 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
+    ),
+    "<< /Type /Annot /Subtype /Link /Rect [54 690 280 725] /Border [0 0 0] /A << /S /URI /URI (https://example.org/secret) >> >>",
+    "<< /Type /Annot /Subtype /Link /Rect [54 214 160 231] /Border [0 0 0] /A << /S /URI /URI (https://example.org/public) >> >>",
+    `<< /Type /Annot /Subtype /Widget /FT /Tx /T (SecretKey) /V (TOP-SECRET-KEY) /F 4 /Rect [130 270 400 296]
+      /P 3 0 R /AP << /N 14 0 R >> >>`,
+    `<< /Type /Annot /Subtype /Widget /FT /Tx /T (Reviewer) /V (Ada) /F 4 /Rect [130 270 400 296]
+      /P 4 0 R /AP << /N 15 0 R >> >>`,
+    `<< /Fields [11 0 R 12 0 R] /DR ${fonts} /DA (/F1 14 Tf 0 g) >>`,
+    stream(
+      "0.95 g 0 0 270 26 re f 0 g BT /F1 14 Tf 8 8 Td (TOP-SECRET-KEY) Tj ET",
+      `/Type /XObject /Subtype /Form /BBox [0 0 270 26] /Resources ${fonts}`,
+    ),
+    stream(
+      "0.95 g 0 0 270 26 re f 0 g BT /F1 14 Tf 8 8 Td (Ada) Tj ET",
+      `/Type /XObject /Subtype /Form /BBox [0 0 270 26] /Resources ${fonts}`,
+    ),
+  ]);
+}

@@ -31,3 +31,4 @@ dist-ssr
 /playwright-report/
 .vercel
 .env*
+.lighthouseci/

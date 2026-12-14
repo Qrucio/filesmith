@@ -22,7 +22,9 @@ import type { PDFDocumentProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { Doc } from "../lib/types";
 import type { PdfEdit } from "../lib/pdf-edits";
 import { withPdf } from "../lib/pdf";
-import { PdfPage, type Draft, type Mode, type TextEdit } from "./PdfPage";
+import { haptic } from "../lib/haptics";
+import { useSheetDrag } from "../lib/sheetDrag";
+import { PdfPage, type ActiveText, type Draft, type Mode, type PageMetrics, type TextEdit } from "./PdfPage";
 import "../styles/pdf-editor.css";
 
 interface Props {
@@ -40,11 +42,22 @@ const tools = [
 ] as const;
 const hints = {
   "Edit text": "Select a highlighted line to change it. Use Redact to remove sensitive information.",
-  "Add text": "Click the page to place text. Select a note to edit it.",
+  "Add text": "Click anywhere to type inline. Drag any note to move it, or click to edit.",
   "Fill forms": "Type in the highlighted fields. For printed forms, use Add text.",
   Redact:
-    "Drag across sensitive content. Redaction turns every page into an image and removes links, forms and searchable text.",
+    "Drag across sensitive content. Redaction permanently flattens redacted pages to images and removes their text, links and forms.",
 };
+
+function measureTextBox(text: string, size: number, pageWidth: number, pageHeight: number) {
+  const ctx = document.createElement("canvas").getContext("2d")!;
+  ctx.font = `${size}px Arial, sans-serif`;
+  const lines = (text || " ").split(/\r\n?|\n/);
+  const maxLine = Math.max(size * 0.6, ...lines.map((line) => ctx.measureText(line).width));
+  return {
+    w: Math.min(1, maxLine / pageWidth + 0.004),
+    h: Math.min(1, (size * 1.2 * lines.length) / pageHeight),
+  };
+}
 
 function TextDialog({
   draft,
@@ -58,6 +71,7 @@ function TextDialog({
   close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const sheetDrag = useSheetDrag(dialog);
   const [text, setText] = useState(draft.edit.text);
   const [size, setSize] = useState(String(draft.edit.size));
   const [color, setColor] = useState(draft.edit.color);
@@ -96,10 +110,12 @@ function TextDialog({
       className="pdf-dialog"
       aria-labelledby="pdf-dialog-title"
       onClose={close}
+      {...sheetDrag}
       onClick={(e) => {
         if (e.target === dialog.current) close();
       }}
     >
+      <div className="sheet-handle" aria-hidden="true" />
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -193,12 +209,22 @@ function PageNumber({ current, count, jump }: { current: number; count: number; 
         className="icon"
         aria-label="Previous page"
         disabled={current === 1}
-        onClick={() => jump(current - 1)}
+        onClick={() => {
+          haptic.tap();
+          jump(current - 1);
+        }}
       >
         <ChevronLeft />
       </button>
       {input === undefined ? (
-        <button className="quiet" title="Go to page" onClick={() => setInput(String(current))}>
+        <button
+          className="quiet"
+          title="Go to page"
+          onClick={() => {
+            haptic.tap();
+            setInput(String(current));
+          }}
+        >
           Page {current} of {count}
         </button>
       ) : (
@@ -224,7 +250,10 @@ function PageNumber({ current, count, jump }: { current: number; count: number; 
         className="icon"
         aria-label="Next page"
         disabled={current === count}
-        onClick={() => jump(current + 1)}
+        onClick={() => {
+          haptic.tap();
+          jump(current + 1);
+        }}
       >
         <ChevronRight />
       </button>
@@ -243,83 +272,8 @@ export default function PdfEditor(props: Props) {
   return <DocumentView {...props} count={doc.info.pages} ratio={doc.info.height / doc.info.width} />;
 }
 
-function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: number; ratio: number }) {
-  const [mode, setMode] = useState<Mode>("Read");
-  const [draft, setDraft] = useState<Draft>();
-  const [zoom, setZoom] = useState(1);
-  const [area, setArea] = useState(0);
-  const [current, setCurrent] = useState(1);
-  const [visible, setVisible] = useState(() => new Set([1]));
-  const [dimensions, setDimensions] = useState<Record<number, number>>({});
+function usePdfSlot(blob?: Blob) {
   const [opened, setOpened] = useState<{ blob: Blob; pdf?: PDFDocumentProxy }>();
-  const [past, setPast] = useState<PdfEdit[][]>([]);
-  const [future, setFuture] = useState<PdfEdit[][]>([]);
-  const scroll = useRef<HTMLDivElement>(null);
-  const stack = useRef<HTMLDivElement>(null);
-  const lastField = useRef<{ name: string; time: number } | undefined>(undefined);
-  const blob = mode === "Output" ? doc.result?.blob : doc.file;
-  const source = opened?.blob === blob ? opened : undefined;
-  const available = Math.max(1, area - (area < 500 ? 24 : 56));
-  const width = Math.max(1, Math.round(available * zoom));
-  const restricted = !!doc.info?.pdfRestriction;
-  const hasRedactions = edits.some((e) => e.type === "redact");
-  const notice =
-    mode !== "Read" && mode !== "Output"
-      ? hints[mode]
-      : hasRedactions
-        ? "Redacted export is image-only. Check every mark in Output before sharing."
-        : "";
-
-  function save(next: PdfEdit[], field?: string) {
-    const last = lastField.current;
-    const now = performance.now();
-    if (!field || field !== last?.name || now - last.time > 1200)
-      setPast((list) => [...list.slice(-49), edits]);
-    lastField.current = field ? { name: field, time: now } : undefined;
-    setFuture([]);
-    onEdit(next);
-  }
-  function commit(edit: PdfEdit, index?: number) {
-    const next = edits.slice();
-    next[index ?? next.length] = edit;
-    save(next, edit.type === "field" ? edit.name : undefined);
-  }
-  function undo() {
-    if (!past.length && !edits.length) return;
-    lastField.current = undefined;
-    setFuture((list) => [edits, ...list]);
-    onEdit(past.at(-1) ?? edits.slice(0, -1));
-    setPast((list) => list.slice(0, -1));
-  }
-  function redo() {
-    if (!future.length) return;
-    lastField.current = undefined;
-    setPast((list) => [...list, edits]);
-    onEdit(future[0]);
-    setFuture((list) => list.slice(1));
-  }
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (
-        e.defaultPrevented ||
-        document.querySelector("dialog[open]") ||
-        (e.target instanceof HTMLElement && e.target.closest("input, textarea, select"))
-      )
-        return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
-        e.preventDefault();
-        if (e.shiftKey) redo();
-        else undo();
-      }
-      if (e.key === "Escape" && mode !== "Read") {
-        e.preventDefault();
-        setMode("Read");
-      }
-    };
-    window.addEventListener("keydown", key, true);
-    return () => window.removeEventListener("keydown", key, true);
-  });
-
   useEffect(() => {
     if (!blob) return;
     const controller = new AbortController();
@@ -341,8 +295,179 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
       setOpened(undefined);
     };
   }, [blob]);
-  const onMeasure = useCallback((n: number, value: number) => {
-    setDimensions((old) => (old[n] === value ? old : { ...old, [n]: value }));
+  return opened?.blob === blob ? opened : undefined;
+}
+
+function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: number; ratio: number }) {
+  const [mode, setMode] = useState<Mode>("Read");
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [draft, setDraft] = useState<Draft>();
+  const [activeText, setActiveText] = useState<ActiveText>();
+  const [zoom, setZoom] = useState(1);
+  const [area, setArea] = useState(0);
+  const [current, setCurrent] = useState(1);
+  const [visible, setVisible] = useState(() => new Set([1]));
+  const [metrics, setMetrics] = useState<Record<number, PageMetrics>>({});
+  const [lastOutput, setLastOutput] = useState<Blob>();
+  const [past, setPast] = useState<PdfEdit[][]>([]);
+  const [future, setFuture] = useState<PdfEdit[][]>([]);
+  const scroll = useRef<HTMLDivElement>(null);
+  const stack = useRef<HTMLDivElement>(null);
+  const lastField = useRef<{ name: string; time: number } | undefined>(undefined);
+  const outputBlob = doc.result?.blob && doc.result.blob !== doc.file ? doc.result.blob : undefined;
+  if ((edits.length > 0 || doc.result?.original) && lastOutput) setLastOutput(undefined);
+  else if (edits.length === 0 && outputBlob && lastOutput !== outputBlob) setLastOutput(outputBlob);
+
+  const hasOutput = !!outputBlob || !!lastOutput || edits.length > 0;
+  const viewingOriginal = showOriginal && hasOutput;
+  const isRead = mode === "Read";
+  const bakedBlob = isRead && !viewingOriginal ? (outputBlob ?? (edits.length === 0 ? lastOutput : undefined)) : undefined;
+  const activeBlob = viewingOriginal ? doc.file : (bakedBlob ?? doc.file);
+  const isBakedOutput = !!bakedBlob;
+  const source = usePdfSlot(activeBlob);
+  const available = Math.max(1, area - (area < 500 ? 24 : 56));
+  const width = Math.max(1, Math.round(available * zoom));
+  const restricted = !!doc.info?.pdfRestriction;
+  const hasRedactions = edits.some((e) => e.type === "redact");
+  const notice = viewingOriginal
+    ? hasRedactions
+      ? "Showing the original unredacted PDF."
+      : "Showing the original PDF."
+    : mode !== "Read"
+      ? hints[mode]
+      : hasRedactions
+        ? "Redacted pages are image-only; underlying text, links and forms on those pages are removed."
+        : "";
+
+  function save(next: PdfEdit[], field?: string) {
+    const last = lastField.current;
+    const now = performance.now();
+    if (!field || field !== last?.name || now - last.time > 1200)
+      setPast((list) => [...list.slice(-49), edits]);
+    lastField.current = field ? { name: field, time: now } : undefined;
+    setFuture([]);
+    onEdit(next);
+  }
+  function commit(edit: PdfEdit, index?: number) {
+    const next = edits.slice();
+    next[index ?? next.length] = edit;
+    if (edit.type === "redact") haptic.snap();
+    save(next, edit.type === "field" ? edit.name : undefined);
+  }
+  function finishInline(currentText = activeText) {
+    if (!currentText) return;
+    setActiveText(undefined);
+    if (!currentText.text.trim()) {
+      if (currentText.index !== undefined) {
+        save(edits.filter((_, i) => i !== currentText.index));
+      }
+      return;
+    }
+    const pageMetrics = metrics[currentText.page];
+    const viewW = pageMetrics?.width ?? 612;
+    const viewH = pageMetrics?.height ?? 792;
+    const pt = Number.isFinite(currentText.size) && currentText.size > 0 ? currentText.size : 12;
+    const measured = measureTextBox(currentText.text, pt, viewW, viewH);
+    const x = Math.max(0, Math.min(currentText.x, 0.98));
+    const y = Math.max(0, Math.min(currentText.y, 0.98));
+    commit(
+      {
+        type: "text",
+        page: currentText.page,
+        x,
+        y,
+        w: Math.min(1 - x, measured.w),
+        h: Math.min(1 - y, measured.h),
+        text: currentText.text,
+        size: pt,
+        color: /^#[\da-f]{6}$/i.test(currentText.color) ? currentText.color : "#111111",
+      },
+      currentText.index,
+    );
+  }
+  function removeInline() {
+    if (!activeText) return;
+    const index = activeText.index;
+    setActiveText(undefined);
+    if (index !== undefined) save(edits.filter((_, i) => i !== index));
+  }
+  function switchMode(next: Mode) {
+    finishInline();
+    setShowOriginal(false);
+    setMode(next);
+  }
+  function toggleOriginal() {
+    finishInline();
+    setDraft(undefined);
+    if (!viewingOriginal) setMode("Read");
+    setShowOriginal(!viewingOriginal);
+  }
+  function undo() {
+    if (activeText) {
+      const hadUnsavedNew = activeText.index === undefined && activeText.text.trim().length > 0;
+      setActiveText(undefined);
+      if (hadUnsavedNew) return;
+    }
+    if (!past.length && !edits.length) return;
+    haptic.tap();
+    lastField.current = undefined;
+    setFuture((list) => [edits, ...list]);
+    onEdit(past.at(-1) ?? edits.slice(0, -1));
+    setPast((list) => list.slice(0, -1));
+  }
+  function redo() {
+    setActiveText(undefined);
+    if (!future.length) return;
+    haptic.tap();
+    lastField.current = undefined;
+    setPast((list) => [...list, edits]);
+    onEdit(future[0]);
+    setFuture((list) => list.slice(1));
+  }
+  useEffect(() => {
+    if (!activeText) return;
+    const onPointerDown = (e: globalThis.PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest(".pdf-inline-box, .pdf-insert, .pdf-written")) return;
+      finishInline();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  });
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (
+        e.defaultPrevented ||
+        document.querySelector("dialog[open]") ||
+        (e.target instanceof HTMLElement && e.target.closest("input, textarea, select"))
+      )
+        return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      }
+      if (e.key === "Escape") {
+        if (activeText) {
+          e.preventDefault();
+          finishInline();
+        } else if (mode !== "Read") {
+          e.preventDefault();
+          setMode("Read");
+        }
+      }
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  });
+
+  const onMeasure = useCallback((n: number, value: PageMetrics) => {
+    setMetrics((old) =>
+      old[n]?.ratio === value.ratio && old[n]?.width === value.width && old[n]?.height === value.height
+        ? old
+        : { ...old, [n]: value },
+    );
   }, []);
   useLayoutEffect(() => {
     const el = scroll.current!;
@@ -425,9 +550,12 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
               key={name}
               aria-label={name}
               title={name}
-              aria-pressed={mode === name}
+              aria-pressed={!viewingOriginal && mode === name}
               disabled={restricted && name !== "Read"}
-              onClick={() => setMode(name)}
+              onClick={() => {
+                if (mode !== name || viewingOriginal) haptic.tap();
+                switchMode(name);
+              }}
             >
               <Icon size={16} />
               <span>
@@ -442,7 +570,7 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
             className="icon"
             title="Undo"
             aria-label="Undo"
-            disabled={!edits.length && !past.length}
+            disabled={!edits.length && !past.length && !(activeText?.index === undefined && activeText?.text.trim())}
             onClick={undo}
           >
             <Undo2 />
@@ -451,20 +579,22 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
             <Redo2 />
           </button>
           <button
-            aria-label="Output"
-            title="Preview exported PDF"
-            aria-pressed={mode === "Output"}
-            disabled={mode !== "Output" && !doc.result}
-            onClick={() => setMode(mode === "Output" ? "Read" : "Output")}
+            className="quiet"
+            aria-label="Show original"
+            title="Show original PDF without edits or compression"
+            aria-pressed={viewingOriginal}
+            disabled={!viewingOriginal && !hasOutput}
+            onClick={() => {
+              haptic.tap();
+              toggleOriginal();
+            }}
           >
-            <Eye />
-            <span>Output</span>
+            <Eye size={16} />
+            <span>Show original</span>
           </button>
         </div>
       </div>
-      {notice && (
-        <p className={mode === "Redact" || hasRedactions ? "pdf-hint sensitive" : "pdf-hint"}>{notice}</p>
-      )}
+      <p className={mode === "Redact" || hasRedactions ? "pdf-hint sensitive" : "pdf-hint"}>{notice}</p>
       <div
         className="pdf-scroll"
         ref={scroll}
@@ -492,17 +622,28 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
                 key={n}
                 data-page={n}
                 aria-label={"Page " + n}
-                style={{ height: Math.max(1, Math.round(width * (dimensions[n] ?? ratio))) }}
+                style={{ height: Math.max(1, Math.round(width * (metrics[n]?.ratio ?? ratio))) }}
               >
-                {visible.has(n) &&
+                {(visible.has(n) || activeText?.page === n) &&
                   area > 0 &&
                   (source?.pdf ? (
                     <PdfPage
+                      key={n}
                       pdf={source.pdf}
                       number={n}
                       width={width}
-                      mode={mode}
+                      mode={viewingOriginal ? "Read" : mode}
+                      hideOverlays={isBakedOutput || viewingOriginal}
                       edits={edits}
+                      activeText={activeText}
+                      onStartInline={(next) => {
+                        setShowOriginal(false);
+                        setMode("Add text");
+                        setActiveText(next);
+                      }}
+                      onChangeInline={setActiveText}
+                      onCommitInline={() => finishInline()}
+                      onRemoveInline={removeInline}
                       onMeasure={onMeasure}
                       commit={commit}
                       open={setDraft}
@@ -525,8 +666,9 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
             aria-label="Fit page"
             title="Fit page"
             onClick={() => {
+              haptic.tap();
               const height = scroll.current!.clientHeight - 32;
-              magnify(Math.max(0.1, Math.min(1, height / (available * (dimensions[current] ?? ratio)))), true);
+              magnify(Math.max(0.1, Math.min(1, height / (available * (metrics[current]?.ratio ?? ratio)))), true);
             }}
           >
             <Maximize />
@@ -535,18 +677,32 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
             className="icon"
             aria-label="Zoom out"
             disabled={zoom <= 0.25}
-            onClick={() => magnify(Math.max(0.25, (Math.ceil(zoom * 4) - 1) / 4))}
+            onClick={() => {
+              haptic.tap();
+              magnify(Math.max(0.25, (Math.ceil(zoom * 4) - 1) / 4));
+            }}
           >
             <Minus />
           </button>
-          <button className="quiet" aria-label="Fit width" title="Fit width" onClick={() => magnify(1)}>
+          <button
+            className="quiet"
+            aria-label="Fit width"
+            title="Fit width"
+            onClick={() => {
+              haptic.tap();
+              magnify(1);
+            }}
+          >
             {zoom === 1 ? "Fit width" : Math.round(zoom * 100) + "%"}
           </button>
           <button
             className="icon"
             aria-label="Zoom in"
             disabled={zoom >= 3}
-            onClick={() => magnify((Math.floor(zoom * 4) + 1) / 4)}
+            onClick={() => {
+              haptic.tap();
+              magnify((Math.floor(zoom * 4) + 1) / 4);
+            }}
           >
             <Plus />
           </button>
@@ -557,10 +713,12 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
           draft={draft}
           close={() => setDraft(undefined)}
           apply={(value) => {
+            haptic.tap();
             commit(value, draft.index);
             setDraft(undefined);
           }}
           remove={() => {
+            haptic.tap();
             save(edits.filter((_, i) => draft.index !== i));
             setDraft(undefined);
           }}

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import {
   AudioLines,
   Film,
@@ -16,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import type { Doc } from "../lib/types";
+import { haptic } from "../lib/haptics";
 
 interface Props {
   docs: Doc[];
@@ -101,7 +103,10 @@ function FileTabs({ docs, current, onSelect, onAll, onClose }: TabsProps) {
         aria-label={`Batch, ${docs.length} files`}
         aria-current={!current ? "page" : undefined}
         tabIndex={current ? -1 : 0}
-        onClick={onAll}
+        onClick={() => {
+          haptic.tap();
+          onAll();
+        }}
         title="Batch view (Esc)"
       >
         <LayoutList size={16} /> Batch <span>{docs.length}</span>
@@ -112,12 +117,22 @@ function FileTabs({ docs, current, onSelect, onAll, onClose }: TabsProps) {
             className="tab-scroll"
             aria-label="Scroll tabs left"
             disabled={edges.start}
-            onClick={() => scroll(-1)}
+            onClick={() => {
+              haptic.tap();
+              scroll(-1);
+            }}
           >
             <ChevronLeft />
           </button>
         )}
-        <div className="tab-rail" ref={rail} onScroll={trackEdges}>
+        <div
+          className="tab-rail"
+          ref={rail}
+          onScroll={trackEdges}
+          data-overflow={overflow || undefined}
+          data-edge-start={edges.start || undefined}
+          data-edge-end={edges.end || undefined}
+        >
           <div className="tab-track">
             {docs.map((doc) => {
               const selected = doc.id === current;
@@ -133,7 +148,10 @@ function FileTabs({ docs, current, onSelect, onAll, onClose }: TabsProps) {
                     title={name}
                     aria-current={selected ? "page" : undefined}
                     tabIndex={selected ? 0 : -1}
-                    onClick={() => onSelect(doc.id)}
+                    onClick={() => {
+                      haptic.tap();
+                      onSelect(doc.id);
+                    }}
                   >
                     {doc.error ? (
                       <CircleAlert className="bad" />
@@ -158,7 +176,10 @@ function FileTabs({ docs, current, onSelect, onAll, onClose }: TabsProps) {
                     tabIndex={selected ? 0 : -1}
                     aria-label={`Close ${name}`}
                     title={`Close ${name}`}
-                    onClick={() => onClose(doc.id)}
+                    onClick={() => {
+                      haptic.tap();
+                      onClose(doc.id);
+                    }}
                   >
                     <X size={14} />
                   </button>
@@ -172,7 +193,10 @@ function FileTabs({ docs, current, onSelect, onAll, onClose }: TabsProps) {
             className="tab-scroll"
             aria-label="Scroll tabs right"
             disabled={edges.end}
-            onClick={() => scroll(1)}
+            onClick={() => {
+              haptic.tap();
+              scroll(1);
+            }}
           >
             <ChevronRight />
           </button>
@@ -199,6 +223,46 @@ export function TopBar({
   const name = writing?.name ?? active?.file.name;
   const working = !!(writing || active);
   const multi = !writing && docs.length > 1;
+  const themeRef = useRef<HTMLButtonElement>(null);
+
+  async function handleThemeToggle() {
+    const button = themeRef.current;
+    if (
+      !button ||
+      typeof document.startViewTransition !== "function" ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      toggleLight();
+      return;
+    }
+    const { top, left, width, height } = button.getBoundingClientRect();
+    const x = left + width / 2;
+    const y = top + height / 2;
+    const maxRadius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y),
+    );
+    let toggled = false;
+    try {
+      const transition = document.startViewTransition(() => {
+        toggled = true;
+        flushSync(() => toggleLight());
+      });
+      await transition.ready;
+      document.documentElement.animate(
+        {
+          clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${maxRadius}px at ${x}px ${y}px)`],
+        },
+        {
+          duration: 420,
+          easing: "cubic-bezier(0.23, 1, 0.32, 1)",
+          pseudoElement: "::view-transition-new(root)",
+        },
+      );
+    } catch {
+      if (!toggled) toggleLight();
+    }
+  }
   return (
     <header className={working ? (multi ? "working multi" : "working") : ""}>
       <div className="brand">
@@ -223,7 +287,11 @@ export function TopBar({
               className="icon"
               aria-label="Close file"
               title="Close file"
-              onClick={writing?.close ?? (() => onClose(active!.id))}
+              onClick={() => {
+                haptic.tap();
+                if (writing) writing.close();
+                else onClose(active!.id);
+              }}
             >
               <X />
             </button>
@@ -231,19 +299,36 @@ export function TopBar({
         ))}
       <nav aria-label="Tools">
         {working && (
-          <button onClick={onAdd} className="secondary add">
+          <button
+            onClick={() => {
+              haptic.tap();
+              onAdd();
+            }}
+            className="secondary add"
+          >
             <Plus />
             Add files
           </button>
         )}
         {active && !writing && (
-          <button className="icon" onClick={onWrite} title="Text editor" aria-label="Text editor">
+          <button
+            className="icon"
+            onClick={() => {
+              haptic.tap();
+              onWrite();
+            }}
+            title="Text editor"
+            aria-label="Text editor"
+          >
             <SquarePen size={18} />
           </button>
         )}
         <button
           className="quiet help"
-          onClick={onHelp}
+          onClick={() => {
+            haptic.tap();
+            onHelp();
+          }}
           title="Keyboard shortcuts (?)"
           aria-label="Keyboard shortcuts"
         >
@@ -252,12 +337,13 @@ export function TopBar({
         </button>
         <span className="divider" />
         <button
-          className="icon"
-          onClick={toggleLight}
+          ref={themeRef}
+          className="icon theme-toggle"
+          onClick={() => void handleThemeToggle()}
           title={light ? "Use dark theme" : "Use light theme"}
           aria-label={light ? "Use dark theme" : "Use light theme"}
         >
-          {light ? <Moon size={18} /> : <Sun size={19} />}
+          {light ? <Moon key="moon" size={18} /> : <Sun key="sun" size={18} />}
         </button>
       </nav>
     </header>

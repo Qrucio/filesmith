@@ -60,6 +60,13 @@ async function repackContents(context: PDFContext, pageDicts: PDFDict[]) {
   }
 }
 
+function bytesEqual(a: Uint8Array, b: Uint8Array) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 export async function compactStructure(bytes: Uint8Array, pages: number) {
   const count = await objectCount(bytes);
   if (!count) return;
@@ -115,7 +122,7 @@ export async function compactStructure(bytes: Uint8Array, pages: number) {
     if (existing === ref) return;
     // A hash only selects candidates. Verify every byte before aliasing.
     const other = context.lookup(existing) as PDFRawStream;
-    if (!data.every((value, i) => value === other.contents[i])) return;
+    if (!bytesEqual(data, other.contents)) return;
     replace(existing);
     const left = (uses.get(ref) ?? 1) - 1;
     uses.set(ref, left);

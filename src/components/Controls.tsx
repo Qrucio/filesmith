@@ -5,6 +5,7 @@ import { AudioSettings } from "./AudioSettings";
 import { Presets } from "./Presets";
 import { ChevronDown, Percent, RotateCcw, X } from "lucide-react";
 import { bytes, formatLabel, KB, MB, parseSize, sliderLimit, type SizeUnit } from "../lib/format";
+import { haptic } from "../lib/haptics";
 import { imageBounds } from "../lib/image-fit";
 import { outputFormat, settingsFor } from "../lib/conversion";
 import type { Doc, Format, Preferences } from "../lib/types";
@@ -90,7 +91,10 @@ function Limit({
                 className="icon"
                 title="Remove size limit"
                 aria-label="Remove size limit"
-                onClick={() => setLimit(null)}
+                onClick={() => {
+                  haptic.tap();
+                  setLimit(null);
+                }}
               >
                 <X size={14} />
               </button>
@@ -102,7 +106,10 @@ function Limit({
                   key={choice}
                   aria-pressed={unit === choice}
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => commit(draft ?? current, choice)}
+                  onClick={() => {
+                    haptic.tap();
+                    commit(draft ?? current, choice);
+                  }}
                 >
                   {choice}
                 </button>
@@ -115,7 +122,10 @@ function Limit({
             aria-label="Adjust by percentage"
             aria-expanded={expanded}
             aria-controls="limit-slider"
-            onClick={() => setExpanded(!expanded)}
+            onClick={() => {
+              haptic.tap();
+              setExpanded(!expanded);
+            }}
           >
             <Percent />
           </button>
@@ -130,7 +140,12 @@ function Limit({
           value={percent}
           aria-valuetext={value ? `${current} ${unit}` : "No limit"}
           style={{ backgroundSize: value === null ? "0% 100%" : ((percent - 1) / 99) * 100 + "% 100%" }}
-          onChange={(e) => setLimit(sliderLimit(size, Number(e.target.value)))}
+          onChange={(e) => {
+            const val = Number(e.target.value);
+            if (val === 1 || val === 100) haptic.snap();
+            else if (val % 10 === 0) haptic.tick();
+            setLimit(sliderLimit(size, val));
+          }}
         />
         <div className="line size-scale">
           <small>
@@ -170,7 +185,7 @@ function FileSettings({
   if (!mixed) return children;
   return (
     <details className="settings-group">
-      <summary className="line">
+      <summary className="line" onClick={() => haptic.tap()}>
         <span>{label}</span>
         <span>
           {format ? formatLabel(format) : "Auto"}
@@ -347,7 +362,12 @@ export function Controls({
           step="1"
           value={percent}
           style={{ backgroundSize: `${((percent - 5) / 95) * 100}% 100%` }}
-          onChange={(e) => set({ [pdf ? "pdfQuality" : "quality"]: Number(e.target.value) / 100 })}
+          onChange={(e) => {
+            const val = Number(e.target.value);
+            if (val === 5 || val === 100) haptic.snap();
+            else if (val % 10 === 0) haptic.tick();
+            set({ [pdf ? "pdfQuality" : "quality"]: val / 100 });
+          }}
         />
       </div>
     );
@@ -375,7 +395,10 @@ export function Controls({
             disabled={!dirty}
             title="Reset settings"
             aria-label="Reset settings"
-            onClick={onReset}
+            onClick={() => {
+              haptic.tap();
+              onReset();
+            }}
           >
             <RotateCcw size={15} />
           </button>
@@ -387,20 +410,23 @@ export function Controls({
         aria-describedby="compression-mode"
         className="compress-toggle"
         aria-pressed={compressActive}
-        onClick={() =>
-          compressActive
-            ? onChange({
-                ...preferences,
-                compress: undefined,
-                video: preferences.video && { ...preferences.video, kbps: undefined, quality: undefined },
-                ceiling: undefined,
-                quality: undefined,
-                pdfQuality: undefined,
-                bitrate: undefined,
-                pdfMode: !pdfOnly && preferences.pdfMode === "lossless" ? "lossless" : undefined,
-              })
-            : set({ compress: true })
-        }
+        onClick={() => {
+          haptic.tap();
+          if (compressActive) {
+            onChange({
+              ...preferences,
+              compress: undefined,
+              video: preferences.video && { ...preferences.video, kbps: undefined, quality: undefined },
+              ceiling: undefined,
+              quality: undefined,
+              pdfQuality: undefined,
+              bitrate: undefined,
+              pdfMode: !pdfOnly && preferences.pdfMode === "lossless" ? "lossless" : undefined,
+            });
+          } else {
+            set({ compress: true });
+          }
+        }}
       >
         Compression
         <small id="compression-mode">{subtitle}</small>
@@ -425,13 +451,14 @@ export function Controls({
                 <button
                   key={f}
                   aria-pressed={chosen === f}
-                  onClick={() =>
+                  onClick={() => {
+                    if (chosen !== f) haptic.tap();
                     set({
                       format: f === "auto" ? undefined : f,
                       // PNG has no quality slider. Don't carry a hidden lossy setting into it.
                       quality: f === "png" ? undefined : preferences.quality,
-                    })
-                  }
+                    });
+                  }}
                 >
                   {f === "auto" ? "Auto" : formatLabel(f)}
                 </button>
@@ -447,7 +474,10 @@ export function Controls({
                 <input
                   type="checkbox"
                   checked={!settings.keepDimensions}
-                  onChange={(e) => set({ keepDimensions: !e.target.checked })}
+                  onChange={(e) => {
+                    haptic.tap();
+                    set({ keepDimensions: !e.target.checked });
+                  }}
                 />
                 Allow resizing to fit
               </label>
@@ -464,7 +494,10 @@ export function Controls({
               <input
                 type="checkbox"
                 checked={settings.reencode}
-                onChange={(e) => set({ reencode: e.target.checked })}
+                onChange={(e) => {
+                  haptic.tap();
+                  set({ reencode: e.target.checked });
+                }}
               />
               {pdfs ? "Always re-encode images" : "Always re-encode"}
             </label>
@@ -474,7 +507,7 @@ export function Controls({
       )}
       {pdfs ? (
         <details className="settings-group pdf-advanced" key={doc?.id ?? "batch"}>
-          <summary className="line">
+          <summary className="line" onClick={() => haptic.tap()}>
             <span>{mixed ? "PDFs" : "PDF options"}</span>
             <span className={pdfChoice === "raster" ? "warning" : undefined}>
               {pdfChoice === "off" ? (mixed ? "Off" : "Mode & resolution") : modes[pdfMode]}{" "}
@@ -493,7 +526,10 @@ export function Controls({
                   <button
                     key={mode}
                     aria-pressed={mode === pdfChoice}
-                    onClick={() => set({ pdfMode: mode, ...(mode === "lossless" ? {} : { compress: true }) })}
+                    onClick={() => {
+                      if (mode !== pdfChoice) haptic.tap();
+                      set({ pdfMode: mode, ...(mode === "lossless" ? {} : { compress: true }) });
+                    }}
                   >
                     {modes[mode]}
                   </button>
@@ -518,7 +554,14 @@ export function Controls({
                       : "PDF resolution"}
                 </label>
                 <div className="select">
-                  <select id="dpi" value={dpi} onChange={(e) => set({ dpi: Number(e.target.value) })}>
+                  <select
+                    id="dpi"
+                    value={dpi}
+                    onChange={(e) => {
+                      haptic.tap();
+                      set({ dpi: Number(e.target.value) });
+                    }}
+                  >
                     {[72, 96, 120, 150, 200, 300].map((n) => (
                       <option key={n} value={n}>
                         {n} DPI

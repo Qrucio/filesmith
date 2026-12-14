@@ -1,13 +1,18 @@
 import {
   PDFArray,
   PDFCheckBox,
+  PDFDict,
   PDFDocument,
   PDFDropdown,
   type PDFFont,
   PDFName,
+  PDFNumber,
+  PDFObject,
   PDFOptionList,
   type PDFPage,
   PDFRadioGroup,
+  PDFRef,
+  PDFStream,
   PDFTextField,
   StandardFonts,
   concatTransformationMatrix,
@@ -108,7 +113,7 @@ function encodeCanvas(canvas: HTMLCanvasElement, type: "image/jpeg" | "image/png
 }
 
 // The opaque marks are burned into the only copy of the pixels BEFORE
-// encoding. Redacted output never inherits a source PDF object or stream.
+// encoding. Redacted pages never inherit a source PDF object or stream.
 async function pageImage(page: PDFPageProxy, edits: Mark[], redact: boolean, signal: AbortSignal) {
   signal.throwIfAborted();
   const { width, height } = page.getViewport({ scale: 1 });
@@ -205,17 +210,25 @@ async function editPage(
   doc: PDFDocument,
   source: PDFPageProxy,
   marks: Mark[],
-  redact: boolean,
   signal: AbortSignal,
 ) {
   const view = source.getViewport({ scale: 1 });
   const { width, height } = view;
-  if (redact) {
+  const page = doc.getPage(source.pageNumber - 1);
+  if (marks.some((e) => e.type === "redact")) {
     const image = await doc.embedJpg(await pageImage(source, marks, true, signal));
-    doc.addPage([width, height]).drawImage(image, { x: 0, y: 0, width, height });
+    const parent = page.node.get(PDFName.of("Parent"));
+    for (const key of page.node.keys()) page.node.delete(key);
+    page.node.set(PDFName.of("Type"), PDFName.of("Page"));
+    if (parent) page.node.set(PDFName.of("Parent"), parent);
+    page.node.set(PDFName.of("MediaBox"), doc.context.obj([0, 0, width, height]));
+    page.node.set(PDFName.of("CropBox"), doc.context.obj([0, 0, width, height]));
+    page.node.set(PDFName.of("Rotate"), doc.context.obj(0));
+    page.node.set(PDFName.Resources, doc.context.obj({}));
+    page.drawImage(image, { x: 0, y: 0, width, height });
+    page.node.delete(PDFName.Annots);
     return;
   }
-  const page = doc.getPage(source.pageNumber - 1);
   const replacing = marks.some((e) => e.type === "replace");
   if (replacing) {
     // Keep page geometry, links and widgets. Replace the page background
@@ -244,6 +257,211 @@ async function editPage(
   page.pushOperators(popGraphicsState());
 }
 
+function pruneAcroForm(
+  doc: PDFDocument,
+  redactedPageRefs: Set<PDFRef>,
+  redactedAnnotRefs: Set<PDFRef>,
+) {
+  const acroForm = doc.catalog.lookupMaybe(PDFName.of("AcroForm"), PDFDict);
+  if (!acroForm) return;
+  const removed = new Set<PDFRef>(redactedAnnotRefs);
+  const pruneFields = (arr: PDFArray) => {
+    for (let i = arr.size() - 1; i >= 0; i--) {
+      const entry = arr.get(i);
+      const dict = doc.context.lookupMaybe(entry, PDFDict);
+      if (!dict) continue;
+      const pageRef = dict.get(PDFName.of("P"));
+      if (
+        (entry instanceof PDFRef && redactedAnnotRefs.has(entry)) ||
+        (pageRef instanceof PDFRef && redactedPageRefs.has(pageRef))
+      ) {
+        arr.remove(i);
+        if (entry instanceof PDFRef) removed.add(entry);
+        continue;
+      }
+      const kids = dict.lookupMaybe(PDFName.of("Kids"), PDFArray);
+      if (kids) {
+        pruneFields(kids);
+        if (kids.size() === 0) {
+          arr.remove(i);
+          if (entry instanceof PDFRef) removed.add(entry);
+        }
+      }
+    }
+  };
+  const fields = acroForm.lookupMaybe(PDFName.of("Fields"), PDFArray);
+  if (fields) pruneFields(fields);
+  const co = acroForm.lookupMaybe(PDFName.of("CO"), PDFArray);
+  if (co) {
+    for (let i = co.size() - 1; i >= 0; i--) {
+      const entry = co.get(i);
+      if (entry instanceof PDFRef && removed.has(entry)) co.remove(i);
+    }
+  }
+  if (!fields || fields.size() === 0) doc.catalog.delete(PDFName.of("AcroForm"));
+}
+
+function pruneNumberTree(tree: PDFDict, dropKeys: Set<number>) {
+  const nums = tree.lookupMaybe(PDFName.of("Nums"), PDFArray);
+  if (nums) {
+    for (let i = nums.size() - 2; i >= 0; i -= 2) {
+      const key = nums.lookupMaybe(i, PDFNumber);
+      if (key && dropKeys.has(key.asNumber())) {
+        nums.remove(i + 1);
+        nums.remove(i);
+      }
+    }
+  }
+  const kids = tree.lookupMaybe(PDFName.of("Kids"), PDFArray);
+  if (kids) {
+    for (let i = 0; i < kids.size(); i++) {
+      const child = kids.lookupMaybe(i, PDFDict);
+      if (child) pruneNumberTree(child, dropKeys);
+    }
+  }
+}
+
+function pruneStructTree(
+  doc: PDFDocument,
+  redactedPageRefs: Set<PDFRef>,
+  redactedAnnotRefs: Set<PDFRef>,
+  redactedStructParents: Set<number>,
+) {
+  const structRoot = doc.catalog.lookupMaybe(PDFName.of("StructTreeRoot"), PDFDict);
+  if (!structRoot) return;
+  if (redactedStructParents.size > 0) {
+    const parentTree = structRoot.lookupMaybe(PDFName.of("ParentTree"), PDFDict);
+    if (parentTree) pruneNumberTree(parentTree, redactedStructParents);
+  }
+  const visiting = new Set<PDFDict>();
+  let prunedAny = false;
+  const pruneElem = (entry: PDFObject | undefined, isRoot = false): boolean => {
+    const dict = doc.context.lookupMaybe(entry, PDFDict);
+    if (!dict) return true;
+    if (visiting.has(dict)) return true;
+    visiting.add(dict);
+    try {
+      const obj = dict.get(PDFName.of("Obj"));
+      if (obj instanceof PDFRef && redactedAnnotRefs.has(obj)) {
+        prunedAny = true;
+        return false;
+      }
+      const pg = dict.get(PDFName.of("Pg"));
+      const onRedactedPage = pg instanceof PDFRef && redactedPageRefs.has(pg);
+      const k = dict.get(PDFName.of("K"));
+      if (!k) {
+        if (onRedactedPage && !isRoot) {
+          prunedAny = true;
+          return false;
+        }
+        return true;
+      }
+      const resolvedK = doc.context.lookup(k);
+      if (resolvedK instanceof PDFArray) {
+        for (let i = resolvedK.size() - 1; i >= 0; i--) {
+          const item = resolvedK.get(i);
+          const keep = onRedactedPage && item instanceof PDFNumber ? false : pruneElem(item);
+          if (!keep) {
+            resolvedK.remove(i);
+            prunedAny = true;
+          }
+        }
+        if (resolvedK.size() === 0) {
+          dict.delete(PDFName.of("K"));
+          if (!isRoot) return false;
+        }
+      } else {
+        const keep = onRedactedPage && resolvedK instanceof PDFNumber ? false : pruneElem(k);
+        if (!keep) {
+          dict.delete(PDFName.of("K"));
+          prunedAny = true;
+          if (!isRoot) return false;
+        }
+      }
+      if (onRedactedPage && !isRoot) {
+        dict.delete(PDFName.of("Pg"));
+        dict.delete(PDFName.of("ActualText"));
+        dict.delete(PDFName.of("Alt"));
+        dict.delete(PDFName.of("E"));
+      }
+      return true;
+    } finally {
+      visiting.delete(dict);
+    }
+  };
+  pruneElem(structRoot, true);
+  if (!structRoot.has(PDFName.of("K"))) {
+    doc.catalog.delete(PDFName.of("StructTreeRoot"));
+  } else if (prunedAny) {
+    structRoot.delete(PDFName.of("IDTree"));
+  }
+}
+
+function pruneThreads(doc: PDFDocument, redactedPageRefs: Set<PDFRef>) {
+  const threads = doc.catalog.lookupMaybe(PDFName.of("Threads"), PDFArray);
+  if (!threads) return;
+  for (let i = threads.size() - 1; i >= 0; i--) {
+    const thread = threads.lookupMaybe(i, PDFDict);
+    if (!thread) continue;
+    const first = thread.get(PDFName.of("F"));
+    if (!first) continue;
+    const beads: PDFDict[] = [];
+    const seen = new Set<PDFDict>();
+    let cur: PDFObject | undefined = first;
+    while (cur) {
+      const bead: PDFDict | undefined = doc.context.lookupMaybe(cur, PDFDict);
+      if (!bead || seen.has(bead)) break;
+      seen.add(bead);
+      beads.push(bead);
+      cur = bead.get(PDFName.of("N"));
+    }
+    const kept = beads.filter((bead) => {
+      const p = bead.get(PDFName.of("P"));
+      return !(p instanceof PDFRef && redactedPageRefs.has(p));
+    });
+    if (kept.length === 0) {
+      threads.remove(i);
+    } else if (kept.length < beads.length) {
+      const refFor = (bead: PDFDict) => doc.context.getObjectRef(bead) ?? bead;
+      thread.set(PDFName.of("F"), refFor(kept[0]));
+      for (let j = 0; j < kept.length; j++) {
+        kept[j].set(PDFName.of("N"), refFor(kept[(j + 1) % kept.length]));
+        kept[j].set(PDFName.of("V"), refFor(kept[(j - 1 + kept.length) % kept.length]));
+      }
+    }
+  }
+  if (threads.size() === 0) doc.catalog.delete(PDFName.of("Threads"));
+}
+
+// Delete every indirect object unreachable from the catalog or trailer info
+// so stripped page streams, images, fonts, links, and widgets leave no residue.
+function collectReachable(doc: PDFDocument) {
+  const { context } = doc;
+  const seen = new Set<PDFRef>();
+  const queue: unknown[] = [];
+  const visit = (value: unknown) => {
+    if (value instanceof PDFRef) {
+      if (!seen.has(value)) {
+        seen.add(value);
+        const target = context.lookup(value);
+        if (target !== undefined) queue.push(target);
+      }
+    } else if (value instanceof PDFArray) {
+      for (let i = 0; i < value.size(); i++) visit(value.get(i));
+    } else if (value instanceof PDFDict) {
+      for (const [, v] of value.entries()) visit(v);
+    } else if (value instanceof PDFStream) {
+      visit(value.dict);
+    }
+  };
+  visit(context.trailerInfo.Root);
+  visit(context.trailerInfo.Info);
+  while (queue.length) visit(queue.pop());
+  for (const [ref] of context.enumerateIndirectObjects()) {
+    if (!seen.has(ref)) context.delete(ref);
+  }
+}
+
 export async function applyPdfEdits(
   file: File,
   edits: PdfEdit[],
@@ -252,32 +470,48 @@ export async function applyPdfEdits(
 ): Promise<File> {
   signal.throwIfAborted();
   if (!edits.length) return file;
-  const redact = edits.some((edit) => edit.type === "redact");
   const fields = new Map<string, FieldEdit>();
   const pages = new Map<number, Mark[]>();
+  const redactedPages = new Set<number>();
   for (const edit of edits) {
     if (edit.type === "field") fields.set(edit.name, edit);
     else {
       const marks = pages.get(edit.page) ?? [];
       marks.push(edit);
       pages.set(edit.page, marks);
+      if (edit.type === "redact") redactedPages.add(edit.page);
     }
   }
 
   progress("Applying PDF edits…");
   let source = file;
-  const doc = redact
-    ? await PDFDocument.create({ updateMetadata: false })
-    : await PDFDocument.load(await file.arrayBuffer(), { updateMetadata: false });
+  const doc = await PDFDocument.load(await file.arrayBuffer(), { updateMetadata: false });
   if (fields.size) {
-    const formDoc = redact ? await PDFDocument.load(await file.arrayBuffer(), { updateMetadata: false }) : doc;
-    const font = await formDoc.embedFont(StandardFonts.Helvetica);
+    const font = await doc.embedFont(StandardFonts.Helvetica);
     for (const edit of fields.values()) {
       signal.throwIfAborted();
-      checkEdit(edit, formDoc.getPageCount());
-      updateField(formDoc, edit, font);
+      checkEdit(edit, doc.getPageCount());
+      updateField(doc, edit, font);
     }
-    if (redact) source = pdfFile(await formDoc.save(saveOptions), file.name);
+    if (redactedPages.size) source = pdfFile(await doc.save(saveOptions), file.name);
+  }
+
+  const redactedPageRefs = new Set<PDFRef>();
+  const redactedAnnotRefs = new Set<PDFRef>();
+  const redactedStructParents = new Set<number>();
+  for (const pageNum of redactedPages) {
+    checkEdit({ type: "redact", page: pageNum, x: 0, y: 0, w: 0.1, h: 0.1 }, doc.getPageCount());
+    const page = doc.getPage(pageNum - 1);
+    redactedPageRefs.add(page.ref);
+    const annots = page.node.Annots();
+    if (annots) {
+      for (let i = 0; i < annots.size(); i++) {
+        const annot = annots.get(i);
+        if (annot instanceof PDFRef) redactedAnnotRefs.add(annot);
+      }
+    }
+    const sp = page.node.lookupMaybe(PDFName.of("StructParents"), PDFNumber);
+    if (sp) redactedStructParents.add(sp.asNumber());
   }
 
   if (pages.size)
@@ -286,18 +520,23 @@ export async function applyPdfEdits(
       signal,
       async (pdf) => {
         for (const edit of edits) checkEdit(edit, pdf.numPages);
-        const targets = redact
-          ? Array.from({ length: pdf.numPages }, (_, i) => i + 1)
-          : Array.from(pages.keys());
-        for (const n of targets) {
+        for (const [n, marks] of pages) {
           signal.throwIfAborted();
-          progress(`${redact ? "Redacting" : "Editing"} page ${n} of ${pdf.numPages}…`);
+          progress(`${redactedPages.has(n) ? "Redacting" : "Editing"} page ${n} of ${pdf.numPages}…`);
           const page = await pdf.getPage(n);
-          await editPage(doc, page, pages.get(n) ?? [], redact, signal);
+          await editPage(doc, page, marks, signal);
         }
       },
       "render",
     );
+
+  if (redactedPages.size) {
+    pruneAcroForm(doc, redactedPageRefs, redactedAnnotRefs);
+    pruneStructTree(doc, redactedPageRefs, redactedAnnotRefs, redactedStructParents);
+    pruneThreads(doc, redactedPageRefs);
+    await doc.flush();
+    collectReachable(doc);
+  }
   signal.throwIfAborted();
   const result = await doc.save(saveOptions);
   signal.throwIfAborted();

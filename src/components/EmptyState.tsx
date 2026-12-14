@@ -1,4 +1,5 @@
 import { ArrowUpRight, Layers, Play, Plus, ShieldCheck, SquarePen } from "lucide-react";
+import { haptic } from "../lib/haptics";
 
 const samples = [
   { name: "fjord-export.png", preview: "fjord", details: "12.6 MB", type: "PNG" },
@@ -81,7 +82,7 @@ export function EmptyState({ onOpen, onWrite, onSample, loading, dragging, mod }
   return (
     <main className="home">
       <div className="welcome">
-        <section className={`dropzone ${dragging ? "dragging" : ""}`} onClick={onOpen}>
+        <section className={`dropzone ${dragging ? "dragging" : ""}`}>
           <i className="corner tl" />
           <i className="corner tr" />
           <i className="corner bl" />
@@ -90,7 +91,14 @@ export function EmptyState({ onOpen, onWrite, onSample, loading, dragging, mod }
           <h1>{dragging ? "Release to add files" : "Drop files here"}</h1>
           <p>Compress, convert and edit images, media and documents.</p>
           <div className="pick-row">
-            <button className="primary choose">
+            <button
+              type="button"
+              className="primary choose"
+              onClick={() => {
+                haptic.tap();
+                onOpen();
+              }}
+            >
               <Plus size={19} />
               Choose files
             </button>
@@ -98,6 +106,7 @@ export function EmptyState({ onOpen, onWrite, onSample, loading, dragging, mod }
               className="secondary choose"
               onClick={(event) => {
                 event.stopPropagation();
+                haptic.tap();
                 onWrite();
               }}
             >
@@ -115,14 +124,29 @@ export function EmptyState({ onOpen, onWrite, onSample, loading, dragging, mod }
         <section className="samples">
           <div className="line">
             <h2>{loading ? "Opening sample…" : "Try a sample"}</h2>
-            <button className="quiet" disabled={loading} onClick={() => onSample(samples.map((s) => s.name))}>
+            <button
+              className="quiet"
+              disabled={loading}
+              onClick={() => {
+                haptic.tap();
+                onSample(samples.map((s) => s.name));
+              }}
+            >
               <Layers />
               Try a batch
             </button>
           </div>
           <div className="samples-grid">
             {samples.map((s) => (
-              <button key={s.name} className="sample" disabled={loading} onClick={() => onSample([s.name])}>
+              <button
+                key={s.name}
+                className="sample"
+                disabled={loading}
+                onClick={() => {
+                  haptic.tap();
+                  onSample([s.name]);
+                }}
+              >
                 {s.preview === "audio" ? (
                   <span className="sample-wave" aria-hidden="true">
                     {[4, 8, 15, 24, 13, 8, 18, 29, 21, 10, 6, 13, 20, 11, 5].map((h, i) => (

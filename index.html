@@ -3,11 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#111214" />
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/plexsans/zYXzKVElMYYaJe8bpLHnCwDKr932-G7dytD-Dmu1syxeKYY.woff2" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111214" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f6f5" />
     <meta name="description" content="Write and edit text, compress and convert files, edit audio and video, fill forms and redact PDFs locally in your browser." />
     <title>Filesmith — Text, image, video, audio and PDF tools</title>
-    <script>try { document.documentElement.dataset.theme = localStorage.getItem("theme") || "dark" } catch {}</script>
+    <script>try { var t = localStorage.getItem("theme") || "dark", c = t === "light" ? "#f6f6f5" : "#111214"; document.documentElement.dataset.theme = t; document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) { m.content = c; }); } catch {}</script>
   </head>
   <body>
     <div id="root"></div>

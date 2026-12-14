@@ -11,7 +11,12 @@ import { useWorkbench } from "./state/useWorkbench";
 import { bytes, parseSize } from "./lib/format";
 import { outputName } from "./lib/conversion";
 import { copyImage, download } from "./lib/export";
+import { haptic } from "./lib/haptics";
+import { useSheetDrag } from "./lib/sheetDrag";
+import { SpeedInsights } from "@vercel/speed-insights/react";
 import type { Doc, Preferences } from "./lib/types";
+
+const hosted = location.hostname !== "127.0.0.1" && location.hostname !== "localhost";
 
 const emptyEdits: NonNullable<Doc["pdfEdits"]> = [];
 const TextEditor = lazy(() => import("./components/text/TextEditor"));
@@ -53,18 +58,24 @@ const writingShortcuts = [
 
 function ShortcutDialog({ onClose, writing }: { onClose: () => void; writing: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const sheetDrag = useSheetDrag(ref);
+
   useEffect(() => {
     ref.current?.showModal();
   }, []);
+
   return (
     <dialog
       ref={ref}
+      className="instant"
       aria-labelledby="shortcuts"
       onClose={onClose}
+      {...sheetDrag}
       onClick={(e) => {
         if (e.target === e.currentTarget) ref.current?.close();
       }}
     >
+      <div className="sheet-handle" aria-hidden="true" />
       <div className="shortcuts">
         <div className="line">
           <h2 id="shortcuts">Keyboard shortcuts</h2>
@@ -97,7 +108,18 @@ export default function App() {
   const [diff, setDiff] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [help, setHelp] = useState(false);
-  const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
+  const [notice, setNotice] = useState<{ id: number; text: string; error?: boolean; leaving?: boolean }>();
+  const noticeSeq = useRef(0);
+  const showNotice = (next: { text: string; error?: boolean }) =>
+    setNotice({ id: ++noticeSeq.current, ...next });
+  const dismissNotice = () => {
+    if (!notice || notice.leaving) return;
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setNotice(undefined);
+      return;
+    }
+    setNotice({ ...notice, leaving: true });
+  };
   const [light, setLight] = useState(() => document.documentElement.dataset.theme === "light");
   const [loading, setLoading] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -123,7 +145,7 @@ export default function App() {
       addFiles(media, prefs);
     }
     if (writing.length) {
-      setNotice({ text: "Reading document…" });
+      showNotice({ text: "Reading document…" });
       void import("./lib/text-engine")
         .then(({ readDraft }) => Promise.allSettled(writing.map(readDraft)))
         .then((results) => {
@@ -135,13 +157,13 @@ export default function App() {
           }
           const failure = results.find((r) => r.status === "rejected");
           if (failure)
-            setNotice({
+            showNotice({
               text:
                 failure.reason instanceof TypeError ? "Choose a UTF-8 text file." : failure.reason.message,
               error: true,
             });
         })
-        .catch(() => setNotice({ text: "Couldn’t load the document reader. Try again.", error: true }));
+        .catch(() => showNotice({ text: "Couldn’t load the document reader. Try again.", error: true }));
     }
   }
 
@@ -158,8 +180,10 @@ export default function App() {
       );
       if (!signal?.aborted) add(files, prefs);
     } catch {
-      if (!signal?.aborted)
-        setNotice({ text: "Couldn't open this sample. Try again or choose a local file.", error: true });
+      if (!signal?.aborted) {
+        haptic.warning();
+        showNotice({ text: "Couldn't open this sample. Try again or choose a local file.", error: true });
+      }
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -190,25 +214,44 @@ export default function App() {
     if (!doc.result || doc.result.blockedReason) return;
     const name = outputName(doc);
     download(doc.result.blob, name);
-    setNotice({ text: `Downloading ${name} · ${bytes(doc.result.blob.size)}` });
+    haptic.success();
+    showNotice({ text: `Downloading ${name} · ${bytes(doc.result.blob.size)}` });
   }
 
-  async function copy(doc: Doc) {
-    if (doc.kind !== "image" || !doc.result || doc.result.blockedReason) return;
+  async function copy(doc: Doc): Promise<boolean> {
+    if (doc.kind !== "image" || !doc.result || doc.result.blockedReason) return false;
     try {
       await copyImage(doc.result.blob);
-      setNotice({ text: "Image copied to clipboard" });
+      haptic.success();
+      showNotice({ text: "Image copied to clipboard" });
+      return true;
     } catch {
-      setNotice({
+      haptic.warning();
+      showNotice({
         text: "Couldn't access the clipboard. Allow clipboard access or download the image.",
         error: true,
       });
+      return false;
     }
   }
 
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(undefined), notice.error ? 7000 : 3600);
+    if (notice.leaving) {
+      const timer = window.setTimeout(() => setNotice(undefined), 180);
+      return () => window.clearTimeout(timer);
+    }
+    const timer = window.setTimeout(
+      () =>
+        setNotice((prev) =>
+          prev?.id === notice.id
+            ? matchMedia("(prefers-reduced-motion: reduce)").matches
+              ? undefined
+              : { ...prev, leaving: true }
+            : prev,
+        ),
+      notice.error ? 7000 : 3600,
+    );
     return () => window.clearTimeout(timer);
   }, [notice]);
 
@@ -247,7 +290,7 @@ export default function App() {
         void import("./lib/text-engine")
           .then(({ pastedDraft }) => text.add([pastedDraft(body, html)]))
           .catch(() =>
-            setNotice({ text: "Couldn’t parse the clipboard. Try pasting plain text.", error: true }),
+            showNotice({ text: "Couldn’t parse the clipboard. Try pasting plain text.", error: true }),
           );
       }
     };
@@ -263,7 +306,7 @@ export default function App() {
       if (text.open) return;
       if (
         target instanceof HTMLElement &&
-        target.closest("input, textarea, select, [contenteditable], [role=slider]")
+        target.closest("input:not([type=range]), textarea, select, [contenteditable], [role=slider]")
       )
         return;
       const single = active && !batch;
@@ -311,7 +354,9 @@ export default function App() {
       document.documentElement.dataset.pointer = "1";
     };
     const keyboard = (e: KeyboardEvent) => {
-      if (e.key === "Tab") delete document.documentElement.dataset.pointer;
+      if (["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+        delete document.documentElement.dataset.pointer;
+      }
     };
     window.addEventListener("pointerdown", pointer, true);
     window.addEventListener("keydown", keyboard, true);
@@ -335,9 +380,44 @@ export default function App() {
     };
   });
 
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    let raf = 0;
+    const sync = () => {
+      const focused =
+        document.activeElement instanceof HTMLElement &&
+        !!document.activeElement.closest("input, textarea, select");
+      if (focused && vv.height < window.innerHeight - 140) {
+        document.documentElement.dataset.keyboard = "1";
+      } else {
+        delete document.documentElement.dataset.keyboard;
+      }
+    };
+    const scheduleSync = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(sync);
+    };
+    vv.addEventListener("resize", sync);
+    window.addEventListener("focusin", sync);
+    window.addEventListener("focusout", scheduleSync);
+    return () => {
+      cancelAnimationFrame(raf);
+      vv.removeEventListener("resize", sync);
+      window.removeEventListener("focusin", sync);
+      window.removeEventListener("focusout", scheduleSync);
+      delete document.documentElement.dataset.keyboard;
+    };
+  }, []);
+
   function toggleLight() {
     const theme = light ? "dark" : "light";
     document.documentElement.dataset.theme = theme;
+    const themeColor = theme === "light" ? "#f6f6f5" : "#111214";
+    document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+      meta.setAttribute("content", themeColor);
+    });
+    haptic.tap();
     setLight(!light);
     try {
       localStorage.setItem("theme", theme);
@@ -444,7 +524,7 @@ export default function App() {
             text={text}
             focus={focus}
             onFocus={setFocus}
-            onNotice={setNotice}
+            onNotice={showNotice}
           />
         </Suspense>
       ) : (
@@ -461,22 +541,28 @@ export default function App() {
           e.target.value = "";
         }}
       />
-      {dragging && (active || text.open) && (
-        <div className="drop-overlay">
+      {(active || text.open) && (
+        <div className={dragging ? "drop-overlay on" : "drop-overlay"} aria-hidden={!dragging}>
           <Files size={36} />
           Drop to add files
         </div>
       )}
       {notice && (
-        <div role="status" className="toast pop">
+        <div
+          key={notice.id}
+          role="status"
+          aria-live="polite"
+          className={notice.leaving ? "toast leaving" : "toast"}
+        >
           {notice.error ? <CircleAlert /> : <Check />}
           <span>{notice.text}</span>
-          <button className="icon" aria-label="Dismiss" onClick={() => setNotice(undefined)}>
+          <button className="icon" aria-label="Dismiss" onClick={dismissNotice}>
             <X />
           </button>
         </div>
       )}
       {help && <ShortcutDialog writing={text.open} onClose={() => setHelp(false)} />}
+      {hosted && <SpeedInsights />}
     </>
   );
 }

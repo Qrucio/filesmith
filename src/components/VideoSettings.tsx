@@ -1,4 +1,5 @@
 import { ChevronDown } from "lucide-react";
+import { haptic } from "../lib/haptics";
 import type { Doc, Preferences } from "../lib/types";
 import { codecs, geometry, videoPlan, type Codec, type VideoSettings as Settings } from "../lib/video-plan";
 
@@ -17,7 +18,14 @@ function Choice({
     <label className="line">
       {name}
       <span className="select">
-        <select aria-label={name} value={value ?? ""} onChange={(e) => change(e.target.value)}>
+        <select
+          aria-label={name}
+          value={value ?? ""}
+          onChange={(e) => {
+            haptic.tap();
+            change(e.target.value);
+          }}
+        >
           {items.map(([key, text]) => (
             <option key={key} value={key}>
               {text}
@@ -71,7 +79,12 @@ export function VideoSettings({
           max="100"
           value={value}
           style={{ backgroundSize: value + "% 100%" }}
-          onChange={(e) => update({ [key]: +e.target.value === initial ? undefined : +e.target.value })}
+          onChange={(e) => {
+            const val = +e.target.value;
+            if (val === 0 || val === 100 || val === initial) haptic.snap();
+            else if (val % 25 === 0) haptic.tick();
+            update({ [key]: val === initial ? undefined : val });
+          }}
         />
       </div>
     );
@@ -90,7 +103,10 @@ export function VideoSettings({
               key={format ?? "auto"}
               aria-pressed={v.format === format}
               disabled={format === "mp4" ? !available.includes("avc") : format === "webm" && !web.length}
-              onClick={() => update({ format, codec: undefined })}
+              onClick={() => {
+                if (v.format !== format) haptic.tap();
+                update({ format, codec: undefined });
+              }}
             >
               {format === "mp4" ? "MP4" : format ? "WebM" : "Auto"}
             </button>
@@ -119,7 +135,7 @@ export function VideoSettings({
       />
       {v.crop && slider("position", "Crop position", 50)}
       <details className="settings-group">
-        <summary className="line">
+        <summary className="line" onClick={() => haptic.tap()}>
           <span>Video settings</span>
           <span>
             {v.fps ? v.fps + " fps" : "Automatic"}
@@ -198,7 +214,10 @@ export function VideoSettings({
               <input
                 type="checkbox"
                 checked={!!v.mute}
-                onChange={(e) => update({ mute: e.target.checked })}
+                onChange={(e) => {
+                  haptic.tap();
+                  update({ mute: e.target.checked });
+                }}
               />
               Remove audio
             </label>

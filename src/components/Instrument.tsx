@@ -14,11 +14,20 @@ import { bytes, change, formatLabel } from "../lib/format";
 import { autoFormatChange, outputFormat, outputName, sourceLabel } from "../lib/conversion";
 import type { Doc, Preferences } from "../lib/types";
 import { download, safeName, zipFiles } from "../lib/export";
+import { haptic } from "../lib/haptics";
 import { Controls } from "./Controls";
 import { FormatChange } from "./FormatChange";
 
 function ResultSummary({ doc, onChange }: Pick<Props, "doc" | "onChange">) {
   const { file, result, preferences, error } = doc;
+  const blockedReason = result?.blockedReason;
+  const prevBlocked = useRef<string | undefined>(blockedReason);
+  useEffect(() => {
+    if (blockedReason && blockedReason !== prevBlocked.current) {
+      haptic.warning();
+    }
+    prevBlocked.current = blockedReason;
+  }, [blockedReason]);
   if (error)
     return (
       <div className="result failure" role="alert">
@@ -87,7 +96,7 @@ function ResultSummary({ doc, onChange }: Pick<Props, "doc" | "onChange">) {
       </div>
       {saved && !blocked && (
         <div className="size-meter">
-          <i style={{ transform: `scaleX(${size / file.size})` }} />
+          <i style={{ transform: `scaleX(${Math.min(1, Math.max(0, size / Math.max(1, file.size)))})` }} />
         </div>
       )}
       <FormatChange doc={doc} onChange={onChange} />
@@ -116,7 +125,9 @@ function ResultSummary({ doc, onChange }: Pick<Props, "doc" | "onChange">) {
         <p>
           {doc.info?.pages} {doc.info?.pages === 1 ? "page" : "pages"} ·{" "}
           {doc.pdfEdits?.some((e) => e.type === "redact")
-            ? "Redacted · Image-only PDF"
+            ? result.pdfMode === "raster"
+              ? "Redacted · Image-only PDF"
+              : "Redacted PDF"
             : doc.pdfEdits?.length
               ? result.pdfMode === "raster"
                 ? "Edited · Image-only PDF"
@@ -163,7 +174,10 @@ export function Filename({ name, onRename }: { name: string; onRename: (stem: st
       className="filename quiet"
       title="Rename output"
       aria-label={`Rename ${name}`}
-      onClick={() => setDraft(name.slice(0, -ext.length))}
+      onClick={() => {
+        haptic.tap();
+        setDraft(name.slice(0, -ext.length));
+      }}
     >
       <span className="truncate">{name}</span>
       <Pencil size={14} />
@@ -183,7 +197,14 @@ export function Filename({ name, onRename }: { name: string; onRename: (stem: st
         }}
       />
       {ext}
-      <button className="icon" aria-label="Confirm filename" onClick={commit}>
+      <button
+        className="icon"
+        aria-label="Confirm filename"
+        onClick={() => {
+          haptic.tap();
+          commit();
+        }}
+      >
         <Check />
       </button>
     </div>
@@ -198,15 +219,22 @@ function ArchiveButton({ doc }: { doc: Doc }) {
 
   async function saveZip() {
     if (!doc.result) return;
+    haptic.tap();
     const { signal } = (controller.current = new AbortController());
     setError("");
     setBusy(true);
     const name = outputName(doc);
     try {
       const zip = await zipFiles([{ blob: doc.result.blob, name }], signal, () => {});
-      if (!signal.aborted) download(zip, safeName(name.replace(/\.[^.]+$/, ""), "zip"));
+      if (!signal.aborted) {
+        download(zip, safeName(name.replace(/\.[^.]+$/, ""), "zip"));
+        haptic.success();
+      }
     } catch (err) {
-      if (!signal.aborted) setError(err instanceof Error ? err.message : "Couldn't create the ZIP.");
+      if (!signal.aborted) {
+        haptic.warning();
+        setError(err instanceof Error ? err.message : "Couldn't create the ZIP.");
+      }
     } finally {
       if (!signal.aborted) setBusy(false);
     }
@@ -238,17 +266,41 @@ interface Props {
   onRename: (stem: string) => void;
   multiple: boolean;
   onSave: () => void;
-  onCopy: () => void;
+  onCopy: () => Promise<boolean> | boolean | void;
   onRemove: () => void;
 }
 
 export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, onRemove }: Props) {
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number>(0);
+
+  useEffect(() => {
+    window.clearTimeout(copyTimer.current);
+    setCopied(false);
+  }, [doc.id, doc.revision]);
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+
+  async function handleCopy() {
+    const ok = await onCopy();
+    if (!ok) return;
+    setCopied(true);
+    window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopied(false), 1300);
+  }
+
   return (
     <aside className="inspector">
       <div className="inspector-body">
         {doc.error && !doc.info ? (
           <div className="actions">
-            <button className="secondary" onClick={onRemove}>
+            <button
+              className="secondary"
+              onClick={() => {
+                haptic.tap();
+                onRemove();
+              }}
+            >
               Remove file
             </button>
           </div>
@@ -275,6 +327,30 @@ export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, 
             <ArchiveButton key={doc.revision} doc={doc} />
           </div>
         )}
+        <div className="dock-summary" aria-hidden="true">
+          {doc.error ? (
+            <span className="bad">{doc.error}</span>
+          ) : !doc.result ? (
+            <span>{doc.progress || (doc.info ? "Updating…" : "Reading file…")}</span>
+          ) : doc.result.blockedReason ? (
+            <span className="bad">
+              Over limit · {bytes(doc.result.blockedBytes ?? doc.result.blob.size)}
+            </span>
+          ) : doc.result.blob.size < doc.file.size ? (
+            <span>
+              {bytes(doc.file.size)} → <strong>{bytes(doc.result.blob.size)}</strong> ·{" "}
+              <span className="good">{change(doc.file.size, doc.result.blob.size)}</span>
+            </span>
+          ) : doc.result.original ? (
+            <span>
+              <strong>{bytes(doc.result.blob.size)}</strong> · Original
+            </span>
+          ) : (
+            <span>
+              <strong>{bytes(doc.result.blob.size)}</strong>
+            </span>
+          )}
+        </div>
         <div className="action-row">
           <button
             className={doc.result?.original ? "secondary" : "primary"}
@@ -288,10 +364,11 @@ export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, 
             <button
               className="secondary"
               title="Copy output image as PNG"
-              onClick={onCopy}
+              data-copied={copied || undefined}
+              onClick={() => void handleCopy()}
               disabled={!doc.result || !!doc.result.blockedReason}
             >
-              <Copy />
+              {copied ? <Check /> : <Copy />}
               Copy
             </button>
           )}

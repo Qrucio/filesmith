@@ -33,6 +33,7 @@ import {
 } from "../lib/audio-edits";
 import type { AudioInfo, Doc } from "../lib/types";
 import { formatLabel } from "../lib/format";
+import { haptic } from "../lib/haptics";
 import "../styles/audio.css";
 
 type Props = { doc: Doc; onEdit: (timeline: Timeline) => void };
@@ -142,6 +143,7 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
   const [zoom, setZoom] = useState(1);
   const [playing, setPlaying] = useState(false);
   const [loop, setLoop] = useState(false);
+  const [dropTarget, setDropTarget] = useState<number>();
   const output = !doc.result?.original && doc.result?.blob.size ? doc.result.blob : undefined;
   const [warning, setWarning] = useState("");
   const context = useRef<AudioContext | null>(null);
@@ -150,6 +152,7 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
   const raf = useRef(0);
 
   const scroll = useRef<HTMLDivElement>(null);
+  const dragSnap = useRef<number | null>(null);
   const drag = useRef<{ anchor: number; x: number; mode: "handle" | "select" | "scrub"; resume?: boolean } | null>(
     null,
   );
@@ -241,6 +244,7 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
   }, [previewOriginal]);
 
   function togglePreview() {
+    haptic.tap();
     // Match the same source sample across trims and rearranged clips.
     let offset = 0;
     let position = 0;
@@ -272,9 +276,11 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
     const next = editTimeline(timeline, edit);
     if (next === timeline) return;
     if (next.clips.length > 256 || frames(next.clips) * audio.channels > maxSamples) {
+      haptic.warning();
       setWarning("This edit exceeds the track limit. Shorten it or use fewer than 256 clips.");
       return;
     }
+    haptic.snap();
     setWarning("");
     select(a, b);
     onEdit(next);
@@ -322,11 +328,13 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
   };
   const markIn = () => {
     if (cursor >= total) return;
+    haptic.tap();
     stop();
     setRange({ start: cursor, end: chosen && end > cursor ? end : total });
   };
   const markOut = () => {
     if (cursor <= 0) return;
+    haptic.tap();
     stop();
     setRange({ start: chosen && start < cursor ? start : 0, end: cursor });
   };
@@ -344,6 +352,8 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
     const frame = position(event);
     const mode = handle ? "handle" : event.shiftKey ? "select" : "scrub";
     const resume = playing && mode === "scrub";
+    const tol = Math.max(1, Math.round(total * 0.005));
+    dragSnap.current = boundaries.find((b) => Math.abs(frame - b) <= tol) ?? null;
     drag.current = {
       anchor: handle === "start" ? end : handle === "end" ? start : frame,
       x: event.clientX,
@@ -358,6 +368,10 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
     const d = drag.current;
     if (!d || !event.isPrimary) return;
     const frame = position(event);
+    const tol = Math.max(1, Math.round(total * 0.005));
+    const hit = boundaries.find((b) => Math.abs(frame - b) <= tol) ?? null;
+    if (hit !== null && hit !== dragSnap.current) haptic.snap();
+    dragSnap.current = hit;
     if (d.mode === "scrub") {
       setCursor(frame);
       return;
@@ -502,18 +516,31 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
             className="icon"
             aria-label="Zoom out"
             disabled={zoom === 1}
-            onClick={() => setZoom(zoom / 2)}
+            onClick={() => {
+              haptic.tap();
+              setZoom(zoom / 2);
+            }}
           >
             <Minus />
           </button>
-          <button title="Fit track" aria-label="Fit track" onClick={() => setZoom(1)}>
+          <button
+            title="Fit track"
+            aria-label="Fit track"
+            onClick={() => {
+              haptic.tap();
+              setZoom(1);
+            }}
+          >
             {zoom}×
           </button>
           <button
             className="icon"
             aria-label="Zoom in"
             disabled={zoom === 16}
-            onClick={() => setZoom(zoom * 2)}
+            onClick={() => {
+              haptic.tap();
+              setZoom(zoom * 2);
+            }}
           >
             <Plus />
           </button>
@@ -589,14 +616,25 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
           </div>
         </div>
         <div className="transport">
-          <button className="icon" title="Go to start" aria-label="Go to start" onClick={() => seek(0)}>
+          <button
+            className="icon"
+            title="Go to start"
+            aria-label="Go to start"
+            onClick={() => {
+              haptic.tap();
+              seek(0);
+            }}
+          >
             <SkipBack size={19} />
           </button>
           <button
             className="primary audio-play"
             aria-label={playing ? "Pause" : "Play"}
             title={playing ? "Pause" : "Play"}
-            onClick={() => void play()}
+            onClick={() => {
+              haptic.tap();
+              void play();
+            }}
           >
             {playing ? <Pause size={19} fill="currentColor" /> : <Play size={19} fill="currentColor" />}
           </button>
@@ -610,6 +648,7 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
             aria-pressed={loop}
             aria-label="Loop playback"
             onClick={() => {
+              haptic.tap();
               const next = !loop;
               setLoop(next);
               if (playing) {
@@ -640,7 +679,14 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
           <button className="quiet" title="Mark Out at playhead (O)" disabled={cursor <= 0} onClick={markOut}>
             Out
           </button>
-          <button className="quiet" onClick={() => (chosen ? select(start) : select(0, total))}>
+          <button
+            className="quiet"
+            onClick={() => {
+              haptic.tap();
+              if (chosen) select(start);
+              else select(0, total);
+            }}
+          >
             {chosen ? "Clear" : "Select all"}
           </button>
         </div>
@@ -674,12 +720,23 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
                 <button
                   key={i}
                   draggable
+                  className={dropTarget === i ? "drop-target" : undefined}
                   aria-label={"Clip " + (i + 1)}
                   aria-pressed={i === active}
-                  onClick={() => select(boundaries[i])}
+                  onClick={() => {
+                    haptic.tap();
+                    select(boundaries[i]);
+                  }}
                   onDragStart={(e) => e.dataTransfer.setData("application/x-filesmith-clip", String(i))}
+                  onDragEnter={(e) => {
+                    e.preventDefault();
+                    setDropTarget(i);
+                  }}
                   onDragOver={(e) => e.preventDefault()}
+                  onDragLeave={() => setDropTarget((prev) => (prev === i ? undefined : prev))}
+                  onDragEnd={() => setDropTarget(undefined)}
                   onDrop={(e) => {
+                    setDropTarget(undefined);
                     const index = e.dataTransfer.getData("application/x-filesmith-clip");
                     if (index !== "") {
                       e.preventDefault();

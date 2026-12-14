@@ -9,7 +9,9 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "lighthouse": "npm run build && lhci autorun",
+    "lighthouse:live": "lhci collect --url=https://filesmith.dev --numberOfRuns=1 --settings.chromeFlags='--headless=new --no-sandbox' && lhci assert"
   },
   "dependencies": {
     "@fontsource/carlito": "^5.3.1",
@@ -33,6 +35,7 @@
     "@tiptap/react": "^3.35.2",
     "@tiptap/starter-kit": "^3.35.2",
     "@tiptap/suggestion": "^3.35.2",
+    "@vercel/speed-insights": "^2.1.1",
     "docx": "^9.16.2",
     "dompurify": "^3.5.1",
     "fflate": "^0.8.4",
@@ -46,6 +49,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@lhci/cli": "^0.17.0",
     "@playwright/test": "^1.66.0",
     "@types/node": "^24.19.2",
     "@types/pdfmake": "^0.3.6",
