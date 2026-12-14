@@ -54,15 +54,32 @@ export function outputFormat(doc: Doc) {
 }
 
 export function autoFormatChange(doc: Doc) {
-  return doc.kind === "image" &&
+  if (
+    doc.kind === "image" &&
     !doc.preferences.format &&
     doc.info?.sourceFormat &&
     doc.result &&
     !doc.result.original &&
     !doc.result.blockedReason &&
     outputFormat(doc) !== doc.info.sourceFormat
-    ? doc.info.sourceFormat
-    : undefined;
+  ) {
+    return doc.info.sourceFormat;
+  }
+  if (
+    doc.kind === "video" &&
+    !doc.preferences.video?.format &&
+    !doc.preferences.video?.codec &&
+    doc.info?.video &&
+    doc.info.video.format !== "webm" &&
+    doc.info.video.encoders.includes("avc") &&
+    doc.result &&
+    !doc.result.original &&
+    !doc.result.blockedReason &&
+    doc.result.video?.format === "webm"
+  ) {
+    return "mp4" as const;
+  }
+  return undefined;
 }
 
 export function outputName(doc: Doc) {

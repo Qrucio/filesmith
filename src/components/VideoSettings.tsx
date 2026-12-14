@@ -116,9 +116,20 @@ export function VideoSettings({
       <Choice
         name="Resolution"
         value={v.height}
-        items={[["", "Original"], ...numberItems(sizes, "p")]}
+        items={[
+          ["", (prefs.compress || prefs.ceiling) && !v.kbps ? "Automatic" : "Original"],
+          ...numberItems(sizes, "p"),
+        ]}
         change={(n) => update({ height: +n || undefined })}
       />
+      {!v.height &&
+        plan &&
+        plan.shortSide >= 720 &&
+        (doc?.result?.blockedReason || doc?.result?.detailWarning) && (
+          <p className="warning">
+            Automatic resolution stops at 720p. Decrease the resolution or raise the limit.
+          </p>
+        )}
       <Choice
         name="Aspect ratio"
         value={v.crop}

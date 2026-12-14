@@ -101,7 +101,16 @@ function ResultSummary({ doc, onChange }: Pick<Props, "doc" | "onChange">) {
       )}
       <FormatChange doc={doc} onChange={onChange} />
       {!blocked && result.detailWarning && (
-        <p className="warning">This limit may lose fine detail. Raise it for better quality.</p>
+        <p className="warning">
+          {doc.kind === "video"
+            ? !doc.preferences.video?.height &&
+              doc.info?.video &&
+              Math.min(doc.info.width, doc.info.height) >= 720 &&
+              Math.min(result.width, result.height) === 720
+              ? "Tight limit at 720p — lower the resolution or raise the limit for better quality."
+              : "This limit may lose fine detail. Lower the resolution or raise the limit."
+            : "This limit may lose fine detail. Raise it for better quality."}
+        </p>
       )}
       {blocked ? (
         <p className="failure" role="alert">

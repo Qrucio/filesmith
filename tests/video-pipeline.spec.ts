@@ -371,3 +371,44 @@ test("video-only batches have video settings and retain individual edits in ZIPs
   ]);
   expect(Number(duration)).toBeCloseTo(1.5, 1);
 });
+
+test("smart automatic compression drops compact 1080p to 720p MP4 and warns at unrealistic limits", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(60000);
+  await button(page, "Close file").click();
+  const path = testInfo.outputPath("compact1080.mp4");
+  run([
+    "-y",
+    "-f",
+    "lavfi",
+    "-i",
+    "testsrc2=size=1920x1080:rate=30:duration=4",
+    "-c:v",
+    "libx264",
+    "-threads",
+    "2",
+    "-b:v",
+    "3M",
+    "-maxrate",
+    "3M",
+    "-bufsize",
+    "6M",
+    "-pix_fmt",
+    "yuv420p",
+    "-an",
+    path,
+  ]);
+  await page.locator("input[type=file]").setInputFiles(path);
+  await expect(button(page, "Download original")).toBeEnabled();
+  await button(page, "Compress").click();
+  const out = await save(page);
+  expect(out.video).toMatchObject({ width: 1280, height: 720, codec_name: "h264" });
+  expect(out.size).toBeLessThan(statSync(path).size);
+
+  await page.getByLabel("Size limit", { exact: true }).fill("5 KB");
+  await page.getByLabel("Size limit", { exact: true }).press("Enter");
+  await expect(page.getByRole("alert")).toContainText("too small");
+  await expect(page.getByText(/Automatic resolution stops at 720p/)).toBeVisible();
+  await expect(button(page, "Download")).toBeDisabled();
+});

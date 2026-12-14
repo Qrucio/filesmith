@@ -49,3 +49,55 @@ test("duration, audio, container overhead and the input rate constrain video tar
   assert.equal(plan({ video: { format: "webm" } }).codec, "vp9");
   assert.equal(plan({ video: { mute: true } }).audioRate, 0);
 });
+
+test("smart automatic compression picks resolution cleanly and floors at 720p", () => {
+  const uhd1440 = { ...info, width: 2560, height: 1440, duration: 20 };
+  // Large 1440p file (>5 MB compressed) drops down to 1080p.
+  const large1440 = videoPlan(uhd1440, { compress: true }, 75_000_000, [{ start: 0, end: 20 }]);
+  assert.equal(large1440.width, 1920);
+  assert.equal(large1440.height, 1080);
+  assert.equal(large1440.autoResized, true);
+
+  // Short high-bitrate 1440p clip that already shrinks well under threshold stays 1440p.
+  const short1440 = videoPlan({ ...uhd1440, duration: 2 }, { compress: true }, 15_000_000, [{ start: 0, end: 2 }]);
+  assert.equal(short1440.height, 1440);
+  assert.equal(short1440.autoResized, false);
+
+  // High-bitrate 1080p clip keeps 1080p without ruining resolution.
+  const bloated1080 = videoPlan({ ...info, duration: 3, fps: 24 }, { compress: true }, 40_000_000, [
+    { start: 0, end: 3 },
+  ]);
+  assert.equal(bloated1080.width, 1920);
+  assert.equal(bloated1080.height, 1080);
+  assert.equal(bloated1080.autoResized, false);
+
+  // Already-compact 1080p video drops to 720p when Compress is pressed.
+  const small1080 = videoPlan(info, { compress: true }, 10_000_000, [{ start: 0, end: 20 }]);
+  assert.equal(small1080.width, 1280);
+  assert.equal(small1080.height, 720);
+  assert.equal(small1080.autoResized, true);
+
+  // Portrait 1080p drops to 720x1280 rather than crushing short side below 720.
+  const portrait1080 = { ...info, width: 1080, height: 1920 };
+  const portraitSmall = videoPlan(portrait1080, { compress: true }, 10_000_000, [{ start: 0, end: 20 }]);
+  assert.equal(portraitSmall.width, 720);
+  assert.equal(portraitSmall.height, 1280);
+
+  // Tight size limits stop automatically at 720p and never drop to 480p/360p on their own.
+  const tight = videoPlan(uhd1440, { ceiling: 500_000 }, 50_000_000, [{ start: 0, end: 20 }]);
+  assert.equal(tight.height, 720);
+
+  // Manual resolution is always honored, and Auto prefers MP4 unless overridden.
+  const manual = videoPlan(info, { compress: true, video: { height: 1080 } }, 10_000_000, [
+    { start: 0, end: 20 },
+  ]);
+  assert.equal(manual.height, 1080);
+  assert.equal(manual.autoResized, false);
+
+  const webmSource = { ...info, format: "webm", codec: "vp9" };
+  assert.equal(videoPlan(webmSource, { compress: true }, 10_000_000, [{ start: 0, end: 20 }]).format, "mp4");
+  assert.equal(
+    videoPlan(info, { ceiling: 500_000 }, 10_000_000, [{ start: 0, end: 20 }], { format: "webm" }).format,
+    "webm",
+  );
+});
