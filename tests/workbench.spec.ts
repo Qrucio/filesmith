@@ -182,6 +182,7 @@ test("exclude broken files and keep individual settings in a ZIP with duplicate 
   await expect(page.getByText("2 of 3 ready")).toBeVisible();
   await expect(button(page, "Download ZIP (2)")).toBeEnabled();
   await expect(button(page, "Download ZIP (2)")).toHaveClass("secondary");
+  await button(page, "Adjust by percentage").click();
   await expect(page.getByRole("slider", { name: "Target size" })).toHaveCSS("background-size", "0% 100%");
   await page.locator(".file-info").first().click();
   await field(page, "Longest side", "900");
@@ -270,6 +271,8 @@ test("target slider scales with a small file, accepts exact units and resets to 
     .locator("input[type=file]")
     .setInputFiles({ name: "small.jpg", mimeType: "image/jpeg", buffer: jpeg });
   const slider = page.getByRole("slider", { name: "Target size" });
+  await expect(slider).toBeHidden();
+  await button(page, "Adjust by percentage").click();
   await expect(slider).toHaveValue("100");
   await expect(slider).toHaveCSS("background-size", "0% 100%");
   await expect(page.getByText("Source · JPG")).toBeVisible();
@@ -295,6 +298,7 @@ test("size units follow the dropdown, typed suffixes and slider in single and ba
     const unit = page.getByRole("combobox", { name: "Size limit unit" });
     const slider = page.getByRole("slider", { name: "Target size" });
     await expect(button(page, batch ? "Download ZIP (4)" : "Download original")).toBeEnabled();
+    await button(page, "Adjust by percentage").click();
     await unit.selectOption("KB");
     await expect(input).toHaveValue("");
     await input.fill("10000");
@@ -331,7 +335,7 @@ test("size units follow the dropdown, typed suffixes and slider in single and ba
   }
 });
 
-test("result summary stays fixed in height and hides warning clutter when blocked", async ({ page }) => {
+test("settings stay anchored and the result shows the blocking error", async ({ page }) => {
   await page.goto("/?demo=1");
   await expect(button(page, "Download original")).toBeEnabled();
   const controlsTop = () => page.locator(".controls").evaluate((el) => el.getBoundingClientRect().top);
@@ -380,4 +384,21 @@ test("default PDF sample supports text editing, forms, redaction and smart compr
   expect(annots.some((a) => a.fieldName === "Full name" && a.fieldValue === "Taylor Brooks")).toBe(true);
   expect(annots.some((a) => a.url === "https://example.org/filing-instructions")).toBe(true);
   await task.destroy();
+});
+
+test("mixed batches keep file settings separate and show the selected format when collapsed", async ({ page }) => {
+  await button(page, "Try a batch").click();
+  await expect(page.getByText("4 of 4 ready")).toBeVisible();
+  const groups = page.locator(".controls > details > summary");
+  await expect(groups).toHaveText([/Images/, /PDFs/, /Audio/, /Video/]);
+  const images = groups.first();
+  await images.click();
+  await button(page, "WebP").click();
+  await images.click();
+  await expect(images).toContainText("WebP");
+  await expect(page.getByRole("group", { name: "Output format" })).toBeHidden();
+  await groups.last().click();
+  await expect(page.getByRole("group", { name: "Video format" })).toBeVisible();
+  await button(page, "Reset settings").click();
+  await expect(images).toContainText("Auto");
 });

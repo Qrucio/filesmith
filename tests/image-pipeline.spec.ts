@@ -444,7 +444,7 @@ test("selecting the source format keeps the original bytes until an edit is requ
       .setInputFiles({ name: `photo.${format}`, mimeType: `image/${format}`, buffer });
     await expect(button(page, "Download original")).toBeEnabled();
     await button(page, label).click();
-    await expect(page.locator(".result")).toContainText("Compression is off");
+    await expect(button(page, "Compress")).toHaveAttribute("aria-pressed", "false");
     await expect(page.getByRole("slider", { name: "Quality" })).toHaveCount(0);
     expect((await save(page, "Download original")).equals(buffer)).toBe(true);
     await button(page, "Close file").click();

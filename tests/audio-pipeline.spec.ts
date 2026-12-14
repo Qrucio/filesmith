@@ -180,6 +180,7 @@ test("audio edits survive tab changes and mixed batch ZIP export", async ({ page
   await page
     .locator("input[type=file]")
     .setInputFiles([recording(), { name: "photo.jpg", mimeType: "image/jpeg", buffer: photo }]);
+  await page.getByText("Audio", { exact: true }).click();
   await page.getByRole("group", { name: "Audio format" }).getByRole("button", { name: "WAV" }).click();
   await button(page, "tones.wav").click();
   await selectMiddle(page);

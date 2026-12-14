@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { Archive, AudioLines, Film, ChevronRight, Download, File, PinOff, X } from "lucide-react";
-import { outputFormat, outputName } from "../lib/conversion";
+import { outputFormat, outputName, sourceLabel } from "../lib/conversion";
 import { download, zipFiles } from "../lib/export";
 import { timecode } from "../lib/audio-edits";
 import { bytes, change, formatLabel } from "../lib/format";
 import type { Doc, Preferences } from "../lib/types";
 import { Controls } from "./Controls";
+
+function sourceDetails(info: NonNullable<Doc["info"]>) {
+  if (info.video) return timecode(info.video.duration, 1);
+  if (info.audio) return timecode(info.audio.length / info.audio.sampleRate, 1);
+  if (info.pages) return `${info.pages} ${info.pages === 1 ? "page" : "pages"}`;
+  return `${info.width} × ${info.height}`;
+}
 
 interface Props {
   docs: Doc[];
@@ -90,140 +97,123 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
           const outSize = d.result ? (d.result.blockedBytes ?? d.result.blob.size) : 0;
           const blocked = d.error || d.result?.blockedReason;
           return (
-          <div key={d.id} className="file-row">
-            <button className="file-info" onClick={() => onSelect(d.id)} title={`Edit ${d.file.name}`}>
-              {d.kind === "video" ? (
-                <Film className="audio-tile" size={22} />
-              ) : d.kind === "audio" ? (
-                <AudioLines className="audio-tile" size={22} />
-              ) : d.info ? (
-                <img alt="" src={d.info.thumb} />
-              ) : (
-                <File size={20} />
-              )}
-              <span>
-                <strong className="truncate">{d.file.name}</strong>
-                {blocked ? (
-                  <small className="bad">{blocked}</small>
+            <div key={d.id} className="file-row">
+              <button className="file-info" onClick={() => onSelect(d.id)} title={`Edit ${d.file.name}`}>
+                {d.kind === "video" ? (
+                  <Film className="audio-tile" size={22} />
+                ) : d.kind === "audio" ? (
+                  <AudioLines className="audio-tile" size={22} />
+                ) : d.info ? (
+                  <img alt="" src={d.info.thumb} />
                 ) : (
-                  <small>
-                    {d.result
-                      ? d.result.original
-                        ? "Original"
-                        : formatLabel(outputFormat(d))
-                      : d.progress || "Waiting…"}
-                    {d.result && <span className="mobile-bytes"> · {bytes(outSize)}</span>}
-                    {d.result && !d.result.original && (
-                      <span className="row-dim">
-                        {" "}
-                        ·{" "}
-                        {d.result.audio
-                          ? timecode(d.result.audio.duration, 1)
-                          : d.kind === "image" || d.kind === "video"
-                            ? `${d.result.width} × ${d.result.height}`
-                            : d.pdfEdits?.length
-                              ? d.pdfEdits.some((e) => e.type === "redact")
-                                ? "Redacted"
-                                : "Edited"
-                              : d.result.pdfMode === "raster"
-                                ? "Image-only"
-                                : d.result.imagesOptimized
-                                  ? "Optimized"
-                                  : "Lossless"}
-                      </span>
-                    )}
-                    {d.result?.resizeReason && <span className="warning"> · Resized</span>}
-                    {d.pinned && " · Custom"}
-                  </small>
+                  <File size={20} />
                 )}
+                <span>
+                  <strong className="truncate">{d.file.name}</strong>
+                  {blocked ? (
+                    <small className="bad">{blocked}</small>
+                  ) : (
+                    <small>
+                      {d.result
+                        ? d.result.original
+                          ? sourceLabel(d)
+                          : formatLabel(outputFormat(d))
+                        : d.progress || "Waiting…"}
+                      {d.result && <span className="mobile-bytes"> · {bytes(outSize)}</span>}
+                      {d.result?.original && d.info && (
+                        <span className="row-dim">
+                          {" · "}
+                          {sourceDetails(d.info)}
+                        </span>
+                      )}
+                      {d.result && !d.result.original && (
+                        <span className="row-dim">
+                          {" "}
+                          ·{" "}
+                          {d.result.audio
+                            ? timecode(d.result.audio.duration, 1)
+                            : d.kind === "image" || d.kind === "video"
+                              ? `${d.result.width} × ${d.result.height}`
+                              : d.pdfEdits?.length
+                                ? d.pdfEdits.some((e) => e.type === "redact")
+                                  ? "Redacted"
+                                  : "Edited"
+                                : d.result.pdfMode === "raster"
+                                  ? "Image-only"
+                                  : d.result.imagesOptimized
+                                    ? "Optimized"
+                                    : "Lossless"}
+                        </span>
+                      )}
+                      {d.result?.resizeReason && <span className="warning"> · Resized</span>}
+                      {d.pinned && " · Custom"}
+                    </small>
+                  )}
+                </span>
+                <ChevronRight size={14} />
+              </button>
+              <span className="row-size">
+                {d.result && (outSize < d.file.size || d.result.blockedReason) && (
+                  <span>{bytes(d.file.size)} → </span>
+                )}
+                {d.result ? bytes(outSize) : "—"}
               </span>
-              <ChevronRight size={14} />
-            </button>
-            <span className="row-size">
-              {d.result && (outSize < d.file.size || d.result.blockedReason) && (
-                <span>{bytes(d.file.size)} → </span>
-              )}
-              {d.result ? bytes(outSize) : "—"}
-            </span>
-            <span
-              className={
-                d.result?.blockedReason
-                  ? "bad"
-                  : d.result && outSize < d.file.size
-                    ? "good"
-                    : ""
-              }
-            >
-              {!d.result
-                ? "—"
-                : d.result.blockedReason
-                  ? outSize < d.file.size
-                    ? change(d.file.size, outSize)
-                    : "Over limit"
-                  : d.result.original
-                    ? "Unchanged"
-                    : outSize < d.file.size
+              <span
+                className={d.result?.blockedReason ? "bad" : d.result && outSize < d.file.size ? "good" : ""}
+              >
+                {!d.result
+                  ? "—"
+                  : d.result.blockedReason
+                    ? outSize < d.file.size
                       ? change(d.file.size, outSize)
-                      : d.pdfEdits?.length || d.timeline?.past.length
-                        ? "Edited"
-                        : d.kind !== "pdf" && outputFormat(d) !== (d.info?.video?.format ?? d.info?.audio?.format ?? d.info?.sourceFormat)
-                          ? "Converted"
-                          : "Re-encoded"}
-            </span>
-            <div className="row-actions">
-              {d.pinned && (
+                      : "Over limit"
+                    : d.result.original
+                      ? "Unchanged"
+                      : outSize < d.file.size
+                        ? change(d.file.size, outSize)
+                        : d.pdfEdits?.length || d.timeline?.past.length
+                          ? "Edited"
+                          : d.kind !== "pdf" &&
+                              outputFormat(d) !==
+                                (d.info?.video?.format ?? d.info?.audio?.format ?? d.info?.sourceFormat)
+                            ? "Converted"
+                            : "Re-encoded"}
+              </span>
+              <div className="row-actions">
+                {d.pinned && (
+                  <button
+                    className="icon"
+                    aria-label={`Reset ${d.file.name} to batch settings`}
+                    title="Use batch settings"
+                    onClick={() => onReset(d.id)}
+                  >
+                    <PinOff />
+                  </button>
+                )}
                 <button
                   className="icon"
-                  aria-label={`Reset ${d.file.name} to batch settings`}
-                  title="Use batch settings"
-                  onClick={() => onReset(d.id)}
+                  disabled={!d.result || !!d.result.blockedReason}
+                  title={`Download ${d.file.name}`}
+                  aria-label={`Download ${d.file.name}`}
+                  onClick={() => onSave(d)}
                 >
-                  <PinOff />
+                  <Download />
                 </button>
-              )}
-              <button
-                className="icon"
-                disabled={!d.result || !!d.result.blockedReason}
-                title={`Download ${d.file.name}`}
-                aria-label={`Download ${d.file.name}`}
-                onClick={() => onSave(d)}
-              >
-                <Download />
-              </button>
-              <button
-                className="icon"
-                title="Remove file"
-                aria-label={`Remove ${d.file.name}`}
-                onClick={() => onRemove(d.id)}
-              >
-                <X />
-              </button>
+                <button
+                  className="icon"
+                  title="Remove file"
+                  aria-label={`Remove ${d.file.name}`}
+                  onClick={() => onRemove(d.id)}
+                >
+                  <X />
+                </button>
+              </div>
             </div>
-          </div>
           );
         })}
       </section>
       <aside className="inspector">
         <div className="inspector-body">
-          <div className="result" role="status">
-            <div className="line">
-              <h2>
-                {ready.length} of {docs.length} ready
-              </h2>
-              {!!failed && <span className="warning">{failed} excluded</span>}
-            </div>
-            <div className="size-meter">
-              <i style={{ transform: `scaleX(${ready.length / docs.length})` }} />
-            </div>
-            {input > 0 && (
-              <p>
-                {output < input
-                  ? `${bytes(input)} → ${bytes(output)} · ${change(input, output)}`
-                  : `${bytes(output)} total`}
-                {unchanged > 0 && ` · ${unchanged} unchanged`}
-              </p>
-            )}
-          </div>
           <Controls
             batchMax={docs.reduce((max, d) => Math.max(max, d.file.size), 0)}
             preferences={baseline}
@@ -242,6 +232,27 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
                 Apply batch settings to all
               </button>
             </div>
+          )}
+        </div>
+        <div className="result" role="status">
+          <div className="line">
+            <h2>
+              {ready.length} of {docs.length} ready
+            </h2>
+            {!!failed && <span className="warning">{failed} excluded</span>}
+          </div>
+          {!!pending && (
+            <div className="size-meter">
+              <i style={{ transform: `scaleX(${ready.length / docs.length})` }} />
+            </div>
+          )}
+          {input > 0 && (
+            <p>
+              {output < input
+                ? `${bytes(input)} → ${bytes(output)} · ${change(input, output)}`
+                : `${bytes(output)} total`}
+              {unchanged > 0 && ` · ${unchanged} unchanged`}
+            </p>
           )}
         </div>
         <div className="actions">

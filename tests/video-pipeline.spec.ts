@@ -199,6 +199,7 @@ test("size limit checks real bytes and recovers after an impossible edit", async
   await page.getByLabel("Resolution").selectOption("144");
   await page.getByText("Video settings", { exact: true }).click();
   await page.getByLabel("Frame rate").selectOption("12");
+  await button(page, "Adjust by percentage").click();
   await page.getByLabel("Target size").fill("85");
   const out = await save(page);
   expect(out.video.height).toBe(144);

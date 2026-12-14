@@ -700,10 +700,10 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
             (previewOriginal
               ? "Previewing the original recording. Turn off Preview original to edit."
               : clips.length > 1
-                ? "Click a clip to select, Cut to delete, or drag clips to reorder."
+                ? "Drag clips to reorder. Cut removes the selected clip."
                 : chosen
-                  ? "Drag handles to adjust range. Trim keeps it; Cut removes it."
-                  : "Click or drag to move playhead. Use Trim start/end, Split (S), or In/Out (I/O).")}
+                  ? "Trim keeps the selection. Cut removes it."
+                  : "Drag to seek. Mark In and Out to select a range.")}
         </p>
       </div>
       <div className="audio-details">

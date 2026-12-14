@@ -1,9 +1,9 @@
 import { VideoSettings } from "./VideoSettings";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { frames } from "../lib/audio-edits";
 import { AudioSettings } from "./AudioSettings";
 import { Presets } from "./Presets";
-import { ChevronDown, Minimize2, RotateCcw, X } from "lucide-react";
+import { ChevronDown, Percent, RotateCcw, X } from "lucide-react";
 import { bytes, formatLabel, KB, MB, parseSize, sliderLimit, type SizeUnit } from "../lib/format";
 import { imageBounds } from "../lib/image-fit";
 import { settingsFor } from "../lib/conversion";
@@ -25,16 +25,18 @@ function Limit({
   batch: boolean;
   edited?: boolean;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const ratio = value && size ? (value * 100) / size : 100;
   // Recover the thumb position after rounding a slider target down.
   const tick = Math.ceil(ratio);
-  const percent = value && ratio < 100
-    ? Math.max(1, Math.min(99, sliderLimit(size, tick) === value ? tick : Math.round(ratio)))
-    : 100;
+  const percent =
+    value && ratio < 100
+      ? Math.max(1, Math.min(99, sliderLimit(size, tick) === value ? tick : Math.round(ratio)))
+      : 100;
   const [draft, setDraft] = useState<string>();
   const [invalid, setInvalid] = useState(false);
   const [emptyUnit, setEmptyUnit] = useState<SizeUnit>();
-  const unit = value ? (value >= MB ? "MB" : "KB") : emptyUnit ?? (size >= MB ? "MB" : "KB");
+  const unit = value ? (value >= MB ? "MB" : "KB") : (emptyUnit ?? (size >= MB ? "MB" : "KB"));
   const current = value ? String(value / (unit === "MB" ? MB : KB)) : "";
 
   function setLimit(next: number | null, preferredUnit?: SizeUnit) {
@@ -54,85 +56,127 @@ function Limit({
     <div className="control size-control">
       <div className="line">
         <label htmlFor="limit">Size limit{batch ? " per file" : ""}</label>
-        <div
-          className="text-field limit"
-          onBlur={(e) => {
-            if (draft !== undefined && !e.currentTarget.contains(e.relatedTarget)) commit(draft, unit);
-          }}
-        >
-          <input
-            id="limit"
-            type="text"
-            placeholder="Set a limit"
-            title="Enter a number in the selected unit or type a size such as 750 KB or 1.5 MB"
-            value={draft ?? current}
-            autoComplete="off"
-            onFocus={(e) => e.target.select()}
-            onChange={(e) => {
-              setInvalid(false);
-              setDraft(e.target.value);
+        <div className="limit-entry">
+          <div
+            className="text-field limit"
+            onBlur={(e) => {
+              if (draft !== undefined && !e.currentTarget.contains(e.relatedTarget)) commit(draft, unit);
             }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-              if (e.key === "Escape") {
-                setDraft(undefined);
+          >
+            <input
+              id="limit"
+              type="text"
+              placeholder="No limit"
+              inputMode="decimal"
+              aria-invalid={invalid}
+              title="Enter a number in the selected unit or type a size such as 750 KB or 1.5 MB"
+              value={draft ?? current}
+              autoComplete="off"
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => {
                 setInvalid(false);
-              }
-            }}
-          />
-          {value && (
-            <button
-              className="icon"
-              title="Remove size limit"
-              aria-label="Remove size limit"
-              onClick={() => setLimit(null)}
-            >
-              <X size={14} />
-            </button>
-          )}
-          <div className="limit-unit">
-            <select
-              aria-label="Size limit unit"
-              value={unit}
-              onChange={(e) => commit(draft ?? current, e.target.value as SizeUnit)}
-            >
-              <option value="KB">KB</option>
-              <option value="MB">MB</option>
-            </select>
-            <ChevronDown size={14} />
+                setDraft(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+                if (e.key === "Escape") {
+                  setDraft(undefined);
+                  setInvalid(false);
+                }
+              }}
+            />
+            {value && (
+              <button
+                className="icon"
+                title="Remove size limit"
+                aria-label="Remove size limit"
+                onClick={() => setLimit(null)}
+              >
+                <X size={14} />
+              </button>
+            )}
+            <div className="limit-unit">
+              <select
+                aria-label="Size limit unit"
+                value={unit}
+                onChange={(e) => commit(draft ?? current, e.target.value as SizeUnit)}
+              >
+                <option value="KB">KB</option>
+                <option value="MB">MB</option>
+              </select>
+              <ChevronDown size={14} />
+            </div>
           </div>
+          <button
+            className="icon"
+            title="Adjust by percentage"
+            aria-label="Adjust by percentage"
+            aria-expanded={expanded}
+            aria-controls="limit-slider"
+            onClick={() => setExpanded(!expanded)}
+          >
+            <Percent />
+          </button>
         </div>
       </div>
-      <input
-        type="range"
-        aria-label="Target size"
-        min={1}
-        max={100}
-        value={percent}
-        aria-valuetext={value ? `${current} ${unit}` : "No limit"}
-        style={{ backgroundSize: value === null ? "0% 100%" : ((percent - 1) / 99) * 100 + "% 100%" }}
-        onChange={(e) => setLimit(sliderLimit(size, Number(e.target.value)))}
-      />
-      <div className="line size-scale">
-        <small>
-          {value
-            ? value < size
-              ? (ratio < 1 ? "<1" : percent) +
-                "% of " +
-                (batch ? "largest file" : edited ? "edited" : "original")
-              : "Custom limit"
-            : "Smaller"}
-        </small>
-        <small>
-          {batch ? "Largest" : edited ? "Edited" : "Original"} · {bytes(size)}
-        </small>
+      <div id="limit-slider" hidden={!expanded}>
+        <input
+          type="range"
+          aria-label="Target size"
+          min={1}
+          max={100}
+          value={percent}
+          aria-valuetext={value ? `${current} ${unit}` : "No limit"}
+          style={{ backgroundSize: value === null ? "0% 100%" : ((percent - 1) / 99) * 100 + "% 100%" }}
+          onChange={(e) => setLimit(sliderLimit(size, Number(e.target.value)))}
+        />
+        <div className="line size-scale">
+          <small>
+            {value
+              ? value < size
+                ? (ratio < 1 ? "<1" : percent) +
+                  "% of " +
+                  (batch ? "largest file" : edited ? "edited" : "original")
+                : "Custom limit"
+              : "No limit"}
+          </small>
+          <small>
+            {batch ? "Largest" : edited ? "Edited" : "Original"} · {bytes(size)}
+          </small>
+        </div>
       </div>
       {invalid && (
         <p className="bad" role="alert">
-          Limit unchanged. Enter a size like 750 KB or 1.5 MB.
+          Enter a positive size, such as 750 KB.
         </p>
       )}
     </div>
+  );
+}
+
+function FileSettings({
+  mixed,
+  label,
+  format,
+  children,
+}: {
+  mixed: boolean;
+  label: string;
+  format?: string;
+  children: ReactNode;
+}) {
+  if (!mixed) return children;
+  return (
+    <details className="settings-group">
+      <summary className="line">
+        <span>{label}</span>
+        <span>
+          {format ? formatLabel(format) : "Auto"}
+          <ChevronDown size={16} />
+        </span>
+      </summary>
+      <div className="settings-fields">{children}</div>
+    </details>
   );
 }
 
@@ -232,6 +276,7 @@ export function Controls({
             : undefined;
   const knownFormat = preferences.format ?? info?.format ?? guessedFormat;
   const extension = doc?.file.name.match(/^.+\.([^.]+)$/)?.[1].toUpperCase();
+  const mixed = [images, pdfs, audio, video].filter(Boolean).length > 1;
   const pdfOnly = pdfs && !images && !audio && !video;
   const manual = !!(
     (video && (preferences.video?.kbps || preferences.video?.quality)) ||
@@ -246,18 +291,16 @@ export function Controls({
     (pdfs && preferences.pdfMode && (pdfOnly || preferences.pdfMode !== "lossless"))
   );
   const subtitle = ceiling
-    ? bytes(ceiling)
+    ? "Fit to size"
     : !compressActive
-      ? "One-click auto"
+      ? "Off"
       : manual
         ? "Custom"
         : pdfOnly
           ? modes[pdfMode]
           : "Automatic";
   const showSource = doc?.result ? doc.result.original : !compressActive;
-  const formatHint = showSource
-    ? extension && `Source · ${extension}`
-    : `Auto · ${formatLabel(format)}`;
+  const formatHint = showSource ? extension && `Source · ${extension}` : `Auto · ${formatLabel(format)}`;
   const pdfChoice = preferences.pdfMode ?? (preferences.compress || ceiling ? "smart" : "off");
   const adjustablePdf =
     pdfs && pdfChoice !== "off" && pdfMode !== "lossless" && !doc?.result?.noEligibleImages;
@@ -335,7 +378,8 @@ export function Controls({
       <button
         type="button"
         aria-label="Compress"
-        className={`compress-toggle${compressActive ? " active" : ""}`}
+        aria-describedby="compression-mode"
+        className="compress-toggle"
         aria-pressed={compressActive}
         onClick={() =>
           compressActive
@@ -352,9 +396,9 @@ export function Controls({
             : set({ compress: true })
         }
       >
-        <Minimize2 size={16} />
-        <span>{compressActive ? "Compress · On" : "Compress"}</span>
-        <small>{subtitle}</small>
+        Compression
+        <small id="compression-mode">{subtitle}</small>
+        <span className="switch-track" aria-hidden="true" />
       </button>
       <Limit
         batch={!doc}
@@ -363,58 +407,76 @@ export function Controls({
         value={ceiling}
         change={(value) => set({ ceiling: value })}
       />
-      {video && <VideoSettings doc={doc} prefs={preferences} set={set} />}
-      {audio && <AudioSettings doc={doc} prefs={preferences} set={set} compress={compressActive} />}
       {images && (
-        <div className="control">
-          <div className="line">
-            <span>{pdfs || audio || video ? "Image format" : "Format"}</span>
-            {chosen === "auto" && info && formatHint && <small>{formatHint}</small>}
+        <FileSettings mixed={mixed} label="Images" format={preferences.format}>
+          <div className="control">
+            <div className="line">
+              <span>Image format</span>
+              {chosen === "auto" && info && formatHint && <small>{formatHint}</small>}
+            </div>
+            <div className="options formats" role="group" aria-label="Output format">
+              {(["auto", ...formats] as const).map((f) => (
+                <button
+                  key={f}
+                  aria-pressed={chosen === f}
+                  onClick={() =>
+                    set({
+                      format: f === "auto" ? undefined : f,
+                      // PNG has no quality slider. Don't carry a hidden lossy setting into it.
+                      quality: f === "png" ? undefined : preferences.quality,
+                    })
+                  }
+                >
+                  {f === "auto" ? "Auto" : formatLabel(f)}
+                </button>
+              ))}
+            </div>
+            {(knownFormat ?? format) === "jpeg" && (info?.hasAlpha || (!doc && chosen === "jpeg")) && (
+              <p className="warning">JPEG fills transparent areas with white.</p>
+            )}
           </div>
-          <div className="options formats" role="group" aria-label="Output format">
-            {(["auto", ...formats] as const).map((f) => (
-              <button
-                key={f}
-                aria-pressed={chosen === f}
-                onClick={() => set({
-                  format: f === "auto" ? undefined : f,
-                  // PNG has no quality slider. Don't carry a hidden lossy setting into it.
-                  quality: f === "png" ? undefined : preferences.quality,
-                })}
-              >
-                {f === "auto" ? "Auto" : formatLabel(f)}
-              </button>
-            ))}
-          </div>
-          {(knownFormat ?? format) === "jpeg" && (info?.hasAlpha || (!doc && chosen === "jpeg")) && (
-            <p className="warning">JPEG fills transparent areas with white.</p>
+          {(ceiling || resizeRequired) && (
+            <div className="detail resize-toggle">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={!settings.keepDimensions}
+                  onChange={(e) => set({ keepDimensions: !e.target.checked })}
+                />
+                Allow resizing to fit
+              </label>
+            </div>
           )}
-          {knownFormat === "avif" && <p>AVIF takes longer to encode. WebP is faster.</p>}
-        </div>
-      )}
-      {images && (ceiling || resizeRequired) && (
-        <div className="detail resize-toggle">
-          <label>
-            <input
-              type="checkbox"
-              checked={!settings.keepDimensions}
-              onChange={(e) => set({ keepDimensions: !e.target.checked })}
-            />
-            Allow resizing to fit
-          </label>
-        </div>
+          {qualityControl(false)}
+          <Resize
+            edge={maxEdge}
+            max={info && Math.max(info.width, info.height)}
+            change={(value) => set({ maxEdge: value })}
+          />
+          <div className="detail">
+            <label>
+              <input
+                type="checkbox"
+                checked={settings.reencode}
+                onChange={(e) => set({ reencode: e.target.checked })}
+              />
+              {pdfs ? "Always re-encode images" : "Always re-encode"}
+            </label>
+            <p>Removes image metadata.</p>
+          </div>
+        </FileSettings>
       )}
       {pdfs ? (
-        <details className="pdf-advanced" key={doc?.id ?? "batch"}>
+        <details className="settings-group pdf-advanced" key={doc?.id ?? "batch"}>
           <summary className="line">
-            <span>Advanced{images || audio ? " PDF settings" : ""}</span>
+            <span>{mixed ? "PDFs" : "PDF options"}</span>
             <span className={pdfChoice === "raster" ? "warning" : undefined}>
-              {pdfChoice === "off" ? "Off" : modes[pdfMode]} <ChevronDown size={16} />
+              {pdfChoice === "off" ? (mixed ? "Off" : "Mode & resolution") : modes[pdfMode]}{" "}
+              <ChevronDown size={16} />
             </span>
           </summary>
-          <div className="pdf-options">
+          <div className="settings-fields">
             <div className="control">
-              <div className="line">PDF compression</div>
               <div
                 className="options formats"
                 role="group"
@@ -432,12 +494,11 @@ export function Controls({
                 ))}
               </div>
               <p id="pdf-note" aria-live="polite" className={pdfChoice === "raster" ? "warning" : undefined}>
-                {pdfChoice === "off" && "Compression is off. Original quality is preserved unless edited."}
-                {pdfChoice === "smart" &&
-                  "Removes duplicate font data and optimizes photos while keeping text, links and forms."}
-                {pdfChoice === "lossless" && "Compresses the document without changing image quality."}
+                {pdfChoice === "off" && "Choose a mode to enable compression."}
+                {pdfChoice === "smart" && "Optimizes photos and fonts. Keeps text, links and forms."}
+                {pdfChoice === "lossless" && "Preserves image quality."}
                 {pdfChoice === "raster" &&
-                  "Turns pages into images. Removes searchable text, links and forms. Larger results are discarded."}
+                  "Converts pages to images. Searchable text, links and forms are lost."}
               </p>
             </div>
             {qualityControl(true)}
@@ -465,26 +526,15 @@ export function Controls({
           </div>
         </details>
       ) : null}
-      {qualityControl(false)}
-      {images && (
-        <Resize
-          edge={maxEdge}
-          max={info && Math.max(info.width, info.height)}
-          change={(value) => set({ maxEdge: value })}
-        />
+      {audio && (
+        <FileSettings mixed={mixed} label="Audio" format={preferences.audioFormat}>
+          <AudioSettings doc={doc} prefs={preferences} set={set} compress={compressActive} />
+        </FileSettings>
       )}
-      {images && (
-        <div className="detail">
-          <label>
-            <input
-              type="checkbox"
-              checked={settings.reencode}
-              onChange={(e) => set({ reencode: e.target.checked })}
-            />
-            {pdfs ? "Always re-encode images" : "Always re-encode"}
-          </label>
-          <p>Strips image metadata even if the file fits.</p>
-        </div>
+      {video && (
+        <FileSettings mixed={mixed} label="Video" format={preferences.video?.format}>
+          <VideoSettings doc={doc} prefs={preferences} set={set} />
+        </FileSettings>
       )}
     </div>
   );

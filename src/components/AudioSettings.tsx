@@ -119,7 +119,7 @@ export function AudioSettings({
           <ChevronDown />
         </div>
       </div>
-      <details className="pdf-advanced">
+      <details className="settings-group">
         <summary className="line">
           <span>Audio settings</span>
           <span>
@@ -127,7 +127,7 @@ export function AudioSettings({
             <ChevronDown size={16} />
           </span>
         </summary>
-        <div className="pdf-options">
+        <div className="settings-fields">
           <label className="mono-check">
             <input
               type="checkbox"

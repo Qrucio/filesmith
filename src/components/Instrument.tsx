@@ -34,6 +34,22 @@ function ResultSummary({ doc }: { doc: Doc }) {
     );
   const size = result.blockedBytes ?? result.blob.size;
   const format = outputFormat(doc);
+  const requestedCompression =
+    preferences.compress ||
+    preferences.reencode ||
+    preferences.video?.kbps ||
+    preferences.video?.quality ||
+    preferences.pdfMode ||
+    preferences.quality ||
+    preferences.pdfQuality ||
+    preferences.bitrate;
+  const originalNote =
+    result.pdfNote ||
+    (preferences.ceiling
+      ? "Already within the limit."
+      : requestedCompression
+        ? "No size savings at these settings."
+        : null);
   const saved = size < file.size;
   const blocked = result.blockedReason;
   const changedFormat =
@@ -78,22 +94,7 @@ function ResultSummary({ doc }: { doc: Doc }) {
           <span>{blocked}</span>
         </p>
       ) : result.original ? (
-        <p>
-          {result.pdfNote ||
-            (preferences.ceiling
-              ? "Already within the limit."
-              : !preferences.compress &&
-                  !preferences.reencode &&
-                  !preferences.video?.kbps &&
-                  !preferences.video?.quality &&
-                  !preferences.pdfMode &&
-                  !preferences.quality &&
-                  !preferences.pdfQuality &&
-                  !preferences.bitrate
-                ? "Compression is off. Click Compress or set a size limit."
-                : "No size savings at these settings.")}
-          {doc.info?.sourceFormat === "webp" && !preferences.format && " Select PNG to convert this WebP."}
-        </p>
+        originalNote && <p>{originalNote}</p>
       ) : result.video ? (
         <p>
           {formatLabel(format)} · {result.width} × {result.height} · {timecode(result.video.duration, 1)}
@@ -237,7 +238,6 @@ export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, 
   return (
     <aside className="inspector">
       <div className="inspector-body">
-        <ResultSummary doc={doc} />
         {doc.error && !doc.info ? (
           <div className="actions">
             <button className="secondary" onClick={onRemove}>
@@ -259,6 +259,7 @@ export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, 
         )}
         {multiple && doc.pinned && <p className="pin-note">Custom settings. Reset to follow the batch.</p>}
       </div>
+      <ResultSummary doc={doc} />
       <div className="actions">
         {doc.info && (
           <div className="line output-name">

@@ -57,7 +57,9 @@
   .tool-sep { display: none; }
 }
 @container (max-width: 560px) {
-  .edit-tools { justify-content: space-evenly; }
+  .edit-tools { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .edit-tools button { min-height: 40px; }
+  .edit-tools .icon { width: 100%; }
   .selection { gap: 8px 14px; }
   .selection label { flex-direction: column; gap: 4px; }
   .selection .quiet { align-self: flex-end; }

@@ -118,7 +118,7 @@ export function VideoSettings({
         }
       />
       {v.crop && slider("position", "Crop position", 50)}
-      <details className="pdf-advanced">
+      <details className="settings-group">
         <summary className="line">
           <span>Video settings</span>
           <span>
@@ -126,7 +126,7 @@ export function VideoSettings({
             <ChevronDown size={16} />
           </span>
         </summary>
-        <div className="pdf-options">
+        <div className="settings-fields">
           <Choice
             name="Video codec"
             value={v.codec}
@@ -179,7 +179,7 @@ export function VideoSettings({
         </div>
       </details>
       {(!doc || info?.audio) && (
-        <details className="pdf-advanced">
+        <details className="settings-group">
           <summary className="line">
             <span>Audio track</span>
             <span>
@@ -193,7 +193,7 @@ export function VideoSettings({
               <ChevronDown size={16} />
             </span>
           </summary>
-          <div className="pdf-options">
+          <div className="settings-fields">
             <label className="mono-check">
               <input
                 type="checkbox"
