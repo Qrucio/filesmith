@@ -5,6 +5,8 @@ import { EmptyState } from "./components/EmptyState";
 import { Specimen } from "./components/Specimen";
 import { Instrument } from "./components/Instrument";
 import { Batch } from "./components/Batch";
+import { isTextFile, filename } from "./lib/text";
+import { useTextDrafts } from "./state/useTextDrafts";
 import { useWorkbench } from "./state/useWorkbench";
 import { bytes, parseSize } from "./lib/format";
 import { outputName } from "./lib/conversion";
@@ -12,6 +14,7 @@ import { copyImage, download } from "./lib/export";
 import type { Doc, Preferences } from "./lib/types";
 
 const emptyEdits: NonNullable<Doc["pdfEdits"]> = [];
+const TextEditor = lazy(() => import("./components/text/TextEditor"));
 const PdfEditor = lazy(() => import("./components/PdfEditor"));
 const VideoEditor = lazy(() => import("./components/VideoEditor"));
 const AudioEditor = lazy(() => import("./components/AudioEditor"));
@@ -19,7 +22,7 @@ const AudioEditor = lazy(() => import("./components/AudioEditor"));
 const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
 const shortcuts = [
   [mod + " O", "Choose files"],
-  [mod + " V", "Paste files"],
+  [mod + " V", "Paste files or text"],
   ["↑ ↓", "Previous or next file"],
   ["L", "Toggle magnifier"],
   ["Space", "Play media or hold for image differences"],
@@ -31,7 +34,24 @@ const shortcuts = [
   ["?", "Show shortcuts"],
 ];
 
-function ShortcutDialog({ onClose }: { onClose: () => void }) {
+const writingShortcuts = [
+  [mod + " B", "Bold"],
+  [mod + " I", "Italic"],
+  [mod + " U", "Underline"],
+  [mod + " K", "Insert or edit link"],
+  [mod + " +", "Zoom in"],
+  [mod + " -", "Zoom out"],
+  [mod + " 0", "Reset text zoom"],
+  ["/", "Commands at line start"],
+  ["Shift Enter", "Line break"],
+  [mod + " Z", "Undo"],
+  [mod + " Shift Z", "Redo"],
+  [mod + " S", "Download output"],
+  [mod + " P", "Print document"],
+  ["Esc", "Leave focus mode"],
+];
+
+function ShortcutDialog({ onClose, writing }: { onClose: () => void; writing: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     ref.current?.showModal();
@@ -52,7 +72,7 @@ function ShortcutDialog({ onClose }: { onClose: () => void }) {
             <X />
           </button>
         </div>
-        {shortcuts.map(([keys, title]) => (
+        {(writing ? writingShortcuts : shortcuts).map(([keys, title]) => (
           <div key={keys} className="line">
             {title}
             <span>
@@ -70,6 +90,8 @@ function ShortcutDialog({ onClose }: { onClose: () => void }) {
 export default function App() {
   const { docs, active, addFiles, setActiveId, baseline, update, edit, rename, updateAll, remove, clear } =
     useWorkbench();
+  const text = useTextDrafts();
+  const [focus, setFocus] = useState(false);
   const [all, setAll] = useState(false);
   const [loupe, setLoupe] = useState(() => new URLSearchParams(location.search).get("loupe") === "1");
   const [diff, setDiff] = useState(false);
@@ -85,11 +107,42 @@ export default function App() {
     setActiveId(id);
     setAll(false);
   };
+  function closeText() {
+    setFocus(false);
+    text.close();
+  }
+
   function add(files: File[], prefs?: Preferences) {
     if (!files.length) return;
     setNotice(undefined);
-    setAll(files.length + docs.length > 1);
-    addFiles(files, prefs);
+    const writing = files.filter(isTextFile);
+    const media = files.filter((file) => !isTextFile(file));
+    if (media.length) {
+      closeText();
+      setAll(media.length + docs.length > 1);
+      addFiles(media, prefs);
+    }
+    if (writing.length) {
+      setNotice({ text: "Reading document…" });
+      void import("./lib/text-engine")
+        .then(({ readDraft }) => Promise.allSettled(writing.map(readDraft)))
+        .then((results) => {
+          setNotice(undefined);
+          const drafts = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+          if (drafts.length) {
+            setFocus(false);
+            text.add(drafts);
+          }
+          const failure = results.find((r) => r.status === "rejected");
+          if (failure)
+            setNotice({
+              text:
+                failure.reason instanceof TypeError ? "Choose a UTF-8 text file." : failure.reason.message,
+              error: true,
+            });
+        })
+        .catch(() => setNotice({ text: "Couldn’t load the document reader. Try again.", error: true }));
+    }
   }
 
   async function load(names: string[], prefs?: Preferences, signal?: AbortSignal) {
@@ -175,10 +228,27 @@ export default function App() {
       if (!document.querySelector("dialog[open]")) add(Array.from(e.dataTransfer?.files ?? []));
     };
     const paste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
       const files = Array.from(e.clipboardData?.files ?? []);
-      if (files.length && !document.querySelector("dialog[open]")) {
+      if (files.length) {
         e.preventDefault();
         add(files);
+        return;
+      }
+      if (
+        text.open ||
+        (e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable]"))
+      )
+        return;
+      const body = e.clipboardData?.getData("text/plain") ?? "";
+      const html = e.clipboardData?.getData("text/html") ?? "";
+      if (body || html) {
+        e.preventDefault();
+        void import("./lib/text-engine")
+          .then(({ pastedDraft }) => text.add([pastedDraft(body, html)]))
+          .catch(() =>
+            setNotice({ text: "Couldn’t parse the clipboard. Try pasting plain text.", error: true }),
+          );
       }
     };
     const down = (e: KeyboardEvent) => {
@@ -190,6 +260,7 @@ export default function App() {
         if (!e.repeat) pick();
         return;
       }
+      if (text.open) return;
       if (
         target instanceof HTMLElement &&
         target.closest("input, textarea, select, [contenteditable], [role=slider]")
@@ -275,23 +346,12 @@ export default function App() {
     }
   }
 
-  return (
+  const workbench = !text.open && (
     <>
-      <TopBar
-        active={active}
-        docs={docs}
-        batch={batch}
-        onAll={() => setAll(true)}
-        onSelect={select}
-        onClose={remove}
-        onAdd={pick}
-        light={light}
-        toggleLight={toggleLight}
-        onHelp={() => setHelp(true)}
-      />
       {!active ? (
         <EmptyState
           onOpen={pick}
+          onWrite={() => text.select()}
           onSample={(names) => load(names)}
           loading={loading}
           mod={mod}
@@ -312,11 +372,19 @@ export default function App() {
         <main className="workspace">
           {active.kind === "video" ? (
             <Suspense fallback={<div className="stage">Opening video…</div>}>
-              <VideoEditor key={active.id} doc={active} onEdit={(timeline) => edit(active.id, { timeline })} />
+              <VideoEditor
+                key={active.id}
+                doc={active}
+                onEdit={(timeline) => edit(active.id, { timeline })}
+              />
             </Suspense>
           ) : active.kind === "audio" ? (
             <Suspense fallback={<div className="stage">Opening audio…</div>}>
-              <AudioEditor key={active.id} doc={active} onEdit={(timeline) => edit(active.id, { timeline })} />
+              <AudioEditor
+                key={active.id}
+                doc={active}
+                onEdit={(timeline) => edit(active.id, { timeline })}
+              />
             </Suspense>
           ) : active.kind === "pdf" ? (
             <Suspense fallback={<div className="stage">Opening PDF…</div>}>
@@ -348,18 +416,52 @@ export default function App() {
           />
         </main>
       )}
+    </>
+  );
+
+  return (
+    <>
+      {!(text.open && focus) && (
+        <TopBar
+          active={active}
+          writing={text.open ? { name: filename(text.drafts[0]), close: closeText } : undefined}
+          docs={docs}
+          batch={batch}
+          onAll={() => setAll(true)}
+          onSelect={select}
+          onClose={remove}
+          onAdd={pick}
+          onWrite={() => text.select()}
+          light={light}
+          toggleLight={toggleLight}
+          onHelp={() => setHelp(true)}
+        />
+      )}
+      {text.open ? (
+        <Suspense fallback={<div className="stage">Opening text editor…</div>}>
+          <TextEditor
+            key={text.drafts[0].id}
+            text={text}
+            focus={focus}
+            onFocus={setFocus}
+            onNotice={setNotice}
+          />
+        </Suspense>
+      ) : (
+        workbench
+      )}
       <input
         type="file"
         ref={input}
         multiple
         hidden
-        accept="image/jpeg,image/png,image/webp,image/avif,application/pdf,.avif,.webp,.pdf,.mp3,.wav,.m4a,.ogg,.flac,.opus,.aac,.mp4,.m4v,.mov,.mkv,.webm,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/wav,audio/flac,audio/mp4,audio/ogg,audio/webm"
+        accept=".html,.htm,.docx,.txt,.md,.markdown,text/plain,text/markdown,image/jpeg,image/png,image/webp,image/avif,application/pdf,.avif,.webp,.pdf,.mp3,.wav,.m4a,.ogg,.flac,.opus,.aac,.mp4,.m4v,.mov,.mkv,.webm,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/wav,audio/flac,audio/mp4,audio/ogg,audio/webm"
         onChange={(e) => {
           add(Array.from(e.target.files ?? []));
           e.target.value = "";
         }}
       />
-      {dragging && active && (
+      {dragging && (active || text.open) && (
         <div className="drop-overlay">
           <Files size={36} />
           Drop to add files
@@ -374,7 +476,7 @@ export default function App() {
           </button>
         </div>
       )}
-      {help && <ShortcutDialog onClose={() => setHelp(false)} />}
+      {help && <ShortcutDialog writing={text.open} onClose={() => setHelp(false)} />}
     </>
   );
 }

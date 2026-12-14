@@ -1,4 +1,4 @@
-import { ArrowUpRight, Layers, Play, Plus, ShieldCheck } from "lucide-react";
+import { ArrowUpRight, Layers, Play, Plus, ShieldCheck, SquarePen } from "lucide-react";
 
 const samples = [
   { name: "fjord-export.png", preview: "fjord", details: "12.6 MB", type: "PNG" },
@@ -70,13 +70,14 @@ function Folder() {
 
 interface Props {
   onOpen: () => void;
+  onWrite: () => void;
   onSample: (names: string[]) => void;
   loading: boolean;
   dragging: boolean;
   mod: string;
 }
 
-export function EmptyState({ onOpen, onSample, loading, dragging, mod }: Props) {
+export function EmptyState({ onOpen, onWrite, onSample, loading, dragging, mod }: Props) {
   return (
     <main className="home">
       <div className="welcome">
@@ -87,18 +88,28 @@ export function EmptyState({ onOpen, onSample, loading, dragging, mod }: Props) 
           <i className="corner br" />
           <Folder />
           <h1>{dragging ? "Release to add files" : "Drop files here"}</h1>
-          <p>Compress, convert and edit images, video, audio and PDFs.</p>
+          <p>Compress, convert and edit images, media and documents.</p>
           <div className="pick-row">
             <button className="primary choose">
               <Plus size={19} />
               Choose files
             </button>
-            <span>
-              or paste <kbd>{mod}</kbd> <kbd>V</kbd>
-            </span>
+            <button
+              className="secondary choose"
+              onClick={(event) => {
+                event.stopPropagation();
+                onWrite();
+              }}
+            >
+              <SquarePen size={18} />
+              Text editor
+            </button>
+          </div>
+          <div className="paste-hint">
+            or paste files or text <kbd>{mod}</kbd> <kbd>V</kbd>
           </div>
           <div className="supported">
-            JPEG <b /> PNG <b /> WebP <b /> AVIF <b /> PDF <b /> Audio <b /> Video
+            JPEG <b /> PNG <b /> WebP <b /> AVIF <b /> PDF <b /> Audio <b /> Video <b /> Text
           </div>
         </section>
         <section className="samples">

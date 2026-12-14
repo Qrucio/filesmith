@@ -10,7 +10,7 @@ import {
   Pencil,
 } from "lucide-react";
 import { timecode } from "../lib/audio-edits";
-import { bytes, change, extFor, formatLabel } from "../lib/format";
+import { bytes, change, formatLabel } from "../lib/format";
 import { autoFormatChange, outputFormat, outputName, sourceLabel } from "../lib/conversion";
 import type { Doc, Preferences } from "../lib/types";
 import { download, safeName, zipFiles } from "../lib/export";
@@ -149,10 +149,9 @@ function ResultSummary({ doc, onChange }: Pick<Props, "doc" | "onChange">) {
   );
 }
 
-function Filename({ doc, onRename }: { doc: Doc; onRename: (stem: string) => void }) {
+export function Filename({ name, onRename }: { name: string; onRename: (stem: string) => void }) {
   const [draft, setDraft] = useState<string>();
-  const name = outputName(doc);
-  const ext = "." + extFor(outputFormat(doc));
+  const ext = name.slice(name.lastIndexOf("."));
   const commit = () => {
     if (draft !== undefined) {
       onRename(draft.toLowerCase().endsWith(ext) ? draft.slice(0, -ext.length) : draft);
@@ -272,7 +271,7 @@ export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, 
       <div className="actions">
         {doc.info && (
           <div className="line output-name">
-            <Filename doc={doc} onRename={onRename} />
+            <Filename name={outputName(doc)} onRename={onRename} />
             <ArchiveButton key={doc.revision} doc={doc} />
           </div>
         )}

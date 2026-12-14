@@ -17,6 +17,10 @@ export default defineConfig({
   worker: { format: "es" },
   optimizeDeps: {
     include: [
+      "docx",
+      "pdfmake/build/pdfmake",
+      "pdfmake/build/vfs_fonts",
+      "mammoth",
       "pdf-lib",
       "mediabunny",
       "@mediabunny/mp3-encoder",

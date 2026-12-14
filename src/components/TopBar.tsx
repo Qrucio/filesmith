@@ -11,6 +11,7 @@ import {
   LayoutList,
   Moon,
   Plus,
+  SquarePen,
   Sun,
   X,
 } from "lucide-react";
@@ -19,10 +20,12 @@ import type { Doc } from "../lib/types";
 interface Props {
   docs: Doc[];
   active?: Doc;
+  writing?: { name: string; close: () => void };
   batch: boolean;
   onAll: () => void;
   onSelect: (id: string) => void;
   onAdd: () => void;
+  onWrite: () => void;
   onClose: (id: string) => void;
   light: boolean;
   toggleLight: () => void;
@@ -181,51 +184,61 @@ function FileTabs({ docs, current, onSelect, onAll, onClose }: TabsProps) {
 
 export function TopBar({
   active,
+  writing,
   docs,
   batch,
   onAll,
   onSelect,
   onAdd,
+  onWrite,
   onClose,
   light,
   toggleLight,
   onHelp,
 }: Props) {
+  const name = writing?.name ?? active?.file.name;
+  const working = !!(writing || active);
+  const multi = !writing && docs.length > 1;
   return (
-    <header className={active ? (docs.length > 1 ? "working multi" : "working") : ""}>
+    <header className={working ? (multi ? "working multi" : "working") : ""}>
       <div className="brand">
         <img src="/favicon.svg" alt="" width="30" height="30" />
         <span>filesmith</span>
       </div>
-      {active &&
-        (docs.length > 1 ? (
+      {working &&
+        (multi ? (
           <FileTabs
             docs={docs}
-            current={batch ? undefined : active.id}
+            current={batch ? undefined : active?.id}
             onSelect={onSelect}
             onAll={onAll}
             onClose={onClose}
           />
         ) : (
           <div className="file-nav">
-            <strong className="truncate" title={active.file.name}>
-              {active.file.name}
+            <strong className="truncate" title={name}>
+              {name}
             </strong>
             <button
               className="icon"
               aria-label="Close file"
               title="Close file"
-              onClick={() => onClose(active.id)}
+              onClick={writing?.close ?? (() => onClose(active!.id))}
             >
               <X />
             </button>
           </div>
         ))}
       <nav aria-label="Tools">
-        {active && (
+        {working && (
           <button onClick={onAdd} className="secondary add">
             <Plus />
             Add files
+          </button>
+        )}
+        {active && !writing && (
+          <button className="icon" onClick={onWrite} title="Text editor" aria-label="Text editor">
+            <SquarePen size={18} />
           </button>
         )}
         <button
@@ -235,7 +248,7 @@ export function TopBar({
           aria-label="Keyboard shortcuts"
         >
           <Keyboard size={19} />
-          {!active && <span>Shortcuts</span>}
+          {!working && <span>Shortcuts</span>}
         </button>
         <span className="divider" />
         <button

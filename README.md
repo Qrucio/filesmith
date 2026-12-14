@@ -1,6 +1,19 @@
 # Filesmith
 
-Filesmith edits and converts images, PDFs, audio and video in your browser. Drop a file, paste a screenshot or choose a batch. Compression starts off. Turn on **Compression** for automatic settings or enter a **Size limit**. Use **%** to adjust the limit with a slider. In mixed batches, expand a file type to change its settings. Files stay on your device.
+Filesmith edits and converts text, images, PDFs, audio and video in your browser. Drop a file, paste a screenshot or choose a batch. Compression starts off. Turn on **Compression** for automatic settings or enter a **Size limit**. Use **%** to adjust the limit with a slider. In mixed batches, expand a file type to change its settings. Files stay on your device.
+
+## Writing and editing text
+
+Choose **Text editor**, paste on the home screen or drop a file. New documents default to Markdown. Filesmith accepts UTF-8 TXT, Markdown and HTML files up to 2 MiB and DOCX files up to 20 MiB. Word import keeps text and basic formatting but skips images and page layout. PDF files still open in the PDF editor.
+
+- A rich paste keeps styles supported by the editor. Plain text that looks like Markdown is parsed automatically. Select **Use plain text** after pasting to undo that interpretation. Unsupported Markdown tables and images fall back to literal text.
+- Type `/` at the start of a line for headings, lists, checkboxes, quotes, code blocks or dividers. **Focus** hides the controls until you press **Esc** or exit focus mode. Each cleanup action takes one undo step.
+- Use **−** and **+** in the bottom row or Ctrl/Cmd with minus and plus to resize the document and source text. Click the percentage or press Ctrl/Cmd+0 to reset to 100%. Zoom leaves the exported file unchanged.
+- Click **Print** beside the filename or press Ctrl/Cmd+P to open the browser’s print dialog. Printing uses the full formatted draft, independent of zoom, scroll position and source view. It defaults to A4 and 11 pt. Select PDF or DOCX to adjust the page and text sizes.
+- **Drafts** switches documents or starts a new one. Closing the filename tab keeps the draft. The trash button deletes it. Filesmith saves the ProseMirror document as JSON, the filename and output settings in this tab’s session storage. If storage is unavailable or full, the status reads **In memory only**. Download before closing the tab.
+- **Source** shows a read-only view alongside the editor. It matches the current TXT, Markdown or HTML export. Markdown uses canonical syntax, so punctuation and blank lines may differ from the input. For DOCX and PDF, Source shows an HTML representation of the content.
+- **Copy** follows the output format. The menu offers formatted text, plain text, raw source, Markdown, HTML and the original input text when available. Copying a selection uses its text and formatting independently of output settings. For DOCX and PDF, browsers supporting custom clipboard formats also receive file data. Use **Download** for a portable file.
+- **Download** (Ctrl/Cmd+S) saves the file measured in the sidebar. TXT keeps list markers but omits styling and link targets. Markdown omits alignment. HTML can be a fragment or a standalone page. DOCX and PDF include page and type size settings and use static list markers. PDF character coverage depends on the bundled font.
 
 ## Using the workbench
 
