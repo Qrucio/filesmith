@@ -238,7 +238,7 @@ export function PdfPage({ pdf, number, width, mode, edits, commit, open, onMeasu
     };
   }, [page, needsFields, fields]);
   useEffect(() => {
-    if (!page || (mode !== "Edit text" && mode !== "Read" && mode !== "Output") || runs) return;
+    if (!page || !loaded || (mode !== "Edit text" && mode !== "Read" && mode !== "Output") || runs) return;
     let disposed = false;
     getRuns(page, page.getViewport({ scale: 1 }))
       .then((list) => {
@@ -250,7 +250,7 @@ export function PdfPage({ pdf, number, width, mode, edits, commit, open, onMeasu
     return () => {
       disposed = true;
     };
-  }, [page, mode, runs]);
+  }, [page, loaded, mode, runs]);
 
   if (error) return <span className="pdf-page-message">Couldn’t display page {number}.</span>;
   const view = page?.getViewport({ scale: 1 });

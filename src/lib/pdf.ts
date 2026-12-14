@@ -11,7 +11,7 @@ const assetDir = import.meta.env.DEV
   ? "node_modules/pdfjs-dist/"
   : (import.meta.env.VITE_PDFJS_ASSET_DIR || "pdfjs/");
 const assets = new URL(import.meta.env.BASE_URL + assetDir, document.baseURI).href;
-const PREVIEW_EDGE = 1100;
+const PREVIEW_EDGE = 288;
 export interface PdfInfo {
   pages: number;
   pdfRestriction?: string;

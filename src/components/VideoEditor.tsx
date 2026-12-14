@@ -106,7 +106,9 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
       if (err.name !== "AbortError") setWarning("Playback unavailable here. Try a different output format.");
     });
   }
+  const sourceReady = useRef(true);
   const loaded = useEffectEvent(() => {
+    sourceReady.current = true;
     setWarning("");
     seek(position.current);
     if (resume.current) {
@@ -116,6 +118,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
   });
   useLayoutEffect(() => {
     const el = monitor.current!;
+    sourceReady.current = false;
     const url = URL.createObjectURL(media);
     el.src = url;
     const ready = () => loaded();
@@ -126,7 +129,13 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
       el.pause();
       URL.revokeObjectURL(url);
     };
-  }, [media, original, doc.timeline]);
+  }, [media, original]);
+  const syncTimeline = useEffectEvent(() => {
+    if (sourceReady.current && monitor.current!.readyState >= 1) seek(position.current);
+  });
+  useLayoutEffect(() => {
+    syncTimeline();
+  }, [doc.timeline]);
 
   const updateCursor = useEffectEvent(() => {
     const el = monitor.current!;

@@ -243,6 +243,32 @@ export default function PdfEditor(props: Props) {
   return <DocumentView {...props} count={doc.info.pages} ratio={doc.info.height / doc.info.width} />;
 }
 
+function usePdfSlot(blob?: Blob) {
+  const [opened, setOpened] = useState<{ blob: Blob; pdf?: PDFDocumentProxy }>();
+  useEffect(() => {
+    if (!blob) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    withPdf(
+      blob,
+      signal,
+      async (pdf) => {
+        setOpened({ blob, pdf });
+        await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+      "preview",
+    ).catch(() => {
+      if (!signal.aborted) setOpened({ blob });
+    });
+    return () => {
+      // Returning to the same blob must not reuse a destroyed PDF.js worker.
+      controller.abort();
+      setOpened(undefined);
+    };
+  }, [blob]);
+  return opened?.blob === blob ? opened : undefined;
+}
+
 function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: number; ratio: number }) {
   const [mode, setMode] = useState<Mode>("Read");
   const [draft, setDraft] = useState<Draft>();
@@ -251,14 +277,18 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
   const [current, setCurrent] = useState(1);
   const [visible, setVisible] = useState(() => new Set([1]));
   const [dimensions, setDimensions] = useState<Record<number, number>>({});
-  const [opened, setOpened] = useState<{ blob: Blob; pdf?: PDFDocumentProxy }>();
+  const [outputTarget, setOutputTarget] = useState<Blob>();
   const [past, setPast] = useState<PdfEdit[][]>([]);
   const [future, setFuture] = useState<PdfEdit[][]>([]);
   const scroll = useRef<HTMLDivElement>(null);
   const stack = useRef<HTMLDivElement>(null);
   const lastField = useRef<{ name: string; time: number } | undefined>(undefined);
-  const blob = mode === "Output" ? doc.result?.blob : doc.file;
-  const source = opened?.blob === blob ? opened : undefined;
+  const outputBlob = doc.result?.blob && doc.result.blob !== doc.file ? doc.result.blob : undefined;
+  const cachedOutput = mode === "Output" ? outputBlob : outputTarget === outputBlob ? outputBlob : undefined;
+  const inputSource = usePdfSlot(doc.file);
+  const outputSource = usePdfSlot(cachedOutput);
+  const usingOutput = mode === "Output" && !!outputBlob;
+  const source = usingOutput ? outputSource : inputSource;
   const available = Math.max(1, area - (area < 500 ? 24 : 56));
   const width = Math.max(1, Math.round(available * zoom));
   const restricted = !!doc.info?.pdfRestriction;
@@ -320,27 +350,6 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
     return () => window.removeEventListener("keydown", key, true);
   });
 
-  useEffect(() => {
-    if (!blob) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    withPdf(
-      blob,
-      signal,
-      async (pdf) => {
-        setOpened({ blob, pdf });
-        await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
-      },
-      "preview",
-    ).catch(() => {
-      if (!signal.aborted) setOpened({ blob });
-    });
-    return () => {
-      // Returning to the same blob must not reuse a destroyed PDF.js worker.
-      controller.abort();
-      setOpened(undefined);
-    };
-  }, [blob]);
   const onMeasure = useCallback((n: number, value: number) => {
     setDimensions((old) => (old[n] === value ? old : { ...old, [n]: value }));
   }, []);
@@ -455,7 +464,10 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
             title="Preview exported PDF"
             aria-pressed={mode === "Output"}
             disabled={mode !== "Output" && !doc.result}
-            onClick={() => setMode(mode === "Output" ? "Read" : "Output")}
+            onClick={() => {
+              if (outputBlob) setOutputTarget(outputBlob);
+              setMode(mode === "Output" ? "Read" : "Output");
+            }}
           >
             <Eye />
             <span>Output</span>
@@ -498,6 +510,7 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
                   area > 0 &&
                   (source?.pdf ? (
                     <PdfPage
+                      key={usingOutput ? `${n}-out` : n}
                       pdf={source.pdf}
                       number={n}
                       width={width}

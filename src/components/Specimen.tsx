@@ -28,8 +28,8 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
   const [mode, setMode] = useState<(typeof modes)[number]>("Compare");
   const [split, setSplit] = useState(50);
   const [box, setBox] = useState({ w: 0, h: 0 });
-  const [pointer, setPointer] = useState({ x: 0.5, y: 0.5 });
-  const [loaded, setLoaded] = useState(0);
+  const pointer = useRef({ x: 0.5, y: 0.5 });
+  const raf = useRef(0);
   const stage = useRef<HTMLDivElement>(null);
   const source = useRef<HTMLImageElement>(null);
   const output = useRef<HTMLImageElement>(null);
@@ -54,11 +54,15 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
     return () => resize.disconnect();
   }, []);
 
-  useEffect(() => {
+  const paintRef = useRef<() => void>(() => {});
+  const paintLens = () => {
     const a = source.current,
       b = output.current,
       canvas = lens.current;
-    if (!canvas || !a?.naturalWidth || !b?.naturalWidth || !info) return;
+    if (!canvas || !width || !height) return;
+    canvas.style.left = Math.max(0, Math.min(width - 178, pointer.current.x * width - 89)) + "px";
+    canvas.style.top = Math.max(0, Math.min(height - 178, pointer.current.y * height - 89)) + "px";
+    if (!a?.naturalWidth || !b?.naturalWidth || !info) return;
     const ctx = canvas.getContext("2d")!;
     const r = canvas.width / 2;
     ctx.fillStyle = "#777";
@@ -71,12 +75,37 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
       ctx.clip();
       const w = info.width * zoom;
       const h = info.height * zoom;
-      ctx.drawImage(img, Math.round(r - pointer.x * w), Math.round(r - pointer.y * h), w, h);
+      ctx.drawImage(
+        img,
+        Math.round(r - pointer.current.x * w),
+        Math.round(r - pointer.current.y * h),
+        w,
+        h,
+      );
       ctx.restore();
     }
     ctx.fillStyle = "white";
     ctx.fillRect(r, 0, 1, r * 2);
-  }, [pointer, magnify, loaded, info, scale]);
+  };
+  useLayoutEffect(() => {
+    paintRef.current = paintLens;
+  });
+  useLayoutEffect(() => {
+    paintRef.current();
+  }, [magnify, info, scale, width, height]);
+
+  useEffect(() => {
+    if (!magnify && raf.current) {
+      cancelAnimationFrame(raf.current);
+      raf.current = 0;
+    }
+    return () => {
+      if (raf.current) {
+        cancelAnimationFrame(raf.current);
+        raf.current = 0;
+      }
+    };
+  }, [magnify]);
 
   return (
     <section className="viewer" aria-label="File preview">
@@ -114,9 +143,15 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
             className={`frame ${current.toLowerCase()}`}
             style={{ width, height }}
             onPointerMove={(e) => {
-              if (!magnify) return;
+              if (!magnify || !width || !height) return;
               const rect = e.currentTarget.getBoundingClientRect();
-              setPointer({ x: (e.clientX - rect.left) / width, y: (e.clientY - rect.top) / height });
+              pointer.current = { x: (e.clientX - rect.left) / width, y: (e.clientY - rect.top) / height };
+              if (!raf.current) {
+                raf.current = requestAnimationFrame(() => {
+                  raf.current = 0;
+                  paintRef.current();
+                });
+              }
             }}
           >
             <div className="layer source">
@@ -124,7 +159,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
                 ref={source}
                 src={before}
                 alt="Original"
-                onLoad={() => setLoaded((v) => v + 1)}
+                onLoad={() => paintRef.current()}
                 draggable={false}
               />
             </div>
@@ -137,7 +172,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
                   ref={output}
                   src={after}
                   alt="Converted output"
-                  onLoad={() => setLoaded((v) => v + 1)}
+                  onLoad={() => paintRef.current()}
                   draggable={false}
                 />
               </div>
@@ -160,18 +195,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
                 />
               </>
             )}
-            {magnify && (
-              <canvas
-                ref={lens}
-                width="178"
-                height="178"
-                className="lens"
-                style={{
-                  left: Math.max(0, Math.min(width - 178, pointer.x * width - 89)),
-                  top: Math.max(0, Math.min(height - 178, pointer.y * height - 89)),
-                }}
-              />
-            )}
+            {magnify && <canvas ref={lens} width="178" height="178" className="lens" />}
           </div>
         )}
       </div>
