@@ -10,7 +10,7 @@
   transition: background-color .16s var(--ease), color .16s var(--ease), transform .16s var(--ease);
 }
 .batch-tab:active, .file-tab:active { transform: scale(0.98); transition-duration: .12s; }
-.file-tab .tab-open:active, .file-tab .tab-close:active { transform: none; }
+.file-tab.editing:active, .file-tab .tab-open:active, .file-tab .tab-close:active { transform: none; }
 .batch-tab { gap: 7px; padding: 0 10px; }
 .batch-tab span {
   font-size: 12px; min-width: 20px; padding: 1px 5px; border-radius: 5px;
@@ -27,6 +27,10 @@
 }
 .tab-track { display: flex; gap: 4px; width: max-content; }
 .file-tab { max-width: min(228px, 100cqi); padding-right: 5px; gap: 2px; }
+.file-tab.editing { padding-inline: 8px; gap: 6px; min-width: 170px; max-width: min(280px, 100cqi); background: var(--field); color: var(--ink); }
+.file-tab.editing > img, .file-tab.editing > svg { width: 21px; height: 21px; flex: none; object-fit: cover; border-radius: 4px; }
+.file-tab.editing > svg { padding: 2px; color: var(--soft); }
+.file-tab .tab-rename { height: 28px; padding-inline: 8px; flex: 1; min-width: 0; }
 .tab-open {
   min-width: 0; height: 100%; padding: 0 3px 0 10px; border-radius: 8px 4px 4px 8px;
 }

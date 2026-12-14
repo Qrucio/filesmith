@@ -140,7 +140,11 @@ test("manual conversion, rename, metadata, preset reuse and clipboard", async ({
   await page.getByText("Small web image").click();
   await expect(button(page, "Download")).toBeEnabled();
   await page.getByTitle("Rename output").click();
-  await field(page, "Output filename", "meeting");
+  await expect(button(page, "Confirm filename")).toHaveCount(0);
+  const renameInput = page.getByLabel("Output filename", { exact: true });
+  await renameInput.fill("meeting");
+  await expect(page.locator(".file-nav strong")).toHaveText("meeting.webp");
+  await renameInput.press("Enter");
   const renamed = await save(page);
   expect(renamed.name).toBe("meeting.webp");
   const zip = await save(page, "Download as ZIP");
@@ -407,4 +411,37 @@ test("mixed batches keep file settings separate and show the selected format whe
   await expect(page.getByRole("group", { name: "Video format" })).toBeVisible();
   await button(page, "Reset settings").click();
   await expect(images).toContainText("Auto");
+});
+
+test("double-clicking single and multi-file tab titles renames files", async ({ page }) => {
+  await page.getByText("fjord-export.png").click();
+  await expect(button(page, "Download original")).toBeEnabled();
+  const singleTitle = page.locator(".file-nav strong");
+  await expect(singleTitle).toHaveText("fjord-export.png");
+  await singleTitle.dblclick();
+  const input = page.getByLabel("Tab filename", { exact: true });
+  await expect(input).toHaveValue("fjord-export");
+  await input.fill("discarded");
+  await input.press("Escape");
+  await expect(singleTitle).toHaveText("fjord-export.png");
+  await singleTitle.dblclick();
+  await input.fill("cover");
+  await input.press("Enter");
+  await expect(singleTitle).toHaveText("cover.png");
+  expect((await save(page, "Download original")).name).toBe("cover.png");
+
+  const second = await sharp({
+    create: { width: 64, height: 64, channels: 3, background: { r: 30, g: 120, b: 200 } },
+  })
+    .png()
+    .toBuffer();
+  await page.locator("input[type=file]").setInputFiles({ name: "badge.png", mimeType: "image/png", buffer: second });
+  const badgeTab = page.locator(".file-tab .tab-open", { hasText: "badge.png" });
+  await expect(badgeTab).toBeVisible();
+  await badgeTab.dblclick();
+  await expect(input).toHaveValue("badge");
+  await input.fill("emblem");
+  await input.press("Enter");
+  await expect(page.locator(".file-tab .tab-open", { hasText: "emblem.png" })).toBeVisible();
+  expect((await save(page, "Download original")).name).toBe("emblem.png");
 });

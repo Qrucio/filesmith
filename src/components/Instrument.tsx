@@ -169,54 +169,88 @@ function ResultSummary({ doc, onChange }: Pick<Props, "doc" | "onChange">) {
   );
 }
 
+export function RenameInput({
+  name,
+  ariaLabel,
+  className = "rename",
+  onChange,
+  onDone,
+}: {
+  name: string;
+  ariaLabel: string;
+  className?: string;
+  onChange: (stem: string) => void;
+  onDone: () => void;
+}) {
+  const [{ initial, ext }] = useState(() => {
+    const dot = name.lastIndexOf(".");
+    return dot > 0 ? { initial: name.slice(0, dot), ext: name.slice(dot) } : { initial: name, ext: "" };
+  });
+  const [value, setValue] = useState(initial);
+  const edited = useRef(false);
+  const skipBlur = useRef(false);
+  const strip = (text: string) =>
+    ext && text.toLowerCase().endsWith(ext.toLowerCase()) ? text.slice(0, -ext.length) : text;
+
+  return (
+    <div className={className}>
+      <input
+        autoFocus
+        aria-label={ariaLabel}
+        value={value}
+        onFocus={(e) => e.target.select()}
+        onChange={(e) => {
+          const next = e.target.value;
+          edited.current = true;
+          setValue(next);
+          onChange(strip(next.trim()));
+        }}
+        onBlur={() => {
+          if (skipBlur.current) {
+            skipBlur.current = false;
+            return;
+          }
+          onDone();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.stopPropagation();
+            e.currentTarget.blur();
+          } else if (e.key === "Escape") {
+            e.stopPropagation();
+            skipBlur.current = true;
+            if (edited.current) onChange(initial);
+            onDone();
+          }
+        }}
+      />
+      {ext}
+    </div>
+  );
+}
+
 export function Filename({ name, onRename }: { name: string; onRename: (stem: string) => void }) {
-  const [draft, setDraft] = useState<string>();
-  const ext = name.slice(name.lastIndexOf("."));
-  const commit = () => {
-    if (draft !== undefined) {
-      onRename(draft.toLowerCase().endsWith(ext) ? draft.slice(0, -ext.length) : draft);
-      setDraft(undefined);
-    }
-  };
-  return draft === undefined ? (
+  const [editing, setEditing] = useState(false);
+  return !editing ? (
     <button
       className="filename quiet"
       title="Rename output"
       aria-label={`Rename ${name}`}
       onClick={() => {
         haptic.tap();
-        setDraft(name.slice(0, -ext.length));
+        setEditing(true);
       }}
     >
       <span className="truncate">{name}</span>
       <Pencil size={14} />
     </button>
   ) : (
-    <div className="rename">
-      <input
-        autoFocus
-        aria-label="Output filename"
-        value={draft}
-        onFocus={(e) => e.target.select()}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
-          if (e.key === "Escape") setDraft(undefined);
-        }}
-      />
-      {ext}
-      <button
-        className="icon"
-        aria-label="Confirm filename"
-        onClick={() => {
-          haptic.tap();
-          commit();
-        }}
-      >
-        <Check />
-      </button>
-    </div>
+    <RenameInput
+      name={name}
+      ariaLabel="Output filename"
+      onChange={onRename}
+      onDone={() => setEditing(false)}
+    />
   );
 }
 

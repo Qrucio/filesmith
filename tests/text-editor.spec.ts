@@ -51,8 +51,10 @@ test("literal paste, insertion at cursor, rename, save settings, exact line endi
   });
   expect(await paste(page, "one\n\ntwo ")).toBe(true);
   await button(page, "Rename Untitled.txt").click();
+  await expect(button(page, "Confirm filename")).toHaveCount(0);
   const title = page.getByLabel("Output filename");
   await title.fill("First note");
+  await expect(page.locator(".file-nav strong")).toHaveText("First note.txt");
   expect(await paste(page, "in a field")).toBe(false);
   await title.press("Enter");
   await button(page, "CRLF").click();
@@ -675,4 +677,23 @@ test("Word text reflows around page margins, including long paragraphs, without 
   await expect(count).toHaveCount(1);
   await button(page, "Undo").click();
   await expect.poll(() => count.count()).toBeGreaterThan(1);
+});
+
+test("double-clicking the tab title renames the text draft", async ({ page }) => {
+  await paste(page, "Quick note");
+  const title = page.locator(".file-nav strong");
+  await expect(title).toHaveText("Untitled.txt");
+  await title.dblclick();
+  const input = page.getByLabel("Tab filename", { exact: true });
+  await expect(input).toHaveValue("Untitled");
+  await input.fill("Ignored");
+  await input.press("Escape");
+  await expect(title).toHaveText("Untitled.txt");
+  await title.dblclick();
+  await input.fill("Meeting notes.txt");
+  await input.press("Enter");
+  await expect(title).toHaveText("Meeting notes.txt");
+  await expect(button(page, "Rename Meeting notes.txt")).toBeVisible();
+  const out = await save(page);
+  expect(out.name).toMatch(/^Meeting[ _]notes\.txt$/);
 });

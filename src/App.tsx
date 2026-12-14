@@ -514,12 +514,22 @@ export default function App() {
       {!(text.open && focus) && !(active?.kind === "pdf" && !batch && !text.open && pdfViewerOnly) && (
         <TopBar
           active={active}
-          writing={text.open ? { name: filename(text.drafts[0]), close: closeText } : undefined}
+          writing={
+            text.open
+              ? {
+                  id: text.drafts[0].id,
+                  name: filename(text.drafts[0]),
+                  close: closeText,
+                  onRename: (title) => text.update(text.drafts[0].id, { title }),
+                }
+              : undefined
+          }
           docs={docs}
           batch={batch}
           onAll={() => setAll(true)}
           onSelect={select}
           onClose={remove}
+          onRename={rename}
           onAdd={pick}
           onWrite={() => text.select()}
           light={light}

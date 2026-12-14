@@ -65,8 +65,12 @@ export default function TextEditor({ text, focus, onFocus, onNotice }: Props) {
   const editor = useEditor({
     extensions,
     content: draft.body,
-    autofocus: draft.original || draft.note ? "start" : "end",
     enablePasteRules: false,
+    onCreate: ({ editor }) => {
+      if (!document.activeElement?.closest("input, textarea, select, dialog")) {
+        editor.commands.focus(draft.original || draft.note ? "start" : "end");
+      }
+    },
     editorProps: {
       attributes: {
         role: "textbox",

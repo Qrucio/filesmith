@@ -143,7 +143,8 @@ header.working {
 .working .brand { font-size: 21px; }
 .working .brand img { width: 26px; }
 .file-nav { gap: 12px; min-width: 0; border-left: 1px solid var(--line); padding-left: 20px; }
-.file-nav strong { font-size: 15px; }
+.file-nav strong { font-size: 15px; cursor: text; }
+.file-nav .tab-rename { width: clamp(140px, 24vw, 260px); padding-right: 10px; }
 .add { height: 34px; padding: 0 12px; font-size: 13px; }
 .theme-toggle svg {
   opacity: 1;

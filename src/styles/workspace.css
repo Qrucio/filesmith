@@ -269,7 +269,7 @@
     #limit-slider:not([hidden]), .actions button[data-copied] svg, .actions button[data-saved] svg { transform: none; }
   }
 }
-.rename { padding-left: 10px; height: 32px; }
+.rename { padding-inline: 10px; height: 32px; }
 .rename input { text-align: left; }
 .list { overflow-y: auto; overscroll-behavior: contain; padding: 0 clamp(20px, 2.5vw, 48px) 40px; }
 .list-heading { padding: 28px 0 22px; }

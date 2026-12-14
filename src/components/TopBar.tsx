@@ -16,30 +16,47 @@ import {
   Sun,
   X,
 } from "lucide-react";
+import { outputName } from "../lib/conversion";
 import type { Doc } from "../lib/types";
 import { haptic } from "../lib/haptics";
+import { RenameInput } from "./Instrument";
 
 interface Props {
   docs: Doc[];
   active?: Doc;
-  writing?: { name: string; close: () => void };
+  writing?: { id: string; name: string; close: () => void; onRename: (title: string) => void };
   batch: boolean;
   onAll: () => void;
   onSelect: (id: string) => void;
   onAdd: () => void;
   onWrite: () => void;
+  onRename: (id: string, stem: string) => void;
   onClose: (id: string) => void;
   light: boolean;
   toggleLight: () => void;
   onHelp: () => void;
 }
 
-type TabsProps = Pick<Props, "docs" | "onSelect" | "onAll" | "onClose"> & { current?: string };
+function tabName(doc: Doc) {
+  return doc.stem?.trim() ? outputName(doc) : doc.file.name;
+}
 
-function FileTabs({ docs, current, onSelect, onAll, onClose }: TabsProps) {
+function TabIcon({ doc }: { doc: Doc }) {
+  if (doc.error) return <CircleAlert className="bad" />;
+  if (doc.kind === "video") return <Film />;
+  if (doc.kind === "audio") return <AudioLines />;
+  if (doc.info?.thumb) return <img src={doc.info.thumb} alt="" />;
+  if (doc.kind === "pdf") return <FileText />;
+  return <Image />;
+}
+
+type TabsProps = Pick<Props, "docs" | "onSelect" | "onAll" | "onRename" | "onClose"> & { current?: string };
+
+function FileTabs({ docs, current, onSelect, onAll, onRename, onClose }: TabsProps) {
   const rail = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState(false);
   const [edges, setEdges] = useState({ start: true, end: false });
+  const [editingId, setEditingId] = useState<string | null>(null);
 
   function trackEdges() {
     const el = rail.current!;
@@ -136,53 +153,58 @@ function FileTabs({ docs, current, onSelect, onAll, onClose }: TabsProps) {
           <div className="tab-track">
             {docs.map((doc) => {
               const selected = doc.id === current;
-              const name = doc.file.name;
+              const name = tabName(doc);
               const dot = name.lastIndexOf(".");
               const split = dot > 0 && name.length - dot <= 6;
+              const editing = editingId === doc.id;
               return (
-                <div className={`file-tab${selected ? " current" : ""}`} key={doc.id}>
-                  <button
-                    className="tab-open"
-                    data-view
-                    aria-label={name}
-                    title={name}
-                    aria-current={selected ? "page" : undefined}
-                    tabIndex={selected ? 0 : -1}
-                    onClick={() => {
-                      haptic.tap();
-                      onSelect(doc.id);
-                    }}
-                  >
-                    {doc.error ? (
-                      <CircleAlert className="bad" />
-                    ) : doc.kind === "video" ? (
-                      <Film />
-                    ) : doc.kind === "audio" ? (
-                      <AudioLines />
-                    ) : doc.info?.thumb ? (
-                      <img src={doc.info.thumb} alt="" />
-                    ) : doc.kind === "pdf" ? (
-                      <FileText />
-                    ) : (
-                      <Image />
-                    )}
-                    <span className="tab-name">
-                      <span className="truncate">{split ? name.slice(0, dot) : name}</span>
-                      {split && name.slice(dot)}
-                    </span>
-                  </button>
-                  <button
-                    className="tab-close"
-                    tabIndex={selected ? 0 : -1}
-                    aria-label={`Close ${name}`}
-                    title={`Close ${name}`}
-                    onClick={() => {
-                      haptic.tap();
-                      onClose(doc.id);
-                    }}
-                  >
-                    <X size={14} />
-                  </button>
+                <div className={`file-tab${selected ? " current" : ""}${editing ? " editing" : ""}`} key={doc.id}>
+                  {editing ? (
+                    <>
+                      <TabIcon doc={doc} />
+                      <RenameInput
+                        name={name}
+                        ariaLabel="Tab filename"
+                        className="rename tab-rename"
+                        onChange={(stem) => onRename(doc.id, stem)}
+                        onDone={() => setEditingId(null)}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        className="tab-open"
+                        data-view
+                        aria-label={name}
+                        title={`${name} · Double-click to rename`}
+                        aria-current={selected ? "page" : undefined}
+                        tabIndex={selected ? 0 : -1}
+                        onClick={() => {
+                          haptic.tap();
+                          onSelect(doc.id);
+                        }}
+                        onDoubleClick={() => setEditingId(doc.id)}
+                      >
+                        <TabIcon doc={doc} />
+                        <span className="tab-name">
+                          <span className="truncate">{split ? name.slice(0, dot) : name}</span>
+                          {split && name.slice(dot)}
+                        </span>
+                      </button>
+                      <button
+                        className="tab-close"
+                        tabIndex={selected ? 0 : -1}
+                        aria-label={`Close ${name}`}
+                        title={`Close ${name}`}
+                        onClick={() => {
+                          haptic.tap();
+                          onClose(doc.id);
+                        }}
+                      >
+                        <X size={14} />
+                      </button>
+                    </>
+                  )}
                 </div>
               );
             })}
@@ -215,14 +237,17 @@ export function TopBar({
   onSelect,
   onAdd,
   onWrite,
+  onRename,
   onClose,
   light,
   toggleLight,
   onHelp,
 }: Props) {
-  const name = writing?.name ?? active?.file.name;
+  const name = writing?.name ?? (active ? tabName(active) : undefined);
   const working = !!(writing || active);
   const multi = !writing && docs.length > 1;
+  const editKey = writing ? `writing:${writing.id}` : active ? `doc:${active.id}` : null;
+  const [editingKey, setEditingKey] = useState<string | null>(null);
   const themeRef = useRef<HTMLButtonElement>(null);
 
   async function handleThemeToggle() {
@@ -276,13 +301,31 @@ export function TopBar({
             current={batch ? undefined : active?.id}
             onSelect={onSelect}
             onAll={onAll}
+            onRename={onRename}
             onClose={onClose}
           />
         ) : (
           <div className="file-nav">
-            <strong className="truncate" title={name}>
-              {name}
-            </strong>
+            {editingKey && editingKey === editKey && name ? (
+              <RenameInput
+                name={name}
+                ariaLabel="Tab filename"
+                className="rename tab-rename"
+                onChange={(stem) => {
+                  if (writing) writing.onRename(stem);
+                  else if (active) onRename(active.id, stem);
+                }}
+                onDone={() => setEditingKey(null)}
+              />
+            ) : (
+              <strong
+                className="truncate"
+                title={name ? `${name} · Double-click to rename` : undefined}
+                onDoubleClick={() => setEditingKey(editKey)}
+              >
+                {name}
+              </strong>
+            )}
             <button
               className="icon"
               aria-label="Close file"
