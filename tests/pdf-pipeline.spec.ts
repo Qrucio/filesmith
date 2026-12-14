@@ -13,6 +13,7 @@ import {
   interactivePdf,
   link,
   lockedPdf,
+  partialRedactionPdf,
   photo,
   profiledScan,
   title,
@@ -353,24 +354,58 @@ test("duplicated photos are stored once with enough pixels for the largest use",
   }
 });
 
-test("fill and add text even when the original fits, then check the actual edited PDF", async ({ page }) => {
+test("fill and add text inline with repositioning, then verify output by default", async ({ page }) => {
   await open(page, interactivePdf());
   await page.locator("#limit").fill("2 MB");
   await page.locator("#limit").press("Enter");
   await expect(button(page, "Download original")).toBeEnabled();
+  await expect(button(page, "Show original")).toBeDisabled();
   await button(page, "Fill forms").click();
   await page.getByLabel("Observer", { exact: true }).fill("Grace");
   await button(page, "Add text").click();
   await button(page, "Add text to page 1").press("Enter");
-  await page.getByLabel("Text", { exact: true }).fill("Reviewed");
-  await button(page, "Apply").click();
+  // Typing happens inline without opening a modal dialog.
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const inlineInput = page.locator(".pdf-inline-textarea");
+  await expect(inlineInput).toBeFocused();
+  await inlineInput.fill("Reviewed");
+  // Reposition the active inline box via its drag handle.
+  const moveHandle = button(page, "Move text box");
+  const handleBox = (await moveHandle.boundingBox())!;
+  const beforePos = (await inlineInput.boundingBox())!;
+  await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handleBox.x + 120, handleBox.y + 140, { steps: 5 });
+  await page.mouse.up();
+  const afterHandlePos = (await inlineInput.boundingBox())!;
+  expect(afterHandlePos.x).toBeGreaterThan(beforePos.x + 80);
+  expect(afterHandlePos.y).toBeGreaterThan(beforePos.y + 80);
+  await button(page, "Done editing text").click();
+  // Drag the placed text box directly on the page to move it again.
+  const placed = page.getByRole("button", { name: "Edit or move Reviewed" });
+  const placedBefore = (await placed.boundingBox())!;
+  await page.mouse.move(placedBefore.x + placedBefore.width / 2, placedBefore.y + placedBefore.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(placedBefore.x + placedBefore.width / 2 + 60, placedBefore.y + placedBefore.height / 2 + 50, {
+    steps: 5,
+  });
+  await page.mouse.up();
+  const placedAfter = (await placed.boundingBox())!;
+  expect(placedAfter.x).toBeGreaterThan(placedBefore.x + 30);
+  expect(placedAfter.y).toBeGreaterThan(placedBefore.y + 30);
+  // Read mode shows the output PDF by default without an extra Output toggle.
+  await button(page, "Read").click();
+  await expect(page.locator(".pdf-copy").filter({ hasText: "Reviewed" })).toBeVisible();
+  await expect(button(page, "Show original")).toBeEnabled();
+  await button(page, "Show original").click();
+  await expect(page.locator(".pdf-copy").filter({ hasText: "Reviewed" })).toHaveCount(0);
+  await button(page, "Show original").click();
+  await expect(page.locator(".pdf-copy").filter({ hasText: "Reviewed" })).toBeVisible();
   const pdf = await inspect(await download(page));
   expect(pdf.fields?.get("Observer")).toMatchObject([{ value: "Grace" }]);
   expect(pdf.text).toContain("Reviewed");
   expect(pdf.text).toContain(title);
   expect(pdf.annotations).toEqual(expect.arrayContaining([expect.objectContaining({ url: link })]));
-  await button(page, "Output").click();
-  await expect(page.locator(".pdf-copy").filter({ hasText: "Reviewed" })).toBeVisible();
 });
 
 test("edit a PDF text run and undo or redo the replacement", async ({ page }) => {
@@ -399,6 +434,10 @@ test("redaction permanently masks pixels and discards the source, fields and lin
   await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.15, { steps: 5 });
   await page.mouse.up();
   await expect(page.locator(".pdf-blackout")).toHaveCount(1);
+  // Returning to Read mode shows the flattened redacted output by default with no selectable text.
+  await button(page, "Read").click();
+  await expect(page.locator(".pdf-blackout")).toHaveCount(0);
+  await expect(page.locator(".pdf-copy")).toHaveCount(0);
   await page.locator("#limit").fill("3 MB");
   await page.locator("#limit").press("Enter");
   const data = await download(page);
@@ -429,6 +468,62 @@ test("redaction permanently masks pixels and discards the source, fields and lin
   }
 });
 
+test("redacting one page leaves other pages, their text, links and forms intact", async ({ page }) => {
+  await open(page, partialRedactionPdf());
+  const scroll = page.getByLabel("PDF pages");
+  await button(page, "Fill forms").click();
+  await scroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await page.getByLabel("Reviewer", { exact: true }).fill("Grace");
+  await scroll.evaluate((el) => (el.scrollTop = 0));
+  await button(page, "Redact").click();
+  const mask = page.getByLabel("Redact page 1", { exact: true });
+  await expect(mask).toBeVisible();
+  const box = (await mask.boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.04, box.y + box.height * 0.05);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.16, { steps: 5 });
+  await page.mouse.up();
+  await button(page, "Read").click();
+  await expect(page.locator('[data-page="1"] .pdf-copy')).toHaveCount(0);
+  await page.getByLabel("PDF pages").evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await expect(page.locator('[data-page="2"] .pdf-copy').filter({ hasText: "Public summary" })).toBeVisible();
+
+  const data = await download(page);
+  expect(data.includes(photo)).toBe(false);
+  expect(data.includes(Buffer.from("CONFIDENTIAL"))).toBe(false);
+  expect(data.includes(Buffer.from("TOP-SECRET-KEY"))).toBe(false);
+  expect(data.includes(Buffer.from("https://example.org/secret"))).toBe(false);
+
+  const task = getDocument({
+    data: new Uint8Array(data),
+    standardFontDataUrl: process.cwd() + "/node_modules/pdfjs-dist/standard_fonts/",
+  });
+  try {
+    const pdf = await task.promise;
+    expect(pdf.numPages).toBe(2);
+    const p1 = await pdf.getPage(1);
+    const p2 = await pdf.getPage(2);
+    expect((await p1.getTextContent()).items).toEqual([]);
+    expect(await p1.getAnnotations()).toEqual([]);
+    expect((await p1.getOperatorList()).fnArray).toContain(OPS.paintImageXObject);
+
+    const p2Text = (await p2.getTextContent()).items.map((item) => ("str" in item ? item.str : ""));
+    expect(p2Text).toContain("Public summary");
+    expect((await p2.getOperatorList()).fnArray).not.toContain(OPS.paintImageXObject);
+    expect(await p2.getAnnotations()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ subtype: "Link", url: "https://example.org/public" }),
+        expect.objectContaining({ subtype: "Widget", fieldName: "Reviewer", fieldValue: "Grace" }),
+      ]),
+    );
+    const fields = await pdf.getFieldObjects();
+    expect(fields?.has("SecretKey")).toBe(false);
+    expect(fields?.get("Reviewer")).toMatchObject([{ value: "Grace", editable: true }]);
+  } finally {
+    await task.destroy();
+  }
+});
+
 test("scroll through a document, jump by number, zoom and limit the mounted canvases", async ({ page }) => {
   await open(page, await readFile("public/samples/scan-pack.pdf"));
   const scroll = page.getByLabel("PDF pages");
@@ -446,18 +541,23 @@ test("scroll through a document, jump by number, zoom and limit the mounted canv
   await expect(page.locator('[data-page="4"] canvas')).toBeVisible();
 });
 
-test("Lossless is explicit and Output can be exited during processing", async ({ page }) => {
+test("Lossless is explicit and Show original toggles between output and original", async ({ page }) => {
   await open(page, interactivePdf());
-  await button(page, "Output").click();
+  await expect(button(page, "Show original")).toBeDisabled();
   await page.locator(".pdf-advanced summary").click();
   await button(page, "Lossless").click();
   const compress = button(page, "Compress");
   await expect(compress).toHaveAttribute("aria-pressed", "true");
   await expect(compress).toContainText("Lossless");
-  await button(page, "Output").click();
   await expect(button(page, "Read")).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".pdf-page canvas").first()).toBeVisible();
+  await expect(button(page, "Show original")).toBeEnabled();
+  await button(page, "Show original").click();
+  await expect(button(page, "Show original")).toHaveAttribute("aria-pressed", "true");
+  await button(page, "Show original").click();
+  await expect(button(page, "Show original")).toHaveAttribute("aria-pressed", "false");
   await compress.click();
   await expect(button(page, "Download original")).toBeEnabled();
   await expect(button(page, "Lossless")).toHaveAttribute("aria-pressed", "false");
+  await expect(button(page, "Show original")).toBeDisabled();
 });

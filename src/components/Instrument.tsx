@@ -96,7 +96,7 @@ function ResultSummary({ doc, onChange }: Pick<Props, "doc" | "onChange">) {
       </div>
       {saved && !blocked && (
         <div className="size-meter">
-          <i style={{ transform: `scaleX(${size / file.size})` }} />
+          <i style={{ transform: `scaleX(${Math.min(1, Math.max(0, size / Math.max(1, file.size)))})` }} />
         </div>
       )}
       <FormatChange doc={doc} onChange={onChange} />
@@ -125,7 +125,9 @@ function ResultSummary({ doc, onChange }: Pick<Props, "doc" | "onChange">) {
         <p>
           {doc.info?.pages} {doc.info?.pages === 1 ? "page" : "pages"} ·{" "}
           {doc.pdfEdits?.some((e) => e.type === "redact")
-            ? "Redacted · Image-only PDF"
+            ? result.pdfMode === "raster"
+              ? "Redacted · Image-only PDF"
+              : "Redacted PDF"
             : doc.pdfEdits?.length
               ? result.pdfMode === "raster"
                 ? "Edited · Image-only PDF"
@@ -265,11 +267,29 @@ interface Props {
   onRename: (stem: string) => void;
   multiple: boolean;
   onSave: () => void;
-  onCopy: () => void;
+  onCopy: () => Promise<boolean> | boolean | void;
   onRemove: () => void;
 }
 
 export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, onRemove }: Props) {
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number>(0);
+
+  useEffect(() => {
+    window.clearTimeout(copyTimer.current);
+    setCopied(false);
+  }, [doc.id, doc.revision]);
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+
+  async function handleCopy() {
+    const ok = await onCopy();
+    if (!ok) return;
+    setCopied(true);
+    window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopied(false), 1300);
+  }
+
   return (
     <aside className="inspector">
       <div className="inspector-body">
@@ -345,10 +365,11 @@ export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, 
             <button
               className="secondary"
               title="Copy output image as PNG"
-              onClick={onCopy}
+              data-copied={copied || undefined}
+              onClick={() => void handleCopy()}
               disabled={!doc.result || !!doc.result.blockedReason}
             >
-              <Copy />
+              {copied ? <Check /> : <Copy />}
               Copy
             </button>
           )}

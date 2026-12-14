@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
-import { ArrowLeftRight, FileWarning, LoaderCircle, Maximize2, RotateCcw, ScanSearch } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { ArrowLeftRight, Eye, FileWarning, LoaderCircle, Maximize2, RotateCcw, ScanSearch } from "lucide-react";
 import type { Doc } from "../lib/types";
 import { outputFormat, sourceLabel } from "../lib/conversion";
 import { formatLabel } from "../lib/format";
@@ -17,26 +17,31 @@ interface Props {
 function useUrl(blob?: Blob) {
   const [entry, setEntry] = useState<{ blob: Blob; url: string }>();
   useLayoutEffect(() => {
-    if (!blob) return;
+    if (!blob) {
+      setEntry(undefined);
+      return;
+    }
     const next = URL.createObjectURL(blob);
     queueMicrotask(() => setEntry({ blob, url: next }));
-    return () => URL.revokeObjectURL(next);
+    return () => {
+      window.setTimeout(() => URL.revokeObjectURL(next), 1000);
+    };
   }, [blob]);
-  return entry && entry.blob === blob ? entry.url : undefined;
+  return blob ? entry?.url : undefined;
 }
 
-const modes = ["Original", "Compare", "Output", "Difference"] as const;
+const modes = ["Output", "Compare", "Difference"] as const;
+type ViewMode = (typeof modes)[number] | "Original";
 
 export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
-  const [mode, setMode] = useState<(typeof modes)[number]>("Compare");
-  const [split, setSplit] = useState(50);
-  const [draggingSplit, setDraggingSplit] = useState(false);
+  const [mode, setMode] = useState<ViewMode>("Output");
   const [peeking, setPeeking] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [zoomPct, setZoomPct] = useState(100);
   const [panning, setPanning] = useState(false);
   const [box, setBox] = useState({ w: 0, h: 0 });
-  const pointer = useRef({ x: 0.5, y: 0.5 });
+  const [loaded, setLoaded] = useState(0);
+  const [lastOutput, setLastOutput] = useState<Blob>();
   const touchMode = useRef(false);
   const splitZone = useRef<"center" | "min" | "max" | null>("center");
   const tapState = useRef<{
@@ -51,17 +56,31 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
   const txRef = useRef<ZoomTransform>({ scale: 1, x: 0, y: 0 });
   const suppressClick = useRef(false);
   const peekTimer = useRef(0);
-  const raf = useRef(0);
   const stage = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const source = useRef<HTMLImageElement>(null);
   const output = useRef<HTMLImageElement>(null);
+  const outputLayer = useRef<HTMLDivElement>(null);
+  const splitLine = useRef<HTMLDivElement>(null);
+  const leftBadge = useRef<HTMLSpanElement>(null);
+  const rightBadge = useRef<HTMLSpanElement>(null);
   const lens = useRef<HTMLCanvasElement>(null);
+  const splitValue = useRef(50);
+  const pointerValue = useRef({ x: 0.5, y: 0.5 });
+  const wipeRaf = useRef(0);
+  const loupeRaf = useRef(0);
   const { result, info } = doc;
   const frame = info;
+
+  useLayoutEffect(() => {
+    if (doc.error || result?.original) setLastOutput(undefined);
+    else if (result?.blob) setLastOutput(result.blob);
+  }, [doc.error, result]);
+
+  const activeAfterBlob = result ? (result.original ? undefined : result.blob) : doc.error ? undefined : lastOutput;
   const before = useUrl(info ? doc.file : undefined);
-  const after = useUrl(!result?.original ? result?.blob : undefined);
-  const current = after ? (diff ? "Difference" : mode) : "Original";
+  const after = useUrl(activeAfterBlob);
+  const current = after ? (diff ? "Difference" : mode) : "Output";
   const compare = current === "Compare";
   const magnify = loupe && !!after && current !== "Difference";
   const zoomed = !magnify && zoomPct > 102;
@@ -73,24 +92,35 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
   const height = (frame?.height ?? 0) * scale;
   const failed = doc.error && !info;
 
-  useLayoutEffect(() => {
-    const resize = new ResizeObserver(([entry]) =>
-      setBox({ w: entry.contentRect.width, h: entry.contentRect.height }),
-    );
-    resize.observe(stage.current!);
-    return () => resize.disconnect();
-  }, []);
+  const paintWipe = useCallback(
+    (pct: number) => {
+      if (outputLayer.current) {
+        outputLayer.current.style.clipPath = compare ? `inset(-1px -1px -1px ${pct}%)` : "";
+      }
+      if (splitLine.current) {
+        splitLine.current.style.transform = `translateX(${(pct / 100) * width}px)`;
+      }
+      if (leftBadge.current) {
+        leftBadge.current.style.opacity = String(Math.max(0, Math.min(1, (pct - 22) / 4)));
+      }
+      if (rightBadge.current) {
+        rightBadge.current.style.opacity = String(Math.max(0, Math.min(1, (78 - pct) / 4)));
+      }
+    },
+    [compare, width],
+  );
 
-  const paintRef = useRef<() => void>(() => {});
-  const paintLens = () => {
+  const paintLoupe = useCallback(() => {
     const a = source.current,
       b = output.current,
       canvas = lens.current;
-    if (!canvas || !width || !height) return;
-    canvas.style.left = Math.max(0, Math.min(width - 178, pointer.current.x * width - 89)) + "px";
+    if (!canvas || !info) return;
+    const { x, y } = pointerValue.current;
+    const lx = Math.max(0, Math.min(width - 178, x * width - 89));
     const yOffset = touchMode.current ? 135 : 89;
-    canvas.style.top = Math.max(0, Math.min(height - 178, pointer.current.y * height - yOffset)) + "px";
-    if (!a?.naturalWidth || !b?.naturalWidth || !info) return;
+    const ly = Math.max(0, Math.min(height - 178, y * height - yOffset));
+    canvas.style.transform = `translate(${lx}px, ${ly}px)`;
+    if (!a?.naturalWidth || !b?.naturalWidth) return;
     const ctx = canvas.getContext("2d")!;
     const r = canvas.width / 2;
     ctx.fillStyle = "#777";
@@ -103,24 +133,28 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
       ctx.clip();
       const w = info.width * zoom;
       const h = info.height * zoom;
-      ctx.drawImage(
-        img,
-        Math.round(r - pointer.current.x * w),
-        Math.round(r - pointer.current.y * h),
-        w,
-        h,
-      );
+      ctx.drawImage(img, Math.round(r - x * w), Math.round(r - y * h), w, h);
       ctx.restore();
     }
     ctx.fillStyle = "white";
     ctx.fillRect(r, 0, 1, r * 2);
-  };
+  }, [height, info, scale, width]);
+
   useLayoutEffect(() => {
-    paintRef.current = paintLens;
-  });
+    const resize = new ResizeObserver(([entry]) =>
+      setBox({ w: entry.contentRect.width, h: entry.contentRect.height }),
+    );
+    resize.observe(stage.current!);
+    return () => {
+      resize.disconnect();
+      cancelAnimationFrame(wipeRaf.current);
+      cancelAnimationFrame(loupeRaf.current);
+    };
+  }, []);
+
   useLayoutEffect(() => {
-    paintRef.current();
-  }, [magnify, info, scale, width, height]);
+    paintWipe(splitValue.current);
+  }, [paintWipe]);
 
   const applyTransform = (x: number, y: number, nextScale: number, animate: boolean) => {
     txRef.current = { x, y, scale: nextScale };
@@ -227,17 +261,8 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
   }, []);
 
   useEffect(() => {
-    if (!magnify && raf.current) {
-      cancelAnimationFrame(raf.current);
-      raf.current = 0;
-    }
-    return () => {
-      if (raf.current) {
-        cancelAnimationFrame(raf.current);
-        raf.current = 0;
-      }
-    };
-  }, [magnify]);
+    if (magnify) paintLoupe();
+  }, [magnify, loaded, paintLoupe]);
 
   const stopPeek = () => {
     if (peekTimer.current) {
@@ -279,7 +304,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
     if (!width || !height) return;
     touchMode.current = e.pointerType === "touch";
     const rect = e.currentTarget.getBoundingClientRect();
-    pointer.current = {
+    pointerValue.current = {
       x: Math.max(0, Math.min(1, (e.clientX - rect.left) / width)),
       y: Math.max(0, Math.min(1, (e.clientY - rect.top) / height)),
     };
@@ -292,7 +317,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
           {modes.map((m) => (
             <button
               key={m}
-              disabled={!after && m !== "Original"}
+              disabled={!after && m !== "Output"}
               aria-pressed={current === m}
               onClick={() => {
                 if (current !== m) haptic.tap();
@@ -304,7 +329,22 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
             </button>
           ))}
         </div>
-        <div className="view-actions">
+        <div className="view-tools-right">
+          <button
+            className="quiet show-original"
+            aria-label="Show original"
+            title="Show original image"
+            aria-pressed={current === "Original"}
+            disabled={!after}
+            onClick={() => {
+              haptic.tap();
+              stopPeek();
+              setMode(current === "Original" ? "Output" : "Original");
+            }}
+          >
+            <Eye size={16} />
+            <span>Show original</span>
+          </button>
           <button
             className="icon"
             title="Expand preview"
@@ -341,7 +381,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
         ) : (
           <div
             ref={frameRef}
-            className={`frame ${display.toLowerCase()}${canPeek ? " peekable" : ""}${!magnify && !compare ? " expandable" : ""}${zoomed ? " zoomed" : ""}${panning ? " panning" : ""}`}
+            className={`frame ${display.toLowerCase()}${after ? " has-output" : ""}${canPeek ? " peekable" : ""}${!magnify && !compare ? " expandable" : ""}${zoomed ? " zoomed" : ""}${panning ? " panning" : ""}`}
             style={{ width, height, touchAction: magnify ? "none" : undefined }}
             onContextMenu={(e) => {
               if (canPeek || isPeeking) e.preventDefault();
@@ -356,7 +396,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
                   }
                 }
                 updatePointer(e);
-                paintRef.current();
+                paintLoupe();
                 return;
               }
               if (compare) return;
@@ -392,10 +432,10 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
             onPointerMove={(e) => {
               if (magnify && width && height) {
                 updatePointer(e);
-                if (!raf.current) {
-                  raf.current = requestAnimationFrame(() => {
-                    raf.current = 0;
-                    paintRef.current();
+                if (!loupeRaf.current) {
+                  loupeRaf.current = requestAnimationFrame(() => {
+                    loupeRaf.current = 0;
+                    paintLoupe();
                   });
                 }
                 return;
@@ -456,62 +496,70 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
                 ref={source}
                 src={before}
                 alt="Original"
-                onLoad={() => paintRef.current()}
+                onLoad={() => setLoaded((v) => v + 1)}
                 draggable={false}
               />
             </div>
             {after && (
               <div
+                ref={outputLayer}
                 className="layer output"
-                style={{ clipPath: compare ? `inset(-1px -1px -1px ${split}%)` : undefined }}
+                style={{ clipPath: compare ? `inset(-1px -1px -1px ${splitValue.current}%)` : undefined }}
               >
                 <img
                   ref={output}
                   src={after}
                   alt="Converted output"
-                  onLoad={() => paintRef.current()}
+                  onLoad={() => setLoaded((v) => v + 1)}
                   draggable={false}
                 />
               </div>
             )}
             {compare && (
               <>
-                {split > 24 && <span className="badge left">Original</span>}
-                {split < 76 && <span className="badge right">Output</span>}
-                <div className="split" style={{ left: `${split}%` }}>
-                  <ArrowLeftRight
-                    style={{
-                      transform: draggingSplit ? "translate(-50%, -50%) scale(1.12)" : undefined,
-                      transition: "transform 140ms cubic-bezier(0.23, 1, 0.32, 1)",
-                    }}
-                  />
+                <span ref={leftBadge} className="badge left" aria-hidden="true">
+                  Original
+                </span>
+                <span ref={rightBadge} className="badge right" aria-hidden="true">
+                  Output
+                </span>
+                <div
+                  ref={splitLine}
+                  className="split"
+                  style={{ transform: `translateX(${(splitValue.current / 100) * width}px)` }}
+                >
+                  <ArrowLeftRight />
                 </div>
                 <input
                   type="range"
                   min="0"
                   max="100"
                   step="0.1"
-                  value={split}
+                  defaultValue={50}
                   style={{ touchAction: magnify ? "none" : undefined }}
                   aria-label="Compare original with output"
                   onPointerDown={() => {
-                    setDraggingSplit(true);
+                    const cur = splitValue.current;
                     splitZone.current =
-                      split <= 0 ? "min" : split >= 100 ? "max" : Math.abs(split - 50) <= 1.5 ? "center" : null;
+                      cur <= 0 ? "min" : cur >= 100 ? "max" : Math.abs(cur - 50) <= 1.5 ? "center" : null;
                   }}
-                  onPointerUp={() => setDraggingSplit(false)}
-                  onPointerCancel={() => setDraggingSplit(false)}
-                  onLostPointerCapture={() => setDraggingSplit(false)}
                   onChange={(e) => {
-                    const next = Number(e.target.value);
-                    const crossedCenter = (split < 50 && next >= 50) || (split > 50 && next <= 50);
+                    const prev = splitValue.current;
+                    const next = Number(e.currentTarget.value);
+                    const crossedCenter = (prev < 50 && next >= 50) || (prev > 50 && next <= 50);
                     const zone =
                       next <= 0 ? "min" : next >= 100 ? "max" : Math.abs(next - 50) <= 1.5 ? "center" : null;
                     if ((zone && zone !== splitZone.current) || (crossedCenter && splitZone.current !== "center")) {
                       haptic.snap();
                     }
                     splitZone.current = zone;
-                    setSplit(next);
+                    splitValue.current = next;
+                    if (!wipeRaf.current) {
+                      wipeRaf.current = requestAnimationFrame(() => {
+                        wipeRaf.current = 0;
+                        paintWipe(splitValue.current);
+                      });
+                    }
                   }}
                 />
               </>

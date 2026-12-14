@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import {
   AudioLines,
   Film,
@@ -214,6 +215,47 @@ export function TopBar({
   toggleLight,
   onHelp,
 }: Props) {
+  const themeRef = useRef<HTMLButtonElement>(null);
+
+  async function handleThemeToggle() {
+    const button = themeRef.current;
+    if (
+      !button ||
+      typeof document.startViewTransition !== "function" ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      toggleLight();
+      return;
+    }
+    const { top, left, width, height } = button.getBoundingClientRect();
+    const x = left + width / 2;
+    const y = top + height / 2;
+    const maxRadius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y),
+    );
+    let toggled = false;
+    try {
+      const transition = document.startViewTransition(() => {
+        toggled = true;
+        flushSync(() => toggleLight());
+      });
+      await transition.ready;
+      document.documentElement.animate(
+        {
+          clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${maxRadius}px at ${x}px ${y}px)`],
+        },
+        {
+          duration: 420,
+          easing: "cubic-bezier(0.23, 1, 0.32, 1)",
+          pseudoElement: "::view-transition-new(root)",
+        },
+      );
+    } catch {
+      if (!toggled) toggleLight();
+    }
+  }
+
   return (
     <header className={active ? (docs.length > 1 ? "working multi" : "working") : ""}>
       <div className="brand">
@@ -274,15 +316,13 @@ export function TopBar({
         </button>
         <span className="divider" />
         <button
-          className="icon"
-          onClick={() => {
-            haptic.tap();
-            toggleLight();
-          }}
+          ref={themeRef}
+          className="icon theme-toggle"
+          onClick={() => void handleThemeToggle()}
           title={light ? "Use dark theme" : "Use light theme"}
           aria-label={light ? "Use dark theme" : "Use light theme"}
         >
-          {light ? <Moon size={18} /> : <Sun size={19} />}
+          {light ? <Moon key="moon" size={18} /> : <Sun key="sun" size={18} />}
         </button>
       </nav>
     </header>
