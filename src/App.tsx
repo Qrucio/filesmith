@@ -117,7 +117,7 @@ export default function App() {
     const params = new URLSearchParams(location.search);
     if (!params.has("demo")) return;
     const controller = new AbortController();
-    const names = ["fjord-export.png", "ridge-camera.jpg", "scan-pack.pdf", "photo-1018.jpg"];
+    const names = ["fjord-export.png", "ridge-clip.mp4", "afterglow.flac", "scan-pack.pdf"];
     const timer = window.setTimeout(
       () =>
         loadDemo(

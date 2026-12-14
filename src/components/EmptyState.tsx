@@ -1,8 +1,8 @@
-import { ArrowUpRight, Layers, Plus, ShieldCheck } from "lucide-react";
+import { ArrowUpRight, Layers, Play, Plus, ShieldCheck } from "lucide-react";
 
 const samples = [
   { name: "fjord-export.png", preview: "fjord", details: "12.6 MB", type: "PNG" },
-  { name: "ridge-camera.jpg", preview: "ridge", details: "5.43 MB", type: "JPEG" },
+  { name: "ridge-clip.mp4", preview: "ridge", details: "2.69 MB", type: "MP4" },
   { name: "afterglow.flac", preview: "audio", details: "476 KB", type: "FLAC" },
   { name: "scan-pack.pdf", preview: "scan", details: "1.28 MB", type: "PDF" },
 ];
@@ -117,6 +117,11 @@ export function EmptyState({ onOpen, onSample, loading, dragging, mod }: Props) 
                     {[4, 8, 15, 24, 13, 8, 18, 29, 21, 10, 6, 13, 20, 11, 5].map((h, i) => (
                       <i key={i} style={{ height: h }} />
                     ))}
+                  </span>
+                ) : s.type === "MP4" ? (
+                  <span className="sample-video" aria-hidden="true">
+                    <img src={`/samples/${s.preview}.webp`} alt="" />
+                    <Play size={14} fill="currentColor" />
                   </span>
                 ) : (
                   <img src={`/samples/${s.preview}.webp`} alt="" />

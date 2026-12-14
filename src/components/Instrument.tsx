@@ -22,14 +22,14 @@ function ResultSummary({ doc }: { doc: Doc }) {
     return (
       <div className="result failure" role="alert">
         <AlertTriangle />
-        {error}
+        <span>{error}</span>
       </div>
     );
   if (!result)
     return (
       <div className="result busy" role="status">
         <LoaderCircle className="spin" size={20} />
-        {doc.progress || (doc.info ? "Updating…" : "Reading file…")}
+        <span>{doc.progress || (doc.info ? "Updating…" : "Reading file…")}</span>
       </div>
     );
   const size = result.blockedBytes ?? result.blob.size;
@@ -39,15 +39,8 @@ function ResultSummary({ doc }: { doc: Doc }) {
   const changedFormat =
     doc.kind !== "pdf" &&
     format !== (doc.info?.video?.format ?? doc.info?.audio?.format ?? doc.info?.sourceFormat);
-  const converted = doc.kind === "image" && !result.original && !result.originalSamples;
-  const reducedDepth = converted && (doc.info?.bitDepth ?? 0) > 8;
-  const resizeNote =
-    result.resizeReason &&
-    {
-      webp: "Resized to WebP’s 16,383 px maximum.",
-      canvas: "Resized to fit browser canvas limits.",
-      limit: "Resized to meet the limit.",
-    }[result.resizeReason];
+  const reducedDepth =
+    doc.kind === "image" && !result.original && !result.originalSamples && (doc.info?.bitDepth ?? 0) > 8;
   return (
     <div className="result" role="status">
       <div className="line">
@@ -60,10 +53,10 @@ function ResultSummary({ doc }: { doc: Doc }) {
           )}
           <strong title={`${size.toLocaleString()} bytes`}>{bytes(size)}</strong>
         </div>
-        {saved ? (
+        {blocked ? (
+          <span className="bad">Over limit</span>
+        ) : saved ? (
           <span className="good">{change(file.size, size)}</span>
-        ) : blocked ? (
-          <span className="bad">{size === file.size ? "Unchanged" : change(file.size, size)}</span>
         ) : (
           <span className="result-state">
             {result.original
@@ -74,34 +67,31 @@ function ResultSummary({ doc }: { doc: Doc }) {
           </span>
         )}
       </div>
-      {saved && (
+      {saved && !blocked && (
         <div className="size-meter">
           <i style={{ transform: `scaleX(${size / file.size})` }} />
         </div>
       )}
-      {blocked && (
+      {blocked ? (
         <p className="failure" role="alert">
           <AlertTriangle size={16} />
           <span>{blocked}</span>
         </p>
-      )}
-      {result.original ? (
+      ) : result.original ? (
         <p>
           {result.pdfNote ||
-            (blocked
-              ? "Couldn’t reduce further at these settings."
-              : preferences.ceiling
-                ? "Already within the limit."
-                : !preferences.compress &&
-                    !preferences.reencode &&
-                    !preferences.video?.kbps &&
-                    !preferences.video?.quality &&
-                    !preferences.pdfMode &&
-                    !preferences.quality &&
-                    !preferences.pdfQuality &&
-                    !preferences.bitrate
-                  ? "Compression is off. Click Compress or set a size limit."
-                  : "No size savings at these settings.")}
+            (preferences.ceiling
+              ? "Already within the limit."
+              : !preferences.compress &&
+                  !preferences.reencode &&
+                  !preferences.video?.kbps &&
+                  !preferences.video?.quality &&
+                  !preferences.pdfMode &&
+                  !preferences.quality &&
+                  !preferences.pdfQuality &&
+                  !preferences.bitrate
+                ? "Compression is off. Click Compress or set a size limit."
+                : "No size savings at these settings.")}
           {doc.info?.sourceFormat === "webp" && !preferences.format && " Select PNG to convert this WebP."}
         </p>
       ) : result.video ? (
@@ -129,6 +119,7 @@ function ResultSummary({ doc }: { doc: Doc }) {
                 : result.imagesOptimized
                   ? `${result.imagesOptimized} ${result.imagesOptimized === 1 ? "image" : "images"} optimized`
                   : "Lossless compression"}
+          {result.pdfNote && ` · ${result.pdfNote}`}
         </p>
       ) : (
         <p>
@@ -143,17 +134,6 @@ function ResultSummary({ doc }: { doc: Doc }) {
                   : "Lossless encoding"
                 : `${Math.round(result.quality! * 100)}% quality`}
         </p>
-      )}
-      {!result.original && result.pdfNote && <p>{result.pdfNote}</p>}
-      {resizeNote && <p className="warning">{resizeNote}</p>}
-      {(reducedDepth || (converted && doc.info?.hasProfile)) && (
-        <p className="warning">
-          {reducedDepth && `Converted from ${doc.info?.bitDepth}-bit to 8-bit. `}
-          {doc.info?.hasProfile && "Converted to sRGB. The original color profile is omitted."}
-        </p>
-      )}
-      {result.verdict === "artifacted" && (
-        <p className="warning">Fine details may be lost. Check the magnifier before saving.</p>
       )}
     </div>
   );

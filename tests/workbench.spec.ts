@@ -205,7 +205,7 @@ test("mobile layout, pasted files, rapid edits, cancellation and a new session",
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   await fits();
   await page.evaluate(async () => {
-    const blob = await (await fetch("/samples/ridge-camera.jpg")).blob();
+    const blob = await (await fetch("/samples/photo-1018.jpg")).blob();
     const transfer = new DataTransfer();
     transfer.items.add(new File([blob], "sample.jpg", { type: blob.type }));
     const event = new Event("paste", { cancelable: true });
@@ -329,4 +329,55 @@ test("size units follow the dropdown, typed suffixes and slider in single and ba
     await expect(input).toHaveValue("");
     await expect(slider).toHaveValue("100");
   }
+});
+
+test("result summary stays fixed in height and hides warning clutter when blocked", async ({ page }) => {
+  await page.goto("/?demo=1");
+  await expect(button(page, "Download original")).toBeEnabled();
+  const controlsTop = () => page.locator(".controls").evaluate((el) => el.getBoundingClientRect().top);
+  const idleTop = await controlsTop();
+
+  await button(page, "Compress").click();
+  await expect(button(page, "Download")).toBeEnabled();
+  await expect(page.locator(".result .size-meter")).toHaveCount(1);
+  expect(await controlsTop()).toBe(idleTop);
+
+  await field(page, "Size limit", "20 B");
+  const result = page.locator(".result");
+  await expect(result.getByRole("alert")).toBeVisible();
+  await expect(result).toContainText("Over limit");
+  await expect(result).not.toContainText("smaller");
+  await expect(result.locator(".size-meter")).toHaveCount(0);
+  await expect(result.locator(".warning")).toHaveCount(0);
+  expect(await controlsTop()).toBe(idleTop);
+});
+
+test("default PDF sample supports text editing, forms, redaction and smart compression, and home includes video", async ({
+  page,
+}) => {
+  await expect(page.getByText("ridge-clip.mp4")).toBeVisible();
+  await page.getByText("ridge-clip.mp4").click();
+  await expect(button(page, "Download original")).toBeEnabled({ timeout: 20000 });
+  await expect(page.getByText("1280 × 720 · H.264 · 30 fps")).toBeVisible();
+  await button(page, "Close file").click();
+
+  await page.getByText("scan-pack.pdf").click();
+  await expect(button(page, "Download original")).toBeEnabled();
+  await button(page, "Edit text").click();
+  await expect(page.locator(".pdf-run").first()).toBeVisible();
+  await expect(button(page, "Edit Form FS-104")).toBeVisible();
+  await button(page, "Fill forms").click();
+  await expect(page.getByLabel("Full name")).toHaveValue("Jordan Rivera");
+  await expect(page.getByLabel("Department")).toHaveValue("Field Survey");
+  await expect(page.getByLabel("Certify accuracy")).toBeChecked();
+  await page.getByLabel("Full name").fill("Taylor Brooks");
+  await expect(button(page, "Download")).toBeEnabled();
+  const out = await save(page);
+  const task = getDocument({ data: new Uint8Array(out.data) });
+  const pdf = await task.promise;
+  expect(pdf.numPages).toBe(9);
+  const annots = await (await pdf.getPage(1)).getAnnotations();
+  expect(annots.some((a) => a.fieldName === "Full name" && a.fieldValue === "Taylor Brooks")).toBe(true);
+  expect(annots.some((a) => a.url === "https://example.org/filing-instructions")).toBe(true);
+  await task.destroy();
 });

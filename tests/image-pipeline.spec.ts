@@ -109,7 +109,7 @@ test("16-bit PNG stays lossless and keeps the original channel depth", async ({ 
   expect((await samples(await save(page))).equals(await samples(source))).toBe(true);
   await page.locator("#edge").fill("210");
   await page.locator("#edge").press("Enter");
-  await expect(page.locator(".result")).toContainText("Converted from 16-bit to 8-bit");
+  await expect(page.locator(".result")).toContainText("8-bit PNG");
   expect(await sharp(await save(page)).metadata()).toMatchObject({ depth: "uchar", width: 210, height: 140 });
 });
 
@@ -202,9 +202,8 @@ test("P3 PNG retains its profile until converted and odd AVIF dimensions survive
   await button(page, "Compress").click();
   const png = await save(page);
   expect((await sharp(png).metadata()).icc).toEqual((await sharp(buffer).metadata()).icc);
-  await expect(page.locator(".result")).not.toContainText("sRGB");
   await button(page, "AVIF").click();
-  await expect(page.locator(".result")).toContainText("Converted to sRGB");
+  await expect(page.locator(".result")).toContainText("AVIF · 801 × 601 px");
   const out = await save(page);
   expect(await sharp(out).metadata()).toMatchObject({
     format: "heif",
@@ -225,9 +224,8 @@ test("48 MP rotated JPEG is scaled within the canvas budget and dimension locks 
     .toBuffer();
   await page.locator("input[type=file]").setInputFiles({ name: "camera.jpg", mimeType: "image/jpeg", buffer });
   await button(page, "Compress").click();
-  await expect(page.locator(".result")).toContainText("Resized to fit browser canvas limits.", {
-    timeout: 45000,
-  });
+  await expect(page.getByLabel("Allow resizing to fit")).toBeVisible({ timeout: 45000 });
+  await expect(page.locator(".result")).toContainText("JPEG · ");
   const downloaded = await save(page);
   const meta = await sharp(downloaded).metadata();
   expect(meta.width * meta.height).toBeLessThanOrEqual(16777216);
@@ -332,7 +330,6 @@ test("Auto keeps full resolution and alpha across strips of oversized 16-bit P3 
   await button(page, "Auto").click();
   await button(page, "Compress").click();
   await expect(page.locator(".result")).toContainText("PNG · 4101 × 4096 px", { timeout: 50000 });
-  await expect(page.locator(".result")).toContainText("Converted from 16-bit to 8-bit");
   await expect(page.locator(".result")).not.toContainText("Resized");
   const out = await save(page);
   expect(out.length).toBeLessThan(buffer.length);
@@ -340,6 +337,7 @@ test("Auto keeps full resolution and alpha across strips of oversized 16-bit P3 
     format: "png",
     width,
     height,
+    depth: "uchar",
     hasAlpha: true,
     isPalette: true,
   });
