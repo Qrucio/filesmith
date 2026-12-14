@@ -9,6 +9,9 @@ import {
   LoaderCircle,
   Maximize,
   Minus,
+  PanelLeft,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   Redo2,
   SquareDashed,
@@ -25,12 +28,15 @@ import { withPdf } from "../lib/pdf";
 import { haptic } from "../lib/haptics";
 import { useSheetDrag } from "../lib/sheetDrag";
 import { PdfPage, type ActiveText, type Draft, type Mode, type PageMetrics, type TextEdit } from "./PdfPage";
+import { PdfThumbs } from "./PdfThumbs";
 import "../styles/pdf-editor.css";
 
 interface Props {
   doc: Doc;
   edits: PdfEdit[];
   onEdit: (edits: PdfEdit[]) => void;
+  viewerOnly: boolean;
+  onViewerOnlyChange: (viewerOnly: boolean) => void;
 }
 
 const tools = [
@@ -298,9 +304,18 @@ function usePdfSlot(blob?: Blob) {
   return opened?.blob === blob ? opened : undefined;
 }
 
-function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: number; ratio: number }) {
+function DocumentView({
+  doc,
+  count,
+  ratio,
+  edits,
+  onEdit,
+  viewerOnly,
+  onViewerOnlyChange,
+}: Props & { count: number; ratio: number }) {
   const [mode, setMode] = useState<Mode>("Read");
   const [showOriginal, setShowOriginal] = useState(false);
+  const [showPages, setShowPages] = useState(() => count > 1 && matchMedia("(min-width: 761px)").matches);
   const [draft, setDraft] = useState<Draft>();
   const [activeText, setActiveText] = useState<ActiveText>();
   const [zoom, setZoom] = useState(1);
@@ -313,14 +328,20 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
   const [future, setFuture] = useState<PdfEdit[][]>([]);
   const scroll = useRef<HTMLDivElement>(null);
   const stack = useRef<HTMLDivElement>(null);
+  const currentRef = useRef(current);
+  useEffect(() => {
+    currentRef.current = current;
+  }, [current]);
+  const lastArea = useRef(0);
   const lastField = useRef<{ name: string; time: number } | undefined>(undefined);
   const outputBlob = doc.result?.blob && doc.result.blob !== doc.file ? doc.result.blob : undefined;
   if ((edits.length > 0 || doc.result?.original) && lastOutput) setLastOutput(undefined);
   else if (edits.length === 0 && outputBlob && lastOutput !== outputBlob) setLastOutput(outputBlob);
 
   const hasOutput = !!outputBlob || !!lastOutput || edits.length > 0;
-  const viewingOriginal = showOriginal && hasOutput;
-  const isRead = mode === "Read";
+  const effectiveMode: Mode = viewerOnly ? "Read" : mode;
+  const viewingOriginal = !viewerOnly && showOriginal && hasOutput;
+  const isRead = effectiveMode === "Read";
   const bakedBlob = isRead && !viewingOriginal ? (outputBlob ?? (edits.length === 0 ? lastOutput : undefined)) : undefined;
   const activeBlob = viewingOriginal ? doc.file : (bakedBlob ?? doc.file);
   const isBakedOutput = !!bakedBlob;
@@ -333,8 +354,8 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
     ? hasRedactions
       ? "Showing the original unredacted PDF."
       : "Showing the original PDF."
-    : mode !== "Read"
-      ? hints[mode]
+    : effectiveMode !== "Read"
+      ? hints[effectiveMode]
       : hasRedactions
         ? "Redacted pages are image-only; underlying text, links and forms on those pages are removed."
         : "";
@@ -402,6 +423,18 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
     if (!viewingOriginal) setMode("Read");
     setShowOriginal(!viewingOriginal);
   }
+  function enterViewerOnly() {
+    haptic.tap();
+    finishInline();
+    setDraft(undefined);
+    setShowOriginal(false);
+    setMode("Read");
+    onViewerOnlyChange(true);
+  }
+  function exitViewerOnly() {
+    haptic.tap();
+    onViewerOnlyChange(false);
+  }
   function undo() {
     if (activeText) {
       const hadUnsavedNew = activeText.index === undefined && activeText.text.trim().length > 0;
@@ -438,6 +471,7 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (
+        viewerOnly ||
         e.defaultPrevented ||
         document.querySelector("dialog[open]") ||
         (e.target instanceof HTMLElement && e.target.closest("input, textarea, select"))
@@ -471,7 +505,22 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
   }, []);
   useLayoutEffect(() => {
     const el = scroll.current!;
-    const resize = new ResizeObserver(() => setArea(el.clientWidth));
+    const resize = new ResizeObserver(() => {
+      const nextArea = el.clientWidth;
+      if (nextArea === lastArea.current) return;
+      if (lastArea.current > 0 && nextArea > 0 && !beforeZoom.current) {
+        const page = pageAt(currentRef.current);
+        if (page) {
+          beforeZoom.current = {
+            page: currentRef.current,
+            fraction: Math.max(0, (el.scrollTop + 16 - page.offsetTop) / Math.max(1, page.clientHeight)),
+          };
+        }
+      }
+      lastArea.current = nextArea;
+      setArea(nextArea);
+    });
+    lastArea.current = el.clientWidth;
     setArea(el.clientWidth);
     resize.observe(el);
     // Keep page placeholders for natural scroll height, with canvases only
@@ -536,179 +585,243 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
     if (!previous) return;
     const el = scroll.current!;
     const page = pageAt(previous.page);
-    el.scrollTop = page.offsetTop - 16 + previous.fraction * page.clientHeight;
-    el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
+    if (page) {
+      el.scrollTop = page.offsetTop - 16 + previous.fraction * page.clientHeight;
+      el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
+    }
     beforeZoom.current = undefined;
-  }, [zoom]);
+  }, [zoom, width]);
 
-  return (
-    <section className="pdf-editor" aria-label="PDF editor">
-      <div className="pdf-toolbar">
-        <div role="group" aria-label="PDF tools">
-          {tools.map(([name, Icon]) => (
-            <button
-              key={name}
-              aria-label={name}
-              title={name}
-              aria-pressed={!viewingOriginal && mode === name}
-              disabled={restricted && name !== "Read"}
-              onClick={() => {
-                if (mode !== name || viewingOriginal) haptic.tap();
-                switchMode(name);
-              }}
-            >
-              <Icon size={16} />
-              <span>
-                {name.split(" ")[0]}
-                {name.includes(" ") && <span className="pdf-label-detail"> {name.split(" ")[1]}</span>}
-              </span>
-            </button>
-          ))}
-        </div>
-        <div className="pdf-actions">
-          <button
-            className="icon"
-            title="Undo"
-            aria-label="Undo"
-            disabled={!edits.length && !past.length && !(activeText?.index === undefined && activeText?.text.trim())}
-            onClick={undo}
-          >
-            <Undo2 />
-          </button>
-          <button className="icon" title="Redo" aria-label="Redo" disabled={!future.length} onClick={redo}>
-            <Redo2 />
-          </button>
-          <button
-            className="quiet"
-            aria-label="Show original"
-            title="Show original PDF without edits or compression"
-            aria-pressed={viewingOriginal}
-            disabled={!viewingOriginal && !hasOutput}
-            onClick={() => {
-              haptic.tap();
-              toggleOriginal();
-            }}
-          >
-            <Eye size={16} />
-            <span>Show original</span>
-          </button>
-        </div>
-      </div>
-      <p className={mode === "Redact" || hasRedactions ? "pdf-hint sensitive" : "pdf-hint"}>{notice}</p>
-      <div
-        className="pdf-scroll"
-        ref={scroll}
-        onScroll={locate}
-        tabIndex={0}
-        aria-label="PDF pages"
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget) return;
-          if (e.key === " ") {
-            e.preventDefault();
-            e.currentTarget.scrollBy({ top: e.currentTarget.clientHeight * (e.shiftKey ? -0.9 : 0.9) });
-          }
-          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-            e.preventDefault();
-            e.currentTarget.scrollBy({ top: e.key === "ArrowUp" ? 48 * -1 : 48 });
-          }
+  const zoomControls = (
+    <div className="pdf-zoom">
+      <button
+        className="icon fit-page"
+        aria-label="Fit page"
+        title="Fit page"
+        onClick={() => {
+          haptic.tap();
+          const height = scroll.current!.clientHeight - 32;
+          magnify(Math.max(0.1, Math.min(1, height / (available * (metrics[current]?.ratio ?? ratio)))), true);
         }}
       >
-        <div className="pdf-stack" ref={stack} style={{ width }}>
-          {Array.from({ length: count }, (_, i) => {
-            const n = i + 1;
-            return (
-              <div
-                className="pdf-page"
-                key={n}
-                data-page={n}
-                aria-label={"Page " + n}
-                style={{ height: Math.max(1, Math.round(width * (metrics[n]?.ratio ?? ratio))) }}
-              >
-                {(visible.has(n) || activeText?.page === n) &&
-                  area > 0 &&
-                  (source?.pdf ? (
-                    <PdfPage
-                      key={n}
-                      pdf={source.pdf}
-                      number={n}
-                      width={width}
-                      mode={viewingOriginal ? "Read" : mode}
-                      hideOverlays={isBakedOutput || viewingOriginal}
-                      edits={edits}
-                      activeText={activeText}
-                      onStartInline={(next) => {
-                        setShowOriginal(false);
-                        setMode("Add text");
-                        setActiveText(next);
-                      }}
-                      onChangeInline={setActiveText}
-                      onCommitInline={() => finishInline()}
-                      onRemoveInline={removeInline}
-                      onMeasure={onMeasure}
-                      commit={commit}
-                      open={setDraft}
-                    />
-                  ) : source || doc.error ? (
-                    <span className="pdf-page-message">Preview unavailable</span>
-                  ) : (
-                    <LoaderCircle className="spin" />
-                  ))}
+        <Maximize />
+      </button>
+      <button
+        className="icon"
+        aria-label="Zoom out"
+        disabled={zoom <= 0.25}
+        onClick={() => {
+          haptic.tap();
+          magnify(Math.max(0.25, (Math.ceil(zoom * 4) - 1) / 4));
+        }}
+      >
+        <Minus />
+      </button>
+      <button
+        className="quiet"
+        aria-label="Fit width"
+        title="Fit width"
+        onClick={() => {
+          haptic.tap();
+          magnify(1);
+        }}
+      >
+        {zoom === 1 ? "Fit width" : Math.round(zoom * 100) + "%"}
+      </button>
+      <button
+        className="icon"
+        aria-label="Zoom in"
+        disabled={zoom >= 3}
+        onClick={() => {
+          haptic.tap();
+          magnify((Math.floor(zoom * 4) + 1) / 4);
+        }}
+      >
+        <Plus />
+      </button>
+    </div>
+  );
+
+  return (
+    <section className={viewerOnly ? "pdf-editor viewer-only" : "pdf-editor"} aria-label="PDF editor">
+      <div className={viewerOnly ? "pdf-toolbar viewer-only" : "pdf-toolbar"}>
+        <div className="pdf-toolbar-main">
+          <button
+            className="icon pdf-pages-toggle"
+            aria-label="Pages"
+            title={showPages ? "Hide pages" : "Show pages"}
+            aria-pressed={showPages}
+            onClick={() => {
+              haptic.tap();
+              setShowPages((v) => !v);
+            }}
+          >
+            <PanelLeft size={16} />
+          </button>
+          {!viewerOnly ? (
+            <>
+              <span className="pdf-toolbar-divider" aria-hidden="true" />
+              <div className="pdf-tools" role="group" aria-label="PDF tools">
+                {tools.map(([name, Icon]) => (
+                  <button
+                    key={name}
+                    aria-label={name}
+                    title={name}
+                    aria-pressed={!viewingOriginal && effectiveMode === name}
+                    disabled={restricted && name !== "Read"}
+                    onClick={() => {
+                      if (mode !== name || viewingOriginal) haptic.tap();
+                      switchMode(name);
+                    }}
+                  >
+                    <Icon size={16} />
+                    <span>
+                      {name.split(" ")[0]}
+                      {name.includes(" ") && <span className="pdf-label-detail"> {name.split(" ")[1]}</span>}
+                    </span>
+                  </button>
+                ))}
               </div>
-            );
-          })}
+            </>
+          ) : (
+            <strong className="pdf-viewer-title truncate" title={doc.file.name}>
+              {doc.file.name}
+            </strong>
+          )}
+        </div>
+        <div className="pdf-actions">
+          {!viewerOnly && (
+            <>
+              <button
+                className="icon"
+                title="Undo"
+                aria-label="Undo"
+                disabled={
+                  !edits.length && !past.length && !(activeText?.index === undefined && activeText?.text.trim())
+                }
+                onClick={undo}
+              >
+                <Undo2 />
+              </button>
+              <button className="icon" title="Redo" aria-label="Redo" disabled={!future.length} onClick={redo}>
+                <Redo2 />
+              </button>
+              <button
+                className="quiet pdf-show-original"
+                aria-label="Show original"
+                title="Show original PDF without edits or compression"
+                aria-pressed={viewingOriginal}
+                disabled={!viewingOriginal && !hasOutput}
+                onClick={() => {
+                  haptic.tap();
+                  toggleOriginal();
+                }}
+              >
+                <Eye size={16} />
+                <span>Show original</span>
+              </button>
+            </>
+          )}
+          <button
+            className="quiet pdf-viewer-toggle"
+            aria-label={viewerOnly ? "Show controls" : "Hide controls"}
+            title={viewerOnly ? "Show editing and compression controls" : "Use as PDF viewer without controls"}
+            onClick={viewerOnly ? exitViewerOnly : enterViewerOnly}
+          >
+            {viewerOnly ? <PanelRightOpen size={16} /> : <PanelRightClose size={16} />}
+            <span>{viewerOnly ? "Show controls" : "Hide controls"}</span>
+          </button>
         </div>
       </div>
-      <div className="pdf-footer">
+      {!viewerOnly && (
+        <p className={effectiveMode === "Redact" || hasRedactions ? "pdf-hint sensitive" : "pdf-hint"}>{notice}</p>
+      )}
+      <div className={showPages ? "pdf-body has-thumbs" : "pdf-body"}>
+        {showPages && (
+          <>
+            <div className="pdf-thumbs-backdrop" aria-hidden="true" onClick={() => setShowPages(false)} />
+            <PdfThumbs
+              pdf={source?.pdf}
+              count={count}
+              current={current}
+              ratio={ratio}
+              metrics={metrics}
+              edits={edits}
+              showUnbakedEdits={!isBakedOutput && !viewingOriginal}
+              onSelect={jump}
+              onMeasure={onMeasure}
+            />
+          </>
+        )}
+        <div
+          className="pdf-scroll"
+          ref={scroll}
+          onScroll={locate}
+          tabIndex={0}
+          aria-label="PDF pages"
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === " ") {
+              e.preventDefault();
+              e.currentTarget.scrollBy({ top: e.currentTarget.clientHeight * (e.shiftKey ? -0.9 : 0.9) });
+            }
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              e.currentTarget.scrollBy({ top: e.key === "ArrowUp" ? 48 * -1 : 48 });
+            }
+          }}
+        >
+          <div className="pdf-stack" ref={stack} style={{ width }}>
+            {Array.from({ length: count }, (_, i) => {
+              const n = i + 1;
+              return (
+                <div
+                  className="pdf-page"
+                  key={n}
+                  data-page={n}
+                  aria-label={"Page " + n}
+                  style={{ height: Math.max(1, Math.round(width * (metrics[n]?.ratio ?? ratio))) }}
+                >
+                  {(visible.has(n) || activeText?.page === n) &&
+                    area > 0 &&
+                    (source?.pdf ? (
+                      <PdfPage
+                        key={n}
+                        pdf={source.pdf}
+                        number={n}
+                        width={width}
+                        mode={viewingOriginal ? "Read" : effectiveMode}
+                        hideOverlays={isBakedOutput || viewingOriginal}
+                        edits={edits}
+                        activeText={viewerOnly ? undefined : activeText}
+                        onStartInline={(next) => {
+                          setShowOriginal(false);
+                          setMode("Add text");
+                          setActiveText(next);
+                        }}
+                        onChangeInline={setActiveText}
+                        onCommitInline={() => finishInline()}
+                        onRemoveInline={removeInline}
+                        onMeasure={onMeasure}
+                        commit={commit}
+                        open={setDraft}
+                      />
+                    ) : source || doc.error ? (
+                      <span className="pdf-page-message">Preview unavailable</span>
+                    ) : (
+                      <LoaderCircle className="spin" />
+                    ))}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+      <div className={viewerOnly ? "pdf-footer viewer-only" : "pdf-footer"}>
         <PageNumber current={current} count={count} jump={jump} />
-        <div className="pdf-zoom">
-          <button
-            className="icon fit-page"
-            aria-label="Fit page"
-            title="Fit page"
-            onClick={() => {
-              haptic.tap();
-              const height = scroll.current!.clientHeight - 32;
-              magnify(Math.max(0.1, Math.min(1, height / (available * (metrics[current]?.ratio ?? ratio)))), true);
-            }}
-          >
-            <Maximize />
-          </button>
-          <button
-            className="icon"
-            aria-label="Zoom out"
-            disabled={zoom <= 0.25}
-            onClick={() => {
-              haptic.tap();
-              magnify(Math.max(0.25, (Math.ceil(zoom * 4) - 1) / 4));
-            }}
-          >
-            <Minus />
-          </button>
-          <button
-            className="quiet"
-            aria-label="Fit width"
-            title="Fit width"
-            onClick={() => {
-              haptic.tap();
-              magnify(1);
-            }}
-          >
-            {zoom === 1 ? "Fit width" : Math.round(zoom * 100) + "%"}
-          </button>
-          <button
-            className="icon"
-            aria-label="Zoom in"
-            disabled={zoom >= 3}
-            onClick={() => {
-              haptic.tap();
-              magnify((Math.floor(zoom * 4) + 1) / 4);
-            }}
-          >
-            <Plus />
-          </button>
-        </div>
+        {zoomControls}
       </div>
-      {draft && (
+      {draft && !viewerOnly && (
         <TextDialog
           draft={draft}
           close={() => setDraft(undefined)}

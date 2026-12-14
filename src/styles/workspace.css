@@ -2,6 +2,11 @@
   flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) clamp(360px, 29vw, 424px);
   min-height: 0; height: calc(100dvh - 64px);
 }
+.workspace.pdf-viewer-only {
+  grid-template-columns: minmax(0, 1fr);
+  height: 100dvh;
+}
+.workspace.pdf-viewer-only > * { max-height: 100dvh; }
 .workspace > * { min-width: 0; max-height: calc(100dvh - 64px); }
 .workspace .good { color: var(--good); }
 .workspace .bad { color: var(--bad); }
@@ -343,6 +348,10 @@
     height: auto; display: block;
     padding-bottom: calc(132px + env(safe-area-inset-bottom, 0px));
     scroll-padding-bottom: 148px;
+  }
+  .workspace.pdf-viewer-only {
+    display: grid; height: 100dvh; min-height: 0;
+    padding-bottom: 0; scroll-padding-bottom: 0;
   }
   .workspace > * { max-height: none; }
   .viewer { padding: 0 20px; grid-template-rows: 60px clamp(210px, 35svh, 380px) 48px; }

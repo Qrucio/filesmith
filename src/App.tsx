@@ -103,6 +103,7 @@ export default function App() {
     useWorkbench();
   const text = useTextDrafts();
   const [focus, setFocus] = useState(false);
+  const [pdfViewerOnly, setPdfViewerOnly] = useState(() => new URLSearchParams(location.search).get("viewer") === "1");
   const [all, setAll] = useState(false);
   const [loupe, setLoupe] = useState(() => new URLSearchParams(location.search).get("loupe") === "1");
   const [diff, setDiff] = useState(false);
@@ -325,6 +326,11 @@ export default function App() {
       }
       if (key === "?") setHelp(true);
       if (!single) return;
+      if (key === "escape" && active.kind === "pdf" && pdfViewerOnly) {
+        e.preventDefault();
+        setPdfViewerOnly(false);
+        return;
+      }
       if (key === "escape" && docs.length > 1) setAll(true);
       if (key === "l" && !e.repeat && active.kind === "image") setLoupe((v) => !v);
       if (active.kind === "pdf" && target instanceof HTMLElement && target.closest(".workspace > section"))
@@ -449,7 +455,7 @@ export default function App() {
           onUpdate={update}
         />
       ) : (
-        <main className="workspace">
+        <main className={active.kind === "pdf" && pdfViewerOnly ? "workspace pdf-viewer-only" : "workspace"}>
           {active.kind === "video" ? (
             <Suspense fallback={<div className="stage">Opening video…</div>}>
               <VideoEditor
@@ -473,6 +479,8 @@ export default function App() {
                 doc={active}
                 edits={active.pdfEdits ?? emptyEdits}
                 onEdit={(pdfEdits) => edit(active.id, { pdfEdits })}
+                viewerOnly={pdfViewerOnly}
+                onViewerOnlyChange={setPdfViewerOnly}
               />
             </Suspense>
           ) : (
@@ -484,16 +492,18 @@ export default function App() {
               diff={diff}
             />
           )}
-          <Instrument
-            key={active.id}
-            doc={active}
-            onSave={() => save(active)}
-            onCopy={() => copy(active)}
-            onChange={(prefs) => update(active.id, prefs)}
-            onRename={(stem) => rename(active.id, stem)}
-            multiple={docs.length > 1}
-            onRemove={() => remove(active.id)}
-          />
+          {!(active.kind === "pdf" && pdfViewerOnly) && (
+            <Instrument
+              key={active.id}
+              doc={active}
+              onSave={() => save(active)}
+              onCopy={() => copy(active)}
+              onChange={(prefs) => update(active.id, prefs)}
+              onRename={(stem) => rename(active.id, stem)}
+              multiple={docs.length > 1}
+              onRemove={() => remove(active.id)}
+            />
+          )}
         </main>
       )}
     </>
@@ -501,7 +511,7 @@ export default function App() {
 
   return (
     <>
-      {!(text.open && focus) && (
+      {!(text.open && focus) && !(active?.kind === "pdf" && !batch && !text.open && pdfViewerOnly) && (
         <TopBar
           active={active}
           writing={text.open ? { name: filename(text.drafts[0]), close: closeText } : undefined}

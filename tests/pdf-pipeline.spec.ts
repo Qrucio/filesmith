@@ -561,3 +561,82 @@ test("Lossless is explicit and Show original toggles between output and original
   await expect(button(page, "Lossless")).toHaveAttribute("aria-pressed", "false");
   await expect(button(page, "Show original")).toBeDisabled();
 });
+
+test("pages thumbnail sidebar jumps between pages and toggles cleanly", async ({ page }) => {
+  await open(page, await readFile("public/samples/scan-pack.pdf"));
+  const thumbs = page.getByLabel("Page thumbnails", { exact: true });
+  await expect(thumbs).toBeVisible();
+  await expect(button(page, "Pages")).toHaveAttribute("aria-pressed", "true");
+  await expect(thumbs.locator(".pdf-thumb")).toHaveCount(9);
+  await expect(thumbs.locator(".pdf-thumb-frame img").first()).toBeVisible();
+  await expect(thumbs.getByRole("button", { name: "Page 1", exact: true })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+
+  const page4Thumb = thumbs.getByRole("button", { name: "Page 4", exact: true });
+  await page4Thumb.click();
+  await expect(page.getByText("Page 4 of 9")).toBeVisible();
+  await expect(page4Thumb).toHaveAttribute("aria-current", "page");
+  await expect(page.locator('.pdf-page[data-page="4"] canvas')).toBeVisible();
+
+  await page4Thumb.press("End");
+  await expect(page.getByText("Page 9 of 9")).toBeVisible();
+  await expect(thumbs.getByRole("button", { name: "Page 9", exact: true })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+
+  await button(page, "Pages").click();
+  await expect(thumbs).toBeHidden();
+  await expect(button(page, "Pages")).toHaveAttribute("aria-pressed", "false");
+
+  await button(page, "Pages").click();
+  await expect(thumbs).toBeVisible();
+});
+
+test("viewer-only mode hides editing and sidebar controls while keeping pages and zoom working", async ({
+  page,
+}) => {
+  await open(page, await readFile("public/samples/scan-pack.pdf"));
+  await expect(page.locator("header")).toBeVisible();
+  await expect(page.locator(".inspector")).toBeVisible();
+  await expect(page.locator(".pdf-toolbar .pdf-tools")).toBeVisible();
+
+  await page.locator(".pdf-toolbar").getByRole("button", { name: "Hide controls", exact: true }).click();
+  await expect(page.locator("header")).toHaveCount(0);
+  await expect(page.locator(".inspector")).toHaveCount(0);
+  await expect(page.locator(".pdf-toolbar .pdf-tools")).toHaveCount(0);
+  await expect(page.locator(".pdf-hint")).toHaveCount(0);
+  await expect(page.locator(".pdf-toolbar")).toContainText("notes.pdf");
+  await expect(page.locator(".workspace")).toHaveClass(/pdf-viewer-only/);
+  await expect(page.locator(".pdf-footer")).toBeVisible();
+
+  const thumbs = page.getByLabel("Page thumbnails", { exact: true });
+  await expect(thumbs).toBeVisible();
+  await thumbs.getByRole("button", { name: "Page 3", exact: true }).click();
+  await expect(page.getByText("Page 3 of 9")).toBeVisible();
+
+  await page.locator(".pdf-footer").getByRole("button", { name: "Zoom in", exact: true }).click();
+  await expect(page.locator(".pdf-footer").getByRole("button", { name: "Fit width", exact: true })).toHaveText("125%");
+
+  await button(page, "Pages").click();
+  await expect(thumbs).toBeHidden();
+
+  await page.locator(".pdf-toolbar").getByRole("button", { name: "Show controls", exact: true }).click();
+  await expect(page.locator("header")).toBeVisible();
+  await expect(page.locator(".inspector")).toBeVisible();
+  await expect(page.locator(".pdf-toolbar .pdf-tools")).toBeVisible();
+
+  await button(page, "Hide controls").click();
+  await expect(page.locator("header")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.locator("header")).toBeVisible();
+  await expect(page.locator(".inspector")).toBeVisible();
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  await button(page, "Hide controls").click();
+  await button(page, "Pages").click();
+  await expect(thumbs).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+});
