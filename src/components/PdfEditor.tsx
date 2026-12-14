@@ -8,10 +8,10 @@ import {
   FormInput,
   LoaderCircle,
   Maximize,
+  Maximize2,
+  Minimize2,
   Minus,
   PanelLeft,
-  PanelRightClose,
-  PanelRightOpen,
   Plus,
   Redo2,
   SquareDashed,
@@ -644,54 +644,31 @@ function DocumentView({
 
   return (
     <section className={viewerOnly ? "pdf-editor viewer-only" : "pdf-editor"} aria-label="PDF editor">
-      <div className={viewerOnly ? "pdf-toolbar viewer-only" : "pdf-toolbar"}>
-        <div className="pdf-toolbar-main">
-          <button
-            className="icon pdf-pages-toggle"
-            aria-label="Pages"
-            title={showPages ? "Hide pages" : "Show pages"}
-            aria-pressed={showPages}
-            onClick={() => {
-              haptic.tap();
-              setShowPages((v) => !v);
-            }}
-          >
-            <PanelLeft size={16} />
-          </button>
-          {!viewerOnly ? (
-            <>
-              <span className="pdf-toolbar-divider" aria-hidden="true" />
-              <div className="pdf-tools" role="group" aria-label="PDF tools">
-                {tools.map(([name, Icon]) => (
-                  <button
-                    key={name}
-                    aria-label={name}
-                    title={name}
-                    aria-pressed={!viewingOriginal && effectiveMode === name}
-                    disabled={restricted && name !== "Read"}
-                    onClick={() => {
-                      if (mode !== name || viewingOriginal) haptic.tap();
-                      switchMode(name);
-                    }}
-                  >
-                    <Icon size={16} />
-                    <span>
-                      {name.split(" ")[0]}
-                      {name.includes(" ") && <span className="pdf-label-detail"> {name.split(" ")[1]}</span>}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </>
-          ) : (
-            <strong className="pdf-viewer-title truncate" title={doc.file.name}>
-              {doc.file.name}
-            </strong>
-          )}
-        </div>
-        <div className="pdf-actions">
-          {!viewerOnly && (
-            <>
+      {!viewerOnly && (
+        <>
+          <div className="pdf-toolbar">
+            <div className="pdf-tools" role="group" aria-label="PDF tools">
+              {tools.map(([name, Icon]) => (
+                <button
+                  key={name}
+                  aria-label={name}
+                  title={name}
+                  aria-pressed={!viewingOriginal && effectiveMode === name}
+                  disabled={restricted && name !== "Read"}
+                  onClick={() => {
+                    if (mode !== name || viewingOriginal) haptic.tap();
+                    switchMode(name);
+                  }}
+                >
+                  <Icon size={16} />
+                  <span>
+                    {name.split(" ")[0]}
+                    {name.includes(" ") && <span className="pdf-label-detail"> {name.split(" ")[1]}</span>}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div className="pdf-actions">
               <button
                 className="icon"
                 title="Undo"
@@ -720,21 +697,10 @@ function DocumentView({
                 <Eye size={16} />
                 <span>Show original</span>
               </button>
-            </>
-          )}
-          <button
-            className="quiet pdf-viewer-toggle"
-            aria-label={viewerOnly ? "Show controls" : "Hide controls"}
-            title={viewerOnly ? "Show editing and compression controls" : "Use as PDF viewer without controls"}
-            onClick={viewerOnly ? exitViewerOnly : enterViewerOnly}
-          >
-            {viewerOnly ? <PanelRightOpen size={16} /> : <PanelRightClose size={16} />}
-            <span>{viewerOnly ? "Show controls" : "Hide controls"}</span>
-          </button>
-        </div>
-      </div>
-      {!viewerOnly && (
-        <p className={effectiveMode === "Redact" || hasRedactions ? "pdf-hint sensitive" : "pdf-hint"}>{notice}</p>
+            </div>
+          </div>
+          <p className={effectiveMode === "Redact" || hasRedactions ? "pdf-hint sensitive" : "pdf-hint"}>{notice}</p>
+        </>
       )}
       <div className={showPages ? "pdf-body has-thumbs" : "pdf-body"}>
         {showPages && (
@@ -818,8 +784,33 @@ function DocumentView({
         </div>
       </div>
       <div className={viewerOnly ? "pdf-footer viewer-only" : "pdf-footer"}>
-        <PageNumber current={current} count={count} jump={jump} />
-        {zoomControls}
+        <div className="pdf-footer-left">
+          <button
+            className="icon pdf-pages-toggle"
+            aria-label="Pages"
+            title={showPages ? "Hide pages" : "Show pages"}
+            aria-pressed={showPages}
+            onClick={() => {
+              haptic.tap();
+              setShowPages((v) => !v);
+            }}
+          >
+            <PanelLeft size={16} />
+          </button>
+          <PageNumber current={current} count={count} jump={jump} />
+        </div>
+        <div className="pdf-footer-right">
+          {zoomControls}
+          <button
+            className="quiet pdf-fullscreen-toggle"
+            aria-label={viewerOnly ? "Exit fullscreen" : "Fullscreen"}
+            title={viewerOnly ? "Exit fullscreen (Esc)" : "Fullscreen viewer"}
+            onClick={viewerOnly ? exitViewerOnly : enterViewerOnly}
+          >
+            {viewerOnly ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            <span>{viewerOnly ? "Exit fullscreen" : "Fullscreen"}</span>
+          </button>
+        </div>
       </div>
       {draft && !viewerOnly && (
         <TextDialog
