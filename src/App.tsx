@@ -9,7 +9,10 @@ import { useWorkbench } from "./state/useWorkbench";
 import { bytes, parseSize } from "./lib/format";
 import { outputName } from "./lib/conversion";
 import { copyImage, download } from "./lib/export";
+import { SpeedInsights } from "@vercel/speed-insights/react";
 import type { Doc, Preferences } from "./lib/types";
+
+const hosted = location.hostname !== "127.0.0.1" && location.hostname !== "localhost";
 
 const emptyEdits: NonNullable<Doc["pdfEdits"]> = [];
 const PdfEditor = lazy(() => import("./components/PdfEditor"));
@@ -375,6 +378,7 @@ export default function App() {
         </div>
       )}
       {help && <ShortcutDialog onClose={() => setHelp(false)} />}
+      {hosted && <SpeedInsights />}
     </>
   );
 }
