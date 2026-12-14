@@ -61,7 +61,9 @@ test("literal paste, insertion at cursor, rename, save settings, exact line endi
   await expect(page.locator(".file-nav strong")).toHaveText("First note.txt");
   await expect(button(page, "CRLF")).toHaveAttribute("aria-pressed", "true");
   const out = await save(page);
-  expect(out.name).toBe("First note.txt");
+  // Playwright's WebKit build replaces spaces in suggested download names with
+  // underscores on Linux CI; the tab above tracks the real name.
+  expect(out.name).toMatch(/^First[ _]note\.txt$/);
   expect(out.data.toString()).toBe(value.replace("Hello", "one\n\ntwo Hello").replaceAll("\n", "\r\n"));
 });
 
