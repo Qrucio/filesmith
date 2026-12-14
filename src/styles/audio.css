@@ -5,7 +5,7 @@
 .audio-top, .audio-details { justify-content: space-between; }
 .audio-group { gap: 3px; }
 .audio-group button { color: var(--muted); padding: 7px 9px; font-size: 13px; border-radius: 6px; }
-.audio-group button:enabled:hover { background: var(--field); color: var(--ink); }
+.audio-editor button { touch-action: manipulation; user-select: none; -webkit-user-select: none; }
 .audio-group .icon { padding: 0; }
 .edit-tools { background: var(--stage); border-radius: 9px; padding: 3px; border: 1px solid var(--line); flex-wrap: wrap; }
 .tool-sep { width: 1px; height: 18px; background: var(--line); margin: 0 3px; }
@@ -40,7 +40,8 @@
 .playhead::before { content:""; display:block; background: var(--ink); width: 12px; height: 13px; clip-path: polygon(0 0,100% 0,100% 65%,50% 100%,0 65%); margin-left: -5px; }
 .splice { background: var(--edge); width: 1px; box-shadow: 0 0 0 2px var(--bg); }
 .wave-range { background: color-mix(in srgb,var(--accent) 15%,transparent); box-shadow: 0 0 0 100vw #10111466, inset 0 0 0 2px var(--accent); }
-.wave-range i { position:absolute; top:0; bottom:0; width:20px; pointer-events:auto; cursor: ew-resize; display: grid; align-items: center; }
+.wave-range i { position:absolute; top:0; bottom:0; width:20px; pointer-events:auto; cursor: ew-resize; display: grid; align-items: center; touch-action: none; }
+.wave-range i::after { content: ""; position: absolute; inset: 0 -12px; }
 .wave-range i::before { content:""; background: linear-gradient(90deg, transparent 45%, #311705 45% 55%, transparent 55%),var(--orange); width: 12px; height: 38px; border-radius: 4px; }
 .wave-range i:last-child { right: 0; justify-items: end; }
 .selection { justify-content: center; gap: 18px; flex-wrap: wrap; margin-top: 6px; }
@@ -51,6 +52,15 @@
 .clips button { padding: 8px 12px; background: var(--panel); cursor: grab; border-radius: 7px; border: 1px solid var(--line); }
 .clips button[aria-pressed=true] { border-color: var(--accent); }
 .clips span { font: 12px var(--mono); color: var(--muted); }
+@media (hover: hover) and (pointer: fine) {
+  .audio-group button:enabled:hover { background: var(--field); color: var(--ink); }
+}
+@media (pointer: coarse) {
+  .selection input { font-size: 16px; min-height: 40px; }
+  .audio-group .icon, .selection .quiet, .audio-details .listen { min-height: 44px; min-width: 44px; }
+  .edit-tools button { min-height: 44px; }
+  .wave-range i::before { width: 14px; height: 46px; }
+}
 @container (max-width: 720px) {
   .audio-top { flex-wrap: wrap; }
   .edit-tools { order: 3; width: 100%; justify-content: center; }
@@ -58,7 +68,7 @@
 }
 @container (max-width: 560px) {
   .edit-tools { display: grid; grid-template-columns: repeat(3, 1fr); }
-  .edit-tools button { min-height: 40px; }
+  .edit-tools button { min-height: 42px; }
   .edit-tools .icon { width: 100%; }
   .selection { gap: 8px 14px; }
   .selection label { flex-direction: column; gap: 4px; }

@@ -14,7 +14,6 @@
   color: var(--muted);
 }
 .pdf-toolbar button:not(.icon) { padding: 0 10px; }
-.pdf-toolbar button:enabled:hover { color: var(--ink); background: var(--field); }
 .pdf-toolbar button[aria-pressed=true] {
   color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--stage));
 }
@@ -25,7 +24,7 @@
 }
 .pdf-hint.sensitive { color: var(--warn); }
 .pdf-scroll {
-  flex: 1; overflow: auto; position: relative; scrollbar-width: thin; scrollbar-color: var(--edge) transparent;
+  flex: 1; overflow: auto; overscroll-behavior: contain; position: relative; scrollbar-width: thin; scrollbar-color: var(--edge) transparent;
   padding: 16px 0; outline-offset: -2px; min-height: 0;
 }
 .pdf-stack { margin-inline: auto; display: grid; gap: 16px; }
@@ -45,8 +44,12 @@
   cursor: text; outline: 1px solid #186be136; background: #2779e70d;
   border-radius: 1px; z-index: 1;
 }
-.pdf-run:hover, .pdf-run:focus-visible {
+.pdf-run:focus-visible {
   background: #2779e724; outline: 2px solid #186be1;
+}
+@media (hover: hover) and (pointer: fine) {
+  .pdf-toolbar button:enabled:hover { color: var(--ink); background: var(--field); }
+  .pdf-run:hover { background: #2779e724; outline: 2px solid #186be1; }
 }
 .pdf-run:active, .pdf-insert:active { transform: none !important; }
 .pdf-written {
@@ -86,6 +89,11 @@
 .pdf-dialog input[type=color] { cursor: pointer; padding: 3px; width: 36px; }
 .pdf-dialog p { color: var(--muted); font-size: 13px; }
 .pdf-dialog .primary { min-width: 92px; }
+@media (pointer: coarse) {
+  .pdf-paging input, .pdf-dialog input { font-size: 16px; }
+  .pdf-toolbar button, .pdf-footer button { min-height: 40px; }
+  .pdf-footer .icon { min-width: 40px; }
+}
 @container pdf-editor (max-width: 704px) {
   .pdf-toolbar button:not(.icon) { padding: 0 7px; }
   .pdf-toolbar button[aria-label="Read"] span, .pdf-actions button span { display: none; }
@@ -113,5 +121,5 @@
   .pdf-zoom .quiet { min-width: 56px; }
 }
 @media (max-width: 760px), (max-height: 520px) {
-  .workspace > .pdf-editor { height: clamp(375px, 70dvh, 760px); }
+  .workspace > .pdf-editor { height: clamp(375px, 70svh, 760px); }
 }

@@ -9,6 +9,8 @@ import { useWorkbench } from "./state/useWorkbench";
 import { bytes, parseSize } from "./lib/format";
 import { outputName } from "./lib/conversion";
 import { copyImage, download } from "./lib/export";
+import { haptic } from "./lib/haptics";
+import { useSheetDrag } from "./lib/sheetDrag";
 import { SpeedInsights } from "@vercel/speed-insights/react";
 import type { Doc, Preferences } from "./lib/types";
 
@@ -36,18 +38,23 @@ const shortcuts = [
 
 function ShortcutDialog({ onClose }: { onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const sheetDrag = useSheetDrag(ref);
+
   useEffect(() => {
     ref.current?.showModal();
   }, []);
+
   return (
     <dialog
       ref={ref}
       aria-labelledby="shortcuts"
       onClose={onClose}
+      {...sheetDrag}
       onClick={(e) => {
         if (e.target === e.currentTarget) ref.current?.close();
       }}
     >
+      <div className="sheet-handle" aria-hidden="true" />
       <div className="shortcuts">
         <div className="line">
           <h2 id="shortcuts">Keyboard shortcuts</h2>
@@ -108,8 +115,10 @@ export default function App() {
       );
       if (!signal?.aborted) add(files, prefs);
     } catch {
-      if (!signal?.aborted)
+      if (!signal?.aborted) {
+        haptic.warning();
         setNotice({ text: "Couldn't open this sample. Try again or choose a local file.", error: true });
+      }
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -140,6 +149,7 @@ export default function App() {
     if (!doc.result || doc.result.blockedReason) return;
     const name = outputName(doc);
     download(doc.result.blob, name);
+    haptic.success();
     setNotice({ text: `Downloading ${name} · ${bytes(doc.result.blob.size)}` });
   }
 
@@ -147,8 +157,10 @@ export default function App() {
     if (doc.kind !== "image" || !doc.result || doc.result.blockedReason) return;
     try {
       await copyImage(doc.result.blob);
+      haptic.success();
       setNotice({ text: "Image copied to clipboard" });
     } catch {
+      haptic.warning();
       setNotice({
         text: "Couldn't access the clipboard. Allow clipboard access or download the image.",
         error: true,
@@ -267,9 +279,44 @@ export default function App() {
     };
   });
 
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    let raf = 0;
+    const sync = () => {
+      const focused =
+        document.activeElement instanceof HTMLElement &&
+        !!document.activeElement.closest("input, textarea, select");
+      if (focused && vv.height < window.innerHeight - 140) {
+        document.documentElement.dataset.keyboard = "1";
+      } else {
+        delete document.documentElement.dataset.keyboard;
+      }
+    };
+    const scheduleSync = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(sync);
+    };
+    vv.addEventListener("resize", sync);
+    window.addEventListener("focusin", sync);
+    window.addEventListener("focusout", scheduleSync);
+    return () => {
+      cancelAnimationFrame(raf);
+      vv.removeEventListener("resize", sync);
+      window.removeEventListener("focusin", sync);
+      window.removeEventListener("focusout", scheduleSync);
+      delete document.documentElement.dataset.keyboard;
+    };
+  }, []);
+
   function toggleLight() {
     const theme = light ? "dark" : "light";
     document.documentElement.dataset.theme = theme;
+    const themeColor = theme === "light" ? "#f6f6f5" : "#111214";
+    document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+      meta.setAttribute("content", themeColor);
+    });
+    haptic.tap();
     setLight(!light);
     try {
       localStorage.setItem("theme", theme);

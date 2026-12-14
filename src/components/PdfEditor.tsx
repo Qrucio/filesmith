@@ -22,6 +22,8 @@ import type { PDFDocumentProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { Doc } from "../lib/types";
 import type { PdfEdit } from "../lib/pdf-edits";
 import { withPdf } from "../lib/pdf";
+import { haptic } from "../lib/haptics";
+import { useSheetDrag } from "../lib/sheetDrag";
 import { PdfPage, type Draft, type Mode, type TextEdit } from "./PdfPage";
 import "../styles/pdf-editor.css";
 
@@ -58,6 +60,7 @@ function TextDialog({
   close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const sheetDrag = useSheetDrag(dialog);
   const [text, setText] = useState(draft.edit.text);
   const [size, setSize] = useState(String(draft.edit.size));
   const [color, setColor] = useState(draft.edit.color);
@@ -96,10 +99,12 @@ function TextDialog({
       className="pdf-dialog"
       aria-labelledby="pdf-dialog-title"
       onClose={close}
+      {...sheetDrag}
       onClick={(e) => {
         if (e.target === dialog.current) close();
       }}
     >
+      <div className="sheet-handle" aria-hidden="true" />
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -193,12 +198,22 @@ function PageNumber({ current, count, jump }: { current: number; count: number; 
         className="icon"
         aria-label="Previous page"
         disabled={current === 1}
-        onClick={() => jump(current - 1)}
+        onClick={() => {
+          haptic.tap();
+          jump(current - 1);
+        }}
       >
         <ChevronLeft />
       </button>
       {input === undefined ? (
-        <button className="quiet" title="Go to page" onClick={() => setInput(String(current))}>
+        <button
+          className="quiet"
+          title="Go to page"
+          onClick={() => {
+            haptic.tap();
+            setInput(String(current));
+          }}
+        >
           Page {current} of {count}
         </button>
       ) : (
@@ -224,7 +239,10 @@ function PageNumber({ current, count, jump }: { current: number; count: number; 
         className="icon"
         aria-label="Next page"
         disabled={current === count}
-        onClick={() => jump(current + 1)}
+        onClick={() => {
+          haptic.tap();
+          jump(current + 1);
+        }}
       >
         <ChevronRight />
       </button>
@@ -312,10 +330,12 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
   function commit(edit: PdfEdit, index?: number) {
     const next = edits.slice();
     next[index ?? next.length] = edit;
+    if (edit.type === "redact") haptic.snap();
     save(next, edit.type === "field" ? edit.name : undefined);
   }
   function undo() {
     if (!past.length && !edits.length) return;
+    haptic.tap();
     lastField.current = undefined;
     setFuture((list) => [edits, ...list]);
     onEdit(past.at(-1) ?? edits.slice(0, -1));
@@ -323,6 +343,7 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
   }
   function redo() {
     if (!future.length) return;
+    haptic.tap();
     lastField.current = undefined;
     setPast((list) => [...list, edits]);
     onEdit(future[0]);
@@ -436,7 +457,10 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
               title={name}
               aria-pressed={mode === name}
               disabled={restricted && name !== "Read"}
-              onClick={() => setMode(name)}
+              onClick={() => {
+                if (mode !== name) haptic.tap();
+                setMode(name);
+              }}
             >
               <Icon size={16} />
               <span>
@@ -465,6 +489,7 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
             aria-pressed={mode === "Output"}
             disabled={mode !== "Output" && !doc.result}
             onClick={() => {
+              haptic.tap();
               if (outputBlob) setOutputTarget(outputBlob);
               setMode(mode === "Output" ? "Read" : "Output");
             }}
@@ -538,6 +563,7 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
             aria-label="Fit page"
             title="Fit page"
             onClick={() => {
+              haptic.tap();
               const height = scroll.current!.clientHeight - 32;
               magnify(Math.max(0.1, Math.min(1, height / (available * (dimensions[current] ?? ratio)))), true);
             }}
@@ -548,18 +574,32 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
             className="icon"
             aria-label="Zoom out"
             disabled={zoom <= 0.25}
-            onClick={() => magnify(Math.max(0.25, (Math.ceil(zoom * 4) - 1) / 4))}
+            onClick={() => {
+              haptic.tap();
+              magnify(Math.max(0.25, (Math.ceil(zoom * 4) - 1) / 4));
+            }}
           >
             <Minus />
           </button>
-          <button className="quiet" aria-label="Fit width" title="Fit width" onClick={() => magnify(1)}>
+          <button
+            className="quiet"
+            aria-label="Fit width"
+            title="Fit width"
+            onClick={() => {
+              haptic.tap();
+              magnify(1);
+            }}
+          >
             {zoom === 1 ? "Fit width" : Math.round(zoom * 100) + "%"}
           </button>
           <button
             className="icon"
             aria-label="Zoom in"
             disabled={zoom >= 3}
-            onClick={() => magnify((Math.floor(zoom * 4) + 1) / 4)}
+            onClick={() => {
+              haptic.tap();
+              magnify((Math.floor(zoom * 4) + 1) / 4);
+            }}
           >
             <Plus />
           </button>
@@ -570,10 +610,12 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
           draft={draft}
           close={() => setDraft(undefined)}
           apply={(value) => {
+            haptic.tap();
             commit(value, draft.index);
             setDraft(undefined);
           }}
           remove={() => {
+            haptic.tap();
             save(edits.filter((_, i) => draft.index !== i));
             setDraft(undefined);
           }}

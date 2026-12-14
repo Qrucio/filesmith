@@ -23,6 +23,7 @@ import {
 } from "../lib/audio-edits";
 import { codecs, geometry, type Codec, type VideoInfo } from "../lib/video-plan";
 import { thumbnails } from "../lib/video";
+import { haptic } from "../lib/haptics";
 import type { Doc } from "../lib/types";
 import "../styles/video.css";
 
@@ -67,6 +68,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
   const position = useRef(0);
   const currentClip = useRef(0);
   const resume = useRef(false);
+  const lastSnap = useRef<number | null>(null);
   const step = 1 / info.fps;
 
   useEffect(() => {
@@ -172,6 +174,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
   }, [playing]);
 
   function compare() {
+    haptic.tap();
     setMark(undefined);
     if (original) {
       let offset = 0;
@@ -190,6 +193,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
   function edit(next: Clip[] | "undo" | "redo", to = cursor) {
     const changed = editTimeline(timeline, next);
     if (changed === timeline || original) return;
+    haptic.tap();
     setMark(undefined);
     monitor.current?.pause();
     position.current = Math.min(to, frames(changed.clips));
@@ -230,6 +234,30 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
   const to = Math.max(mark ?? cursor, cursor);
   const before = cursor - here.offset >= step * 0.99;
   const after = here.end - cursor >= step * 0.99;
+  const boundaries = [0];
+  for (const clip of clips) boundaries.push(boundaries.at(-1)! + clip.end - clip.start);
+  const scrub = (next: number) => {
+    const prev = position.current;
+    const tol = Math.max(step, total * 0.005);
+    const hit =
+      next <= 0
+        ? 0
+        : next >= total
+          ? total
+          : boundaries.find(
+              (b) =>
+                b > 0 &&
+                b < total &&
+                ((prev < b && next >= b) || (prev > b && next <= b) || Math.abs(next - b) <= tol),
+            );
+    if (hit !== undefined && hit !== lastSnap.current) {
+      haptic.snap();
+      lastSnap.current = hit;
+    } else if (hit === undefined) {
+      lastSnap.current = null;
+    }
+    seek(next);
+  };
   const split = () => edit([...sliceClips(clips, 0, cursor), ...sliceClips(clips, cursor, total)]);
   const active = doc.result?.video && !original ? doc.result : undefined;
   const codec = active?.video?.codec ?? info.codec;
@@ -266,7 +294,10 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
                 }
               : undefined
           }
-          onClick={play}
+          onClick={() => {
+            haptic.tap();
+            play();
+          }}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
           onError={() => setWarning("This browser can’t preview the current format.")}
@@ -285,10 +316,25 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
         {draftPreview && <span className="badge left">Source preview</span>}
       </div>
       <div className="video-transport">
-        <button className="icon" title="Go to start" aria-label="Go to start" onClick={() => seek(0)}>
+        <button
+          className="icon"
+          title="Go to start"
+          aria-label="Go to start"
+          onClick={() => {
+            haptic.tap();
+            seek(0);
+          }}
+        >
           <SkipBack />
         </button>
-        <button className="primary" aria-label={playing ? "Pause" : "Play"} onClick={play}>
+        <button
+          className="primary"
+          aria-label={playing ? "Pause" : "Play"}
+          onClick={() => {
+            haptic.tap();
+            play();
+          }}
+        >
           {playing ? <Pause /> : <Play />}
         </button>
         <button
@@ -296,7 +342,10 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
           title="Loop"
           aria-label="Loop"
           aria-pressed={loop}
-          onClick={() => setLoop(!loop)}
+          onClick={() => {
+            haptic.tap();
+            setLoop(!loop);
+          }}
         >
           <Repeat />
         </button>
@@ -369,7 +418,11 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
           step="any"
           value={cursor}
           aria-valuetext={timecode(cursor)}
-          onChange={(e) => seek(+e.target.value)}
+          onPointerDown={() => {
+            const tol = Math.max(step, total * 0.005);
+            lastSnap.current = boundaries.find((b) => Math.abs(position.current - b) <= tol) ?? null;
+          }}
+          onChange={(e) => scrub(+e.target.value)}
           onKeyDown={(e) => {
             if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
               e.preventDefault();
@@ -408,6 +461,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
                 disabled={original}
                 title="Mark one end of a range, then seek to the other"
                 onClick={() => {
+                  haptic.tap();
                   monitor.current?.pause();
                   setMark(cursor);
                 }}
@@ -417,7 +471,14 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
             </>
           ) : (
             <>
-              <button onClick={() => setMark(undefined)}>Cancel</button>
+              <button
+                onClick={() => {
+                  haptic.tap();
+                  setMark(undefined);
+                }}
+              >
+                Cancel
+              </button>
               <button
                 disabled={to - from < step || total - (to - from) < step}
                 title="Remove the marked range"

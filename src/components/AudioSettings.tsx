@@ -1,4 +1,5 @@
 import { frames } from "../lib/audio-edits";
+import { haptic } from "../lib/haptics";
 import { ChevronDown } from "lucide-react";
 import type { Doc, Preferences } from "../lib/types";
 
@@ -54,13 +55,16 @@ export function AudioSettings({
             <button
               key={f}
               aria-pressed={format === f}
-              onClick={() => set({
-                audioFormat: f === "auto" ? undefined : f,
-                bitrate: undefined,
-                sampleRate: f === "wav" || f === "flac" || [32000, 44100, 48000].includes(prefs.sampleRate ?? 0)
-                  ? prefs.sampleRate
-                  : undefined,
-              })}
+              onClick={() => {
+                if (format !== f) haptic.tap();
+                set({
+                  audioFormat: f === "auto" ? undefined : f,
+                  bitrate: undefined,
+                  sampleRate: f === "wav" || f === "flac" || [32000, 44100, 48000].includes(prefs.sampleRate ?? 0)
+                    ? prefs.sampleRate
+                    : undefined,
+                });
+              }}
             >
               {f === "auto" ? "Auto" : f.toUpperCase()}
             </button>
@@ -75,7 +79,10 @@ export function AudioSettings({
               <select
                 id="bitrate"
                 value={rate ?? ""}
-                onChange={(e) => set({ bitrate: Number(e.target.value) || undefined })}
+                onChange={(e) => {
+                  haptic.tap();
+                  set({ bitrate: Number(e.target.value) || undefined });
+                }}
               >
                 <option value="">Automatic · {defaultBitrate} kbps</option>
                 {allowedBitrates.map((b) => (
@@ -97,7 +104,12 @@ export function AudioSettings({
             style={{
               backgroundSize: (bitrateIndex / Math.max(1, allowedBitrates.length - 1)) * 100 + "% 100%",
             }}
-            onChange={(e) => set({ bitrate: allowedBitrates[Number(e.target.value)] })}
+            onChange={(e) => {
+              const idx = Number(e.target.value);
+              if (idx === 0 || idx === allowedBitrates.length - 1) haptic.snap();
+              else haptic.tick();
+              set({ bitrate: allowedBitrates[idx] });
+            }}
           />
         </div>
       )}
@@ -107,7 +119,10 @@ export function AudioSettings({
           <select
             id="rate"
             value={prefs.sampleRate ?? ""}
-            onChange={(e) => set({ sampleRate: Number(e.target.value) || undefined })}
+            onChange={(e) => {
+              haptic.tap();
+              set({ sampleRate: Number(e.target.value) || undefined });
+            }}
           >
             <option value="">Automatic</option>
             {sampleRates.map((n) => (
@@ -120,7 +135,7 @@ export function AudioSettings({
         </div>
       </div>
       <details className="settings-group">
-        <summary className="line">
+        <summary className="line" onClick={() => haptic.tap()}>
           <span>Audio settings</span>
           <span>
             {extras}
@@ -133,7 +148,10 @@ export function AudioSettings({
               type="checkbox"
               checked={!!mono}
               disabled={track?.channels === 1}
-              onChange={(e) => set({ mono: e.target.checked || undefined })}
+              onChange={(e) => {
+                haptic.tap();
+                set({ mono: e.target.checked || undefined });
+              }}
             />
             Mix down to mono
           </label>
@@ -164,7 +182,12 @@ export function AudioSettings({
                   style={{
                     backgroundSize: Math.min(100, (100 * (value - min)) / (maxValue - min || 1)) + "% 100%",
                   }}
-                  onChange={(e) => set({ [key]: Number(e.target.value) })}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (val === min || val === maxValue || (gain && val === 0)) haptic.snap();
+                    else if (gain ? val % 6 === 0 : Math.round(val * 10) % 10 === 0) haptic.tick();
+                    set({ [key]: val });
+                  }}
                 />
               </div>
             );

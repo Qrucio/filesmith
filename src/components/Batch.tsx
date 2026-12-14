@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Archive, AudioLines, Film, ChevronRight, Download, File, PinOff, X } from "lucide-react";
 import { outputFormat, outputName, sourceLabel } from "../lib/conversion";
 import { download, zipFiles } from "../lib/export";
+import { haptic } from "../lib/haptics";
 import { timecode } from "../lib/audio-edits";
 import { bytes, change, formatLabel } from "../lib/format";
 import type { Doc, Preferences } from "../lib/types";
@@ -46,6 +47,7 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
   }, [version]);
 
   async function saveAll() {
+    haptic.tap();
     const controller = new AbortController();
     abort.current = controller;
     setArchive({ version, count: 0 });
@@ -54,14 +56,17 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
       const zip = await zipFiles(entries, controller.signal, (n) => setArchive({ version, count: n }));
       if (!controller.signal.aborted) {
         download(zip, "filesmith.zip");
+        haptic.success();
         setArchive(undefined);
       }
     } catch (err) {
-      if (!controller.signal.aborted)
+      if (!controller.signal.aborted) {
+        haptic.warning();
         setArchive({
           version,
           error: err instanceof Error ? err.message : "Couldn't create archive. Download files individually.",
         });
+      }
     } finally {
       if (controller.signal.aborted && abort.current === controller) {
         setArchive((prev) => (prev?.version === version && prev.count !== undefined ? undefined : prev));
@@ -76,15 +81,33 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
           <h1>{docs.length} files</h1>
           {confirm ? (
             <div className="line">
-              <button className="quiet" onClick={() => setClearing(undefined)}>
+              <button
+                className="quiet"
+                onClick={() => {
+                  haptic.tap();
+                  setClearing(undefined);
+                }}
+              >
                 Cancel
               </button>
-              <button className="secondary bad" onClick={onClear}>
+              <button
+                className="secondary bad"
+                onClick={() => {
+                  haptic.tap();
+                  onClear();
+                }}
+              >
                 Remove all files
               </button>
             </div>
           ) : (
-            <button className="quiet" onClick={() => setClearing(ids)}>
+            <button
+              className="quiet"
+              onClick={() => {
+                haptic.tap();
+                setClearing(ids);
+              }}
+            >
               Clear all
             </button>
           )}
@@ -100,7 +123,14 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
           return (
             <div key={d.id} className="file-row">
               <div className="batch-file">
-                <button className="file-info" onClick={() => onSelect(d.id)} title={`Edit ${d.file.name}`}>
+                <button
+                  className="file-info"
+                  onClick={() => {
+                    haptic.tap();
+                    onSelect(d.id);
+                  }}
+                  title={`Edit ${d.file.name}`}
+                >
                   {d.kind === "video" ? (
                     <Film className="audio-tile" size={22} />
                   ) : d.kind === "audio" ? (
@@ -190,7 +220,10 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
                     className="icon"
                     aria-label={`Reset ${d.file.name} to batch settings`}
                     title="Use batch settings"
-                    onClick={() => onUpdate(d.id)}
+                    onClick={() => {
+                      haptic.tap();
+                      onUpdate(d.id);
+                    }}
                   >
                     <PinOff />
                   </button>
@@ -208,7 +241,10 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
                   className="icon"
                   title="Remove file"
                   aria-label={`Remove ${d.file.name}`}
-                  onClick={() => onRemove(d.id)}
+                  onClick={() => {
+                    haptic.tap();
+                    onRemove(d.id);
+                  }}
                 >
                   <X />
                 </button>
@@ -233,7 +269,13 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
           {pinned > 0 && (
             <div className="pin-note">
               {pinned} {pinned === 1 ? "file has" : "files have"} custom settings.
-              <button className="quiet" onClick={() => updateAll(baseline, true)}>
+              <button
+                className="quiet"
+                onClick={() => {
+                  haptic.tap();
+                  updateAll(baseline, true);
+                }}
+              >
                 Apply batch settings to all
               </button>
             </div>
@@ -270,6 +312,23 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
             </p>
           )}
           {failed > 0 && <p className="warning">Files with errors are excluded from the ZIP.</p>}
+          <div className="dock-summary" aria-hidden="true">
+            <span>
+              {ready.length}/{docs.length} files
+              {!!failed && <span className="warning"> · {failed} excluded</span>}
+            </span>
+            {input > 0 &&
+              (output < input ? (
+                <span>
+                  {bytes(input)} → <strong>{bytes(output)}</strong> ·{" "}
+                  <span className="good">{change(input, output)}</span>
+                </span>
+              ) : (
+                <span>
+                  <strong>{bytes(output)}</strong> total
+                </span>
+              ))}
+          </div>
           {count === undefined ? (
             <button
               className={ready.length > 0 && unchanged === ready.length ? "secondary" : "primary"}
@@ -283,6 +342,7 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
             <button
               className="secondary"
               onClick={() => {
+                haptic.tap();
                 abort.current?.abort();
                 setArchive(undefined);
               }}

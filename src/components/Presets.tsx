@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
 import { Bookmark, Trash2, X } from "lucide-react";
 import { bytes, formatLabel } from "../lib/format";
+import { haptic } from "../lib/haptics";
+import { useSheetDrag } from "../lib/sheetDrag";
 import type { Preferences } from "../lib/types";
 
 const key = "filesmith.presets.v1";
@@ -99,6 +101,7 @@ function describe(s: Preferences) {
 
 export function Presets({ settings, apply }: { settings: Preferences; apply: (next: Preferences) => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const sheetDrag = useSheetDrag(dialog);
   const [items, setItems] = useState<Preset[]>([]);
   const [name, setName] = useState("");
   const [error, setError] = useState("");
@@ -120,6 +123,7 @@ export function Presets({ settings, apply }: { settings: Preferences; apply: (ne
       <button
         className="quiet"
         onClick={() => {
+          haptic.tap();
           setItems(read());
           setError("");
           setName("");
@@ -132,10 +136,12 @@ export function Presets({ settings, apply }: { settings: Preferences; apply: (ne
       <dialog
         ref={dialog}
         aria-label="Presets"
+        {...sheetDrag}
         onClick={(e) => {
           if (e.target === dialog.current) dialog.current.close();
         }}
       >
+        <div className="sheet-handle" aria-hidden="true" />
         <div className="presets">
           <div className="line">
             <h2>Presets</h2>
@@ -147,6 +153,7 @@ export function Presets({ settings, apply }: { settings: Preferences; apply: (ne
             <div className="line saved" key={item.name}>
               <button
                 onClick={() => {
+                  haptic.tap();
                   apply(item.settings);
                   dialog.current?.close();
                 }}
@@ -157,7 +164,10 @@ export function Presets({ settings, apply }: { settings: Preferences; apply: (ne
               <button
                 className="icon"
                 aria-label={`Delete ${item.name}`}
-                onClick={() => write(items.filter((i) => i !== item))}
+                onClick={() => {
+                  haptic.tap();
+                  write(items.filter((i) => i !== item));
+                }}
               >
                 <Trash2 />
               </button>
@@ -166,8 +176,10 @@ export function Presets({ settings, apply }: { settings: Preferences; apply: (ne
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (name.trim())
+              if (name.trim()) {
+                haptic.success();
                 write([...items.filter((i) => i !== existing), { name: name.trim(), settings }]);
+              }
             }}
           >
             <label htmlFor="preset">Save current settings on this device</label>
