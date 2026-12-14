@@ -14,6 +14,8 @@ function launchEnv(extra: Record<string, string>) {
 export default defineConfig({
   testDir: "./tests",
   testMatch: "*.spec.ts",
+  // Cap parallel browser workers so media/PDF encoding tests do not saturate local CPU/RAM.
+  workers: 2,
   use: {
     baseURL: "http://127.0.0.1:4178",
     reducedMotion: "reduce",
