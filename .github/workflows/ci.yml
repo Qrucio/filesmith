@@ -41,6 +41,8 @@ jobs:
       - run: npm ci
       - name: Install Playwright (${{ matrix.project }})
         run: npx playwright install --with-deps ${{ matrix.project }}
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Run Playwright (${{ matrix.project }})
         run: npx playwright test --project=${{ matrix.project }}
       - name: Upload Playwright artifacts
