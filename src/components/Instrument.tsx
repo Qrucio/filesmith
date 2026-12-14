@@ -11,12 +11,13 @@ import {
 } from "lucide-react";
 import { timecode } from "../lib/audio-edits";
 import { bytes, change, extFor, formatLabel } from "../lib/format";
-import { outputFormat, outputName, sourceLabel } from "../lib/conversion";
+import { autoFormatChange, outputFormat, outputName, sourceLabel } from "../lib/conversion";
 import type { Doc, Preferences } from "../lib/types";
 import { download, safeName, zipFiles } from "../lib/export";
 import { Controls } from "./Controls";
+import { FormatChange } from "./FormatChange";
 
-function ResultSummary({ doc }: { doc: Doc }) {
+function ResultSummary({ doc, onChange }: Pick<Props, "doc" | "onChange">) {
   const { file, result, preferences, error } = doc;
   if (error)
     return (
@@ -32,6 +33,7 @@ function ResultSummary({ doc }: { doc: Doc }) {
         <span>{doc.progress || (doc.info ? "Updating…" : "Reading file…")}</span>
       </div>
     );
+  const source = autoFormatChange(doc);
   const size = result.blockedBytes ?? result.blob.size;
   const format = outputFormat(doc);
   const requestedCompression =
@@ -88,6 +90,10 @@ function ResultSummary({ doc }: { doc: Doc }) {
           <i style={{ transform: `scaleX(${size / file.size})` }} />
         </div>
       )}
+      <FormatChange doc={doc} onChange={onChange} />
+      {!blocked && result.detailWarning && (
+        <p className="warning">This limit may lose fine detail. Raise it for better quality.</p>
+      )}
       {blocked ? (
         <p className="failure" role="alert">
           <AlertTriangle size={16} />
@@ -124,7 +130,10 @@ function ResultSummary({ doc }: { doc: Doc }) {
         </p>
       ) : (
         <p>
-          {formatLabel(format)} · {result.width} × {result.height} px ·{" "}
+          {result.comparedFormats && !result.detailWarning && source
+            ? "Best sampled detail"
+            : formatLabel(format)}{" "}
+          · {result.width} × {result.height} px ·{" "}
           {result.paletteSize
             ? `Indexed · ${result.paletteSize} colors`
             : result.lossless
@@ -259,7 +268,7 @@ export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, 
         )}
         {multiple && doc.pinned && <p className="pin-note">Custom settings. Reset to follow the batch.</p>}
       </div>
-      <ResultSummary doc={doc} />
+      <ResultSummary doc={doc} onChange={onChange} />
       <div className="actions">
         {doc.info && (
           <div className="line output-name">

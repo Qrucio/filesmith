@@ -5,8 +5,9 @@ Someone with a file to upload needs to see what they can change, whether the res
 ## Layout
 
 - Keep editing tools beside the material they change. Put output settings in the inspector, 360–424px wide on desktop. Keep presets and reset in its heading.
-- Start with opt-in compression and a size limit. A blank limit means no ceiling. Accept exact values and unit suffixes. The % button reveals the relative slider. A batch limit applies to each file, and the slider uses the largest file as its reference.
+- Start with opt-in compression and a size limit. A blank limit means no ceiling. Accept exact values and unit suffixes. Put KB and MB beside the number as mutually exclusive buttons. Default to KB. The % button reveals the relative slider. A batch limit applies to each file, and the slider uses the largest file as its reference.
 - Show format choices directly for one file type. For mixed batches, use one disclosure per type with its current format or PDF mode in the summary. Keep manual quality, codec, effects and page controls near their owning format.
+- When Auto changes an image format, show the source and output beside a one-click source format action. Preserve the byte limit on any format change. Warn when the available quality or resolution is poor.
 - Keep measured bytes, savings or a blocking error beside the filename and download. Reserve orange Download for changed output. A blocked result must never look ready.
 - On narrow screens, stack the editor, settings, result and export controls in reading order. Keep all settings reachable without a floating footer covering them.
 

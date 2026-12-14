@@ -6,6 +6,7 @@ import { timecode } from "../lib/audio-edits";
 import { bytes, change, formatLabel } from "../lib/format";
 import type { Doc, Preferences } from "../lib/types";
 import { Controls } from "./Controls";
+import { FormatChange } from "./FormatChange";
 
 function sourceDetails(info: NonNullable<Doc["info"]>) {
   if (info.video) return timecode(info.video.duration, 1);
@@ -18,14 +19,14 @@ interface Props {
   docs: Doc[];
   baseline: Preferences;
   updateAll: (preferences: Preferences, includePinned?: boolean) => void;
-  onReset: (id: string) => void;
+  onUpdate: (id: string, preferences?: Preferences) => void;
   onSelect: (id: string) => void;
   onSave: (doc: Doc) => void;
   onRemove: (id: string) => void;
   onClear: () => void;
 }
 
-export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, onClear, onReset }: Props) {
+export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, onClear, onUpdate }: Props) {
   const [archive, setArchive] = useState<{ version: string; count?: number; error?: string }>();
   const [clearing, setClearing] = useState<string>();
   const version = docs.map((d) => d.id + "." + d.revision).join(",");
@@ -98,60 +99,64 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
           const blocked = d.error || d.result?.blockedReason;
           return (
             <div key={d.id} className="file-row">
-              <button className="file-info" onClick={() => onSelect(d.id)} title={`Edit ${d.file.name}`}>
-                {d.kind === "video" ? (
-                  <Film className="audio-tile" size={22} />
-                ) : d.kind === "audio" ? (
-                  <AudioLines className="audio-tile" size={22} />
-                ) : d.info ? (
-                  <img alt="" src={d.info.thumb} />
-                ) : (
-                  <File size={20} />
-                )}
-                <span>
-                  <strong className="truncate">{d.file.name}</strong>
-                  {blocked ? (
-                    <small className="bad">{blocked}</small>
+              <div className="batch-file">
+                <button className="file-info" onClick={() => onSelect(d.id)} title={`Edit ${d.file.name}`}>
+                  {d.kind === "video" ? (
+                    <Film className="audio-tile" size={22} />
+                  ) : d.kind === "audio" ? (
+                    <AudioLines className="audio-tile" size={22} />
+                  ) : d.info ? (
+                    <img alt="" src={d.info.thumb} />
                   ) : (
-                    <small>
-                      {d.result
-                        ? d.result.original
-                          ? sourceLabel(d)
-                          : formatLabel(outputFormat(d))
-                        : d.progress || "Waiting…"}
-                      {d.result && <span className="mobile-bytes"> · {bytes(outSize)}</span>}
-                      {d.result?.original && d.info && (
-                        <span className="row-dim">
-                          {" · "}
-                          {sourceDetails(d.info)}
-                        </span>
-                      )}
-                      {d.result && !d.result.original && (
-                        <span className="row-dim">
-                          {" "}
-                          ·{" "}
-                          {d.result.audio
-                            ? timecode(d.result.audio.duration, 1)
-                            : d.kind === "image" || d.kind === "video"
-                              ? `${d.result.width} × ${d.result.height}`
-                              : d.pdfEdits?.length
-                                ? d.pdfEdits.some((e) => e.type === "redact")
-                                  ? "Redacted"
-                                  : "Edited"
-                                : d.result.pdfMode === "raster"
-                                  ? "Image-only"
-                                  : d.result.imagesOptimized
-                                    ? "Optimized"
-                                    : "Lossless"}
-                        </span>
-                      )}
-                      {d.result?.resizeReason && <span className="warning"> · Resized</span>}
-                      {d.pinned && " · Custom"}
-                    </small>
+                    <File size={20} />
                   )}
-                </span>
-                <ChevronRight size={14} />
-              </button>
+                  <span>
+                    <strong className="truncate">{d.file.name}</strong>
+                    {blocked ? (
+                      <small className="bad">{blocked}</small>
+                    ) : (
+                      <small>
+                        {d.result
+                          ? d.result.original
+                            ? sourceLabel(d)
+                            : formatLabel(outputFormat(d))
+                          : d.progress || "Waiting…"}
+                        {d.result && <span className="mobile-bytes"> · {bytes(outSize)}</span>}
+                        {d.result?.original && d.info && (
+                          <span className="row-dim">
+                            {" · "}
+                            {sourceDetails(d.info)}
+                          </span>
+                        )}
+                        {d.result && !d.result.original && (
+                          <span className="row-dim">
+                            {" "}
+                            ·{" "}
+                            {d.result.audio
+                              ? timecode(d.result.audio.duration, 1)
+                              : d.kind === "image" || d.kind === "video"
+                                ? `${d.result.width} × ${d.result.height}`
+                                : d.pdfEdits?.length
+                                  ? d.pdfEdits.some((e) => e.type === "redact")
+                                    ? "Redacted"
+                                    : "Edited"
+                                  : d.result.pdfMode === "raster"
+                                    ? "Image-only"
+                                    : d.result.imagesOptimized
+                                      ? "Optimized"
+                                      : "Lossless"}
+                          </span>
+                        )}
+                        {d.result?.detailWarning && <span className="warning"> · Detail loss</span>}
+                        {d.result?.resizeReason && <span className="warning"> · Resized</span>}
+                        {d.pinned && " · Custom"}
+                      </small>
+                    )}
+                  </span>
+                  <ChevronRight size={14} />
+                </button>
+                <FormatChange doc={d} onChange={(prefs) => onUpdate(d.id, prefs)} />
+              </div>
               <span className="row-size">
                 {d.result && (outSize < d.file.size || d.result.blockedReason) && (
                   <span>{bytes(d.file.size)} → </span>
@@ -185,7 +190,7 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
                     className="icon"
                     aria-label={`Reset ${d.file.name} to batch settings`}
                     title="Use batch settings"
-                    onClick={() => onReset(d.id)}
+                    onClick={() => onUpdate(d.id)}
                   >
                     <PinOff />
                   </button>

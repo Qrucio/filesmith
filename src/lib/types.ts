@@ -52,6 +52,9 @@ export interface ImageColor {
 }
 
 export interface ImageChanges {
+  imageFormat?: Format;
+  comparedFormats?: boolean;
+  detailWarning?: boolean;
   paletteSize?: number;
   lossless?: boolean;
   resizeReason?: "canvas" | "webp" | "limit";

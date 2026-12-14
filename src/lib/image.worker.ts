@@ -1,7 +1,9 @@
+import { formatLabel } from "./format";
 import { imageMetadata } from "./image-metadata";
 import { fitsCanvas } from "./canvas-limits";
 import type { Format, Verdict } from "./types";
 import {
+  detailScore,
   fitImage,
   imageBounds,
   outputSize,
@@ -10,6 +12,7 @@ import {
   type ImageInfo,
   type ImageJob,
   type ImageSettings,
+  type MeasureResult,
 } from "./image-fit";
 
 const invalid = "This image couldn't be decoded. Try another JPEG, PNG, WebP or AVIF file.";
@@ -268,7 +271,9 @@ function encoder(bitmap: ImageBitmap, format: Format, settings?: ImageSettings, 
         if (!encoded) throw new Error("AVIF encoding failed. Try WebP or a smaller image.");
         return new Blob([encoded], { type });
       }
-      if (format === "png") {
+      // Plain format changes use the lossless canvas encoder below. Running
+      // OxiPNG on a full photo can take seconds even with compression off.
+      if (format === "png" && !settings?.nativePng) {
         const codec = await import("@jsquash/oxipng/codec/pkg/squoosh_oxipng.js");
         await codec.default();
         const level = w * h > 1_000_000 ? 1 : 2;
@@ -315,7 +320,8 @@ function encoder(bitmap: ImageBitmap, format: Format, settings?: ImageSettings, 
 
 /** Sample aligned pixels at output resolution, so resizing is reported
  * separately from compression noise. Compare both over white for alpha. */
-async function compare(input: OffscreenCanvas | ImageBitmap, blob: Blob) {
+async function compare(input: OffscreenCanvas | ImageBitmap, blob: Blob, probing = false) {
+  if (!probing) self.postMessage({ progress: "Checking output…" });
   const output = await createImageBitmap(blob);
   try {
     const { width, height } = input;
@@ -381,10 +387,24 @@ async function seedSearch(bitmap: ImageBitmap, native: Dims, settings: ImageSett
   }
 }
 
-async function convert(bitmap: ImageBitmap, settings: ImageSettings, file?: File) {
+async function convert(
+  bitmap: ImageBitmap,
+  settings: ImageSettings,
+  file?: File,
+  { probing = false, initialQuality }: { probing?: boolean; initialQuality?: number } = {},
+): Promise<MeasureResult> {
   const size = settings.sourceSize ?? { w: bitmap.width, h: bitmap.height };
   const { dims: native, resizeReason } = imageBounds(size.w, size.h, settings);
   const codec = encoder(bitmap, settings.format, settings, file);
+  const format = formatLabel(settings.format);
+  if (!probing)
+    self.postMessage({
+      progress: settings.ceiling
+        ? `Fitting ${format} to size limit…`
+        : settings.format === "png" && !settings.nativePng
+          ? "Optimizing PNG…"
+          : `Encoding ${format}…`,
+    });
   // Only an explicit WebP export can use the lossless WebP encoder.
   if (
     settings.format === "webp" &&
@@ -423,7 +443,8 @@ async function convert(bitmap: ImageBitmap, settings: ImageSettings, file?: File
       ctx.canvas.width = 0;
     }
   }
-  const seed = await seedSearch(bitmap, native, settings);
+  const seed =
+    initialQuality === undefined ? await seedSearch(bitmap, native, settings) : { quality: initialQuality };
   let result = await fitImage(native, settings, codec.encode, seed);
   // When the input is already compressed, the first encode may save nothing.
   // Reuse the first encode and search for a modest saving at the same size.
@@ -447,7 +468,7 @@ async function convert(bitmap: ImageBitmap, settings: ImageSettings, file?: File
     );
   }
   const { w, h, blob, quality, blockedReason } = result;
-  const stats = await compare(codec.reference, blob);
+  const stats = await compare(codec.reference, blob, probing);
   const reason = w < native.w || h < native.h ? "limit" : resizeReason;
   return {
     blob,
@@ -462,6 +483,108 @@ async function convert(bitmap: ImageBitmap, settings: ImageSettings, file?: File
     paletteSize: codec.paletteSize,
     lossless: settings.format === "webp" && quality === 1 && !fitsCanvas(w, h),
   };
+}
+
+async function autoFit(bitmap: ImageBitmap, settings: ImageSettings, file?: File): Promise<MeasureResult> {
+  const { autoFormats, ceiling } = settings;
+  if (!autoFormats || !ceiling) return convert(bitmap, settings, file);
+
+  const { dims } = imageBounds(bitmap.width, bitmap.height, settings);
+  const area = dims.w * dims.h;
+  // Fit small images directly. For large photos, compare identical unscaled
+  // crops at the target bytes per pixel before spending time on a full encode.
+  const probe =
+    area > 1_000_000 && !settings.maxEdge ? mosaic(bitmap, 96).canvas.transferToImageBitmap() : undefined;
+  const sampleArea = probe ? probe.width * probe.height : area;
+  const ranked: { format: Format; score: number; result?: MeasureResult; initialQuality?: number }[] = [];
+  let failure: unknown;
+  try {
+    for (const format of autoFormats) {
+      self.postMessage({ progress: `Comparing formats · ${formatLabel(format)}…` });
+      try {
+        const options = { ...settings, format };
+        const result = probe
+          ? await convert(
+              probe,
+              {
+                ...options,
+                sourceSize: undefined,
+                ceiling: Math.max(1, Math.ceil((ceiling * sampleArea) / area)),
+              },
+              undefined,
+              { probing: true },
+            )
+          : await convert(bitmap, options, file, { probing: true });
+        if (
+          !probe &&
+          format === "png" &&
+          !result.blockedReason &&
+          result.width === dims.w &&
+          result.height === dims.h
+        ) {
+          // Nothing can improve on a full-size, lossless PNG that already fits.
+          return { ...result, imageFormat: format };
+        }
+        const score = detailScore(result.psnr, (result.width * result.height) / sampleArea);
+        // Prefer the input format when the difference is negligible.
+        ranked.push({
+          format,
+          score: result.blockedReason ? -Infinity : score + (format === settings.sourceFormat ? 0.5 : 0),
+          result: probe ? undefined : result,
+          // Reuse the trial instead of running a second crop search.
+          initialQuality:
+            probe && !result.blockedReason && format !== "png"
+              ? result.width === probe.width
+                ? result.quality
+                : 0
+              : undefined,
+        });
+      } catch (error) {
+        // A browser may lack a particular decoder or run out of codec memory.
+        failure ??= error;
+        if (probe) ranked.push({ format, score: -Infinity });
+      }
+    }
+  } finally {
+    probe?.close();
+  }
+  ranked.sort((a, b) => b.score - a.score);
+  let best: MeasureResult | undefined;
+  let bestScore = -Infinity;
+  for (const candidate of ranked) {
+    try {
+      const { format } = candidate;
+      const result =
+        candidate.result ??
+        (await convert(bitmap, { ...settings, format }, file, {
+          initialQuality: candidate.initialQuality,
+        }));
+      if (result.blob.type !== "image/" + format) continue;
+      const retained = (result.width * result.height) / area;
+      const score = detailScore(result.psnr, retained);
+      const output = {
+        ...result,
+        imageFormat: format,
+        comparedFormats: ranked.length > 1,
+        detailWarning: score < 29 || retained < 0.25,
+      };
+      if (result.blockedReason || result.bytes > ceiling) {
+        best ??= output;
+        continue;
+      }
+      if (score > bestScore) {
+        best = output;
+        bestScore = score;
+      }
+      // A crop can be unrepresentative. Try the alternatives if the full
+      // result would lose substantial detail, or if it missed the limit.
+      if (!probe || !output.detailWarning) break;
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  if (best) return best;
+  throw failure ?? new Error("No supported image encoder could produce an output.");
 }
 
 self.onmessage = async ({ data }: MessageEvent<ImageJob>) => {
@@ -494,7 +617,7 @@ self.onmessage = async ({ data }: MessageEvent<ImageJob>) => {
     try {
       const result =
         data.type === "measure"
-          ? await convert(bitmap, data.settings, source instanceof File ? source : undefined)
+          ? await autoFit(bitmap, data.settings, source instanceof File ? source : undefined)
           : await inspect(bitmap, data.format, metadata);
       self.postMessage({ result });
     } finally {

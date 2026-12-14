@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fitImage, outputSize, imageBounds } from "../src/lib/image-fit.ts";
+import { detailScore, fitImage, outputSize, imageBounds } from "../src/lib/image-fit.ts";
 
 const dims = { w: 1600, h: 900 };
 const settings = { format: "jpeg", quality: 0.82, ceiling: null, maxEdge: null };
@@ -163,4 +163,10 @@ test("large automatic PNGs retain resolution without lifting the canvas limits o
   assert.deepEqual(imageBounds(6016, 6016, png).dims, { w: 6016, h: 6016 });
   assert.throws(() => imageBounds(6016, 6016, { ...png, canvasOnly: true }), /canvas limit/);
   assert.throws(() => imageBounds(8000, 5001, png), /canvas limit/);
+});
+
+test("Auto rewards fidelity while discounting lost resolution", () => {
+  assert.ok(detailScore(37, 1) > detailScore(32, 1));
+  assert.ok(detailScore(35, 1) > detailScore(Infinity, 0.25));
+  assert.ok(detailScore(40, 0.85) > detailScore(22, 1));
 });

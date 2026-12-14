@@ -306,7 +306,7 @@ export default function App() {
           onSave={save}
           onRemove={remove}
           onClear={clear}
-          onReset={update}
+          onUpdate={update}
         />
       ) : (
         <main className="workspace">

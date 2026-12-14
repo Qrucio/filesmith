@@ -181,6 +181,7 @@ test("all 16 still image conversions preserve framing and handle transparency ex
 test("a JPEG target keeps MozJPEG and satisfies the measured byte limit", async ({ page }) => {
   const buffer = await photo().jpeg({ quality: 98 }).toBuffer();
   await page.locator("input[type=file]").setInputFiles({ name: "large.jpg", mimeType: "image/jpeg", buffer });
+  await button(page, "JPEG").click();
   await page.locator("#limit").fill("85 KB");
   await page.locator("#limit").press("Enter");
   const out = await save(page);
@@ -245,7 +246,7 @@ test("48 MP rotated JPEG is scaled within the canvas budget and dimension locks 
   await expect(button(page, "Download")).toBeDisabled();
 });
 
-test("Auto keeps artwork in PNG and WebP requires explicit selection", async ({ page }) => {
+test("Auto keeps lossless artwork when it fits and respects explicit WebP", async ({ page }) => {
   const width = 1230,
     height = 850;
   const raw = Buffer.alloc(width * height * 3);
@@ -505,4 +506,95 @@ test("returning to PNG clears the hidden JPEG quality setting", async ({ page })
   await button(page, "PNG").click();
   await expect(button(page, "Compress")).toHaveAttribute("aria-pressed", "false");
   expect((await save(page, "Download original")).equals(buffer)).toBe(true);
+});
+
+test("plain WebP to PNG preserves transparency without loading the PNG optimizer", async ({ page }) => {
+  const width = 2048, height = 1024;
+  const buffer = await sharp({
+    create: { width, height, channels: 4, background: { r: 20, g: 80, b: 160, alpha: 0.5 } },
+  }).webp({ lossless: true }).toBuffer();
+  const requests: string[] = [];
+  await page.route(/oxipng.*\.wasm/, (route) => {
+    requests.push(route.request().url());
+    return route.abort();
+  });
+  await page.locator("input[type=file]").setInputFiles({ name: "art.webp", mimeType: "image/webp", buffer });
+  await expect(button(page, "Download original")).toBeEnabled();
+  await button(page, "PNG").click();
+  await expect(button(page, "Download")).toBeEnabled();
+  const png = sharp(await save(page));
+  expect(await png.metadata()).toMatchObject({ width, height, format: "png", hasAlpha: true });
+  const pixel = await png.extract({ left: 0, top: 0, width: 1, height: 1 }).raw().toBuffer();
+  expect(pixel[3]).toBe(128);
+  expect(requests).toEqual([]);
+});
+
+test("Auto compares formats and Keep JPEG preserves the same byte limit", async ({ page }) => {
+  const buffer = await photo().jpeg({ quality: 98 }).toBuffer();
+  await page.locator("input[type=file]").setInputFiles({ name: "photo.jpg", mimeType: "image/jpeg", buffer });
+  await expect(button(page, "Download original")).toBeEnabled();
+  const limit = page.getByLabel("Size limit", { exact: true });
+  await limit.fill("85 KB");
+  await limit.press("Enter");
+  const automatic = await save(page);
+  expect(automatic.length).toBeLessThanOrEqual(85000);
+  const meta = await sharp(automatic).metadata();
+  expect(["heif", "webp"]).toContain(meta.format);
+  const label = meta.format === "heif" ? "AVIF" : "WebP";
+  await expect(page.locator(".format-change")).toContainText("Auto changed JPEG → " + label);
+  await expect(page.locator(".filename")).toContainText("." + label.toLowerCase());
+  await button(page, "Keep JPEG").click();
+  await expect(button(page, "JPEG")).toHaveAttribute("aria-pressed", "true");
+  await expect(limit).toHaveValue("85");
+  await expect(page.locator(".format-change")).toHaveCount(0);
+  const kept = await save(page);
+  expect(kept.length).toBeLessThanOrEqual(85000);
+  expect((await sharp(kept).metadata()).format).toBe("jpeg");
+  await button(page, "WebP").click();
+  const webp = await save(page);
+  expect(webp.length).toBeLessThanOrEqual(85000);
+  expect((await sharp(webp).metadata()).format).toBe("webp");
+  await expect(limit).toHaveValue("85");
+});
+
+test("Auto warns when the size limit sacrifices detail", async ({ page }) => {
+  const buffer = await photo().jpeg({ quality: 98 }).toBuffer();
+  await page.locator("input[type=file]").setInputFiles({ name: "photo.jpg", mimeType: "image/jpeg", buffer });
+  await page.locator("#limit").fill("3 KB");
+  await page.locator("#limit").press("Enter");
+  expect((await save(page)).length).toBeLessThanOrEqual(3000);
+  await expect(page.locator(".result")).toContainText("fine detail");
+});
+
+test("a batch keeps the limit and other files' automatic choices when one JPEG is pinned", async ({ page }) => {
+  const buffer = await photo().resize(1800).jpeg({ quality: 98 }).toBuffer();
+  const files = ["one.jpg", "two.jpg"].map(name => ({ name, mimeType: "image/jpeg", buffer }));
+  await page.locator("input[type=file]").setInputFiles(files);
+  await expect(button(page, "Download ZIP (2)")).toBeEnabled();
+  await page.locator("#limit").fill("180 KB");
+  await page.locator("#limit").press("Enter");
+  await expect(button(page, "Keep JPEG")).toHaveCount(2, { timeout: 30000 });
+  await button(page, "Keep JPEG").first().click();
+  await expect(button(page, "Keep JPEG")).toHaveCount(1);
+  const entries = unzipSync(await save(page, "Download ZIP (2)"));
+  const names = Object.keys(entries).sort();
+  expect(names[0]).toBe("one.optimized.jpg");
+  expect(names[1]).toMatch(/^two\.optimized\.(avif|webp)$/);
+  for (const data of Object.values(entries)) expect(data.length).toBeLessThanOrEqual(180000);
+  await expect(page.locator("#limit")).toHaveValue("180");
+});
+
+test("Auto preserves transparency when enforcing a limit", async ({ page }) => {
+  const buffer = await photo().resize(720).ensureAlpha(0.5).png().toBuffer();
+  await page.locator("input[type=file]").setInputFiles({ name: "overlay.png", mimeType: "image/png", buffer });
+  await page.locator("#limit").fill("40 KB");
+  await page.locator("#limit").press("Enter");
+  const out = await save(page);
+  expect(out.length).toBeLessThanOrEqual(40000);
+  const meta = await sharp(out).metadata();
+  expect(meta.format).not.toBe("jpeg");
+  expect(meta.hasAlpha).toBe(true);
+  const alpha = await sharp(out).extractChannel("alpha").raw().toBuffer();
+  expect(alpha[0]).toBeGreaterThan(120);
+  expect(alpha[0]).toBeLessThan(134);
 });

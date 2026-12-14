@@ -31,6 +31,8 @@ export type ImageSettings = Pick<
   tryLosslessWebP?: boolean;
   canvasOnly?: boolean;
   indexedPng?: boolean;
+  nativePng?: boolean;
+  autoFormats?: Format[];
   sourceSize?: Dims;
 };
 export type ImageJob =
@@ -46,6 +48,12 @@ export interface MeasureResult extends ImageChanges {
   verdict: Verdict;
   psnr: number;
   blockedReason?: string;
+}
+
+// PSNR compares samples at the encoded resolution. Discount downscaling
+// separately so a tiny, perfectly encoded thumbnail cannot win on PSNR alone.
+export function detailScore(psnr: number, retainedArea: number) {
+  return Math.min(42, psnr) + 6 * Math.log2(Math.min(1, retainedArea));
 }
 
 export function outputSize(w: number, h: number, maxEdge: number | null): Dims {

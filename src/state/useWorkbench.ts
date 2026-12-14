@@ -100,7 +100,7 @@ export function useWorkbench() {
               ? { file: doc.file, kind: doc.kind, info: doc.info }
               : await inspect(doc.file, signal);
             signal.throwIfAborted();
-            patch({ ...input, progress: "Optimizing…" });
+            patch({ ...input, progress: input.kind === "image" ? "Reading pixels…" : "Optimizing…" });
             const result = await convert({ ...doc, ...input }, input.info, signal, (progress) =>
               patch({ progress }),
             );

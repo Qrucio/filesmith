@@ -184,7 +184,9 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
               <span>
                 {sourceLabel(doc)} · {info.width} × {info.height} px
               </span>
-              {current === "Difference" ? (
+              {!result && doc.progress ? (
+                <span className="preview-progress" aria-hidden="true">{doc.progress}</span>
+              ) : current === "Difference" ? (
                 <span>Differences amplified 8×</span>
               ) : magnify ? (
                 <span>Original on left · Output on right</span>

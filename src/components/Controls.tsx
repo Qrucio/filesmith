@@ -6,7 +6,7 @@ import { Presets } from "./Presets";
 import { ChevronDown, Percent, RotateCcw, X } from "lucide-react";
 import { bytes, formatLabel, KB, MB, parseSize, sliderLimit, type SizeUnit } from "../lib/format";
 import { imageBounds } from "../lib/image-fit";
-import { settingsFor } from "../lib/conversion";
+import { outputFormat, settingsFor } from "../lib/conversion";
 import type { Doc, Format, Preferences } from "../lib/types";
 
 const modes = { smart: "Automatic", lossless: "Lossless", raster: "Rasterize" };
@@ -35,14 +35,14 @@ function Limit({
       : 100;
   const [draft, setDraft] = useState<string>();
   const [invalid, setInvalid] = useState(false);
-  const [emptyUnit, setEmptyUnit] = useState<SizeUnit>();
-  const unit = value ? (value >= MB ? "MB" : "KB") : (emptyUnit ?? (size >= MB ? "MB" : "KB"));
+  const [emptyUnit, setEmptyUnit] = useState<SizeUnit>("KB");
+  const unit = value ? (value >= MB ? "MB" : "KB") : emptyUnit;
   const current = value ? String(value / (unit === "MB" ? MB : KB)) : "";
 
   function setLimit(next: number | null, preferredUnit?: SizeUnit) {
     setDraft(undefined);
     setInvalid(false);
-    setEmptyUnit(next ? undefined : preferredUnit);
+    setEmptyUnit(preferredUnit ?? "KB");
     if (value !== next) change(next);
   }
   function commit(input: string, selected: SizeUnit) {
@@ -95,16 +95,18 @@ function Limit({
                 <X size={14} />
               </button>
             )}
-            <div className="limit-unit">
-              <select
-                aria-label="Size limit unit"
-                value={unit}
-                onChange={(e) => commit(draft ?? current, e.target.value as SizeUnit)}
-              >
-                <option value="KB">KB</option>
-                <option value="MB">MB</option>
-              </select>
-              <ChevronDown size={14} />
+            <div className="limit-unit" role="group" aria-label="Size limit unit">
+              {(["KB", "MB"] as const).map((choice) => (
+                <button
+                  type="button"
+                  key={choice}
+                  aria-pressed={unit === choice}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => commit(draft ?? current, choice)}
+                >
+                  {choice}
+                </button>
+              ))}
             </div>
           </div>
           <button
@@ -300,7 +302,11 @@ export function Controls({
           ? modes[pdfMode]
           : "Automatic";
   const showSource = doc?.result ? doc.result.original : !compressActive;
-  const formatHint = showSource ? extension && `Source · ${extension}` : `Auto · ${formatLabel(format)}`;
+  const formatHint = showSource
+    ? extension && `Source · ${extension}`
+    : doc?.result && !doc.result.blockedReason
+      ? `Auto · ${formatLabel(outputFormat(doc))}`
+      : undefined;
   const pdfChoice = preferences.pdfMode ?? (preferences.compress || ceiling ? "smart" : "off");
   const adjustablePdf =
     pdfs && pdfChoice !== "off" && pdfMode !== "lossless" && !doc?.result?.noEligibleImages;

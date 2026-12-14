@@ -6,12 +6,13 @@ import type { ImageInfo, ImageJob, ImageSettings, MeasureResult } from "./image-
 
 export { outputSize, type Dims, type ImageInfo, type MeasureResult } from "./image-fit";
 
-function run<T>(job: ImageJob, signal?: AbortSignal): Promise<T> {
+function run<T>(job: ImageJob, signal?: AbortSignal, progress?: (label: string) => void): Promise<T> {
   return runWorker<T>(
     new Worker(new URL("./image.worker.ts", import.meta.url), { type: "module" }),
     job,
     "The image processor stopped. Try a smaller image or reload the app.",
     signal,
+    progress,
   );
 }
 
@@ -19,9 +20,14 @@ export function inspectImage(file: File, format: Format, signal?: AbortSignal) {
   return run<ImageInfo>({ type: "inspect", file, format }, signal);
 }
 
-export async function measure(source: File | ImageBitmap, settings: ImageSettings, signal?: AbortSignal) {
+export async function measure(
+  source: File | ImageBitmap,
+  settings: ImageSettings,
+  signal?: AbortSignal,
+  progress?: (label: string) => void,
+) {
   const attempt = (options: ImageSettings) =>
-    run<MeasureResult>({ type: "measure", source, settings: options }, signal);
+    run<MeasureResult>({ type: "measure", source, settings: options }, signal, progress);
   const size = settings.sourceSize;
   if ((settings.format !== "webp" && !settings.indexedPng) || !size) return attempt(settings);
   const { dims } = imageBounds(size.w, size.h, settings);

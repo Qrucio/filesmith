@@ -53,9 +53,10 @@ test("landing page, help, comparison, native resolution and a real limit", async
   const slider = page.getByRole("slider", { name: "Compare original with output" });
   await slider.press("Home");
   await expect(slider).toHaveValue("0");
+  await button(page, "JPEG").click();
   await field(page, "Size limit", "500 KB");
   const reduced = await save(page);
-  expect(reduced.name).toBe("fjord-export.optimized.jpg");
+  expect(reduced.name).toBe("fjord-export.jpg");
   expect(reduced.data.byteLength).toBeLessThanOrEqual(500000);
   const meta = await sharp(reduced.data).metadata();
   expect(meta.format).toBe("jpeg");
@@ -281,7 +282,7 @@ test("target slider scales with a small file, accepts exact units and resets to 
   await slider.fill("50");
   const target = Math.floor(jpeg.length / 200) * 100;
   await expect(page.locator("#limit")).toHaveValue(String(target / 1000));
-  await expect(page.getByRole("combobox", { name: "Size limit unit" })).toHaveValue("KB");
+  await expect(button(page, "KB")).toHaveAttribute("aria-pressed", "true");
   expect((await save(page)).data.length).toBeLessThanOrEqual(target);
   await field(page, "Size limit", "14 KB");
   expect((await save(page)).data.length).toBeLessThanOrEqual(14000);
@@ -290,42 +291,42 @@ test("target slider scales with a small file, accepts exact units and resets to 
   await expect(button(page, "Download original")).toBeEnabled();
 });
 
-test("size units follow the dropdown, typed suffixes and slider in single and batch views", async ({ page }) => {
+test("size units follow the buttons, typed suffixes and slider in single and batch views", async ({ page }) => {
   for (const batch of [false, true]) {
     await page.goto(batch ? "/?demo=batch" : "/?demo=1");
     const name = batch ? "Size limit per file" : "Size limit";
     const input = page.getByLabel(name, { exact: true });
-    const unit = page.getByRole("combobox", { name: "Size limit unit" });
+    const unit = page.getByRole("group", { name: "Size limit unit" });
     const slider = page.getByRole("slider", { name: "Target size" });
     await expect(button(page, batch ? "Download ZIP (4)" : "Download original")).toBeEnabled();
     await button(page, "Adjust by percentage").click();
-    await unit.selectOption("KB");
+    await unit.getByRole("button", { name: "KB" }).click();
     await expect(input).toHaveValue("");
     await input.fill("10000");
     await input.blur();
     await expect(input).toHaveValue("10");
-    await expect(unit).toHaveValue("MB");
-    await unit.selectOption("KB");
+    await expect(button(page, "MB")).toHaveAttribute("aria-pressed", "true");
+    await unit.getByRole("button", { name: "KB" }).click();
     await expect(input).toHaveValue("10");
     await expect(slider).toHaveAttribute("aria-valuetext", "10 KB");
     await field(page, name, "5");
     await expect(slider).toHaveAttribute("aria-valuetext", "5 KB");
     await field(page, name, "90 mb");
     await expect(input).toHaveValue("90");
-    await expect(unit).toHaveValue("MB");
+    await expect(button(page, "MB")).toHaveAttribute("aria-pressed", "true");
     await field(page, name, "69kb");
     await expect(input).toHaveValue("69");
-    await expect(unit).toHaveValue("KB");
+    await expect(button(page, "KB")).toHaveAttribute("aria-pressed", "true");
     await field(page, name, "70 kb");
     await expect(input).toHaveValue("70");
     await field(page, name, "0.5 MB");
     await expect(input).toHaveValue("500");
-    await expect(unit).toHaveValue("KB");
+    await expect(button(page, "KB")).toHaveAttribute("aria-pressed", "true");
     await slider.fill("50");
     await expect(input).toHaveValue(/^6(\.\d{1,2})?$/);
-    await expect(unit).toHaveValue("MB");
+    await expect(button(page, "MB")).toHaveAttribute("aria-pressed", "true");
     await slider.fill("5");
-    await expect(unit).toHaveValue("KB");
+    await expect(button(page, "KB")).toHaveAttribute("aria-pressed", "true");
     await expect(input).toHaveValue(/^\d{3}$/);
     await slider.press("ArrowRight");
     await expect(slider).toHaveValue("6");

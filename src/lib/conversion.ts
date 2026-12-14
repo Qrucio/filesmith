@@ -3,7 +3,7 @@ import { identify } from "./file-type";
 import { extFor, formatLabel, mimeFor } from "./format";
 import { safeName } from "./export";
 import { inspectImage, measure } from "./image";
-import type { Doc, Info, Result, Settings, Preferences } from "./types";
+import type { Doc, Format, Info, Result, Settings, Preferences } from "./types";
 
 export function settingsFor(prefs: Preferences, info?: Info, pdf = !!info?.pages): Settings {
   const compressing = !!(prefs.compress || prefs.ceiling);
@@ -50,7 +50,19 @@ export function outputFormat(doc: Doc) {
   if (doc.kind === "audio") return doc.result?.audio?.format ?? doc.preferences.audioFormat ?? "mp3";
   return doc.result?.original && doc.info?.sourceFormat
     ? doc.info.sourceFormat
-    : settingsFor(doc.preferences, doc.info).format;
+    : (doc.result?.imageFormat ?? settingsFor(doc.preferences, doc.info).format);
+}
+
+export function autoFormatChange(doc: Doc) {
+  return doc.kind === "image" &&
+    !doc.preferences.format &&
+    doc.info?.sourceFormat &&
+    doc.result &&
+    !doc.result.original &&
+    !doc.result.blockedReason &&
+    outputFormat(doc) !== doc.info.sourceFormat
+    ? doc.info.sourceFormat
+    : undefined;
 }
 
 export function outputName(doc: Doc) {
@@ -188,16 +200,28 @@ export async function convert(
     ) {
       return { blob: trimmed, width, height, originalSamples: true, lossless: true };
     }
+    // Preserve high-depth/profiled PNGs and the tiled path for oversized artwork.
+    // JPEG cannot represent transparency, even when the source is AVIF.
+    const compareFormats =
+      ceiling &&
+      !prefs.format &&
+      file.size > ceiling &&
+      !(info.sourceFormat === "png" && (info.hasProfile || (info.bitDepth ?? 8) > 8)) &&
+      !(settings.format === "png" && !fitsCanvas(width, height));
+    const alternatives: Format[] =
+      info.hasAlpha || settings.format === "png" ? ["webp", "avif"] : ["jpeg", "webp", "avif"];
     result = await measure(
       file,
       {
         ...settings,
         sourceFormat: info.sourceFormat,
+        autoFormats: compareFormats ? [...new Set([settings.format, ...alternatives])] : undefined,
         graphic: info.graphic,
         tryLosslessWebP:
           settings.format === "webp" &&
           ((!ceiling && (settings.quality === 1 || !imageCompression)) ||
             (info.graphic && (prefs.quality === undefined || !!ceiling))),
+        nativePng: prefs.format === "png" && info.sourceFormat !== "png" && !imageCompression,
         indexedPng: !prefs.format && settings.format === "png" && !fitsCanvas(width, height),
         sourceSize: { w: width, h: height },
         automatic:
@@ -207,8 +231,9 @@ export async function convert(
           (!prefs.format || prefs.format === info.sourceFormat),
       },
       signal,
+      progress,
     );
-    if (result.blob.type !== mimeFor(settings.format))
+    if (result.blob.type !== mimeFor(result.imageFormat ?? settings.format))
       throw new Error("This browser couldn't encode that format. Try another one.");
   }
   if (canKeep && result.blob.size >= file.size && (!ceiling || file.size <= ceiling)) return original;
