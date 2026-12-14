@@ -48,6 +48,9 @@
   .tab-close:hover { background: var(--hover); color: var(--ink); }
   .file-tab:not(.current, :hover, :focus-within) .tab-close { opacity: 0; }
 }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .tab-close:hover svg { transform: rotate(90deg); }
+}
 @media (max-width: 1040px) {
   header.multi { padding-inline: 16px; gap: 12px; }
   .multi .brand span { display: none; }

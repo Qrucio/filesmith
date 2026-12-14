@@ -140,11 +140,11 @@
 .limit-entry .icon[aria-expanded] { width: 36px; min-height: 36px; }
 .limit-entry [aria-expanded=true] { color: var(--accent); background: var(--field); }
 #limit-slider {
-  padding-block: 4px; opacity: 1;
-  transition: opacity .16s var(--ease);
+  padding-block: 4px; opacity: 1; transform: translateY(0);
+  transition: opacity .16s var(--ease), transform .16s var(--ease), display .16s allow-discrete;
 }
 @starting-style {
-  #limit-slider:not([hidden]) { opacity: 0; }
+  #limit-slider:not([hidden]) { opacity: 0; transform: translateY(-4px); }
 }
 .control { display: flex; flex-direction: column; gap: 8px; }
 .controls .line { font-weight: 500; }
@@ -222,9 +222,46 @@
   transition: transform 250ms linear;
 }
 .actions button[data-copied] { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, var(--edge)); }
+.actions button[data-copied] svg,
+.actions button[data-saved] svg {
+  opacity: 1; transform: scale(1);
+  transition: transform .18s var(--ease), opacity .14s var(--ease);
+}
+@starting-style {
+  .actions button[data-copied] svg,
+  .actions button[data-saved] svg { opacity: 0; transform: scale(0.65); }
+}
 .actions button[data-saved] { color: var(--good); }
 .actions .primary[data-saved] { background: var(--field); border-color: color-mix(in srgb, var(--good) 45%, var(--edge)); box-shadow: none; }
 .actions .filename { font-size: 13px; justify-content: flex-start; width: fit-content; max-width: 100%; padding-left: 11px; }
+@keyframes reset-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(-360deg); }
+}
+.controls-heading .icon[data-resetting] svg { animation: reset-spin .32s var(--ease); }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .controls-heading .icon:hover:not(:disabled, [data-resetting]) svg { transform: rotate(-28deg); }
+  .controls-heading .quiet:hover:not(:disabled) svg { transform: translateY(-1.5px) scale(1.06); }
+  .limit-entry .icon[aria-expanded]:hover:not(:disabled) svg { transform: rotate(-12deg) scale(1.06); }
+  .text-field .icon:hover:not(:disabled) svg { transform: rotate(90deg); }
+  .loupe:hover:not(:disabled) svg { transform: scale(1.1) rotate(-6deg); }
+  .actions .filename:hover svg { transform: rotate(-10deg) translate(1px, -1px); }
+  .output-name .icon:hover:not(:disabled) svg { transform: translateY(-1.5px) scale(1.06); }
+  .action-row > :first-child:hover:not(:disabled) svg { transform: translateY(1.5px); }
+  .action-row > :nth-child(2):hover:not(:disabled, [data-copied]) svg { transform: scale(1.08); }
+  .actions > .primary:hover:not(:disabled, [data-saved]) svg { transform: translateY(-1.5px) scale(1.06); }
+  .row-actions button[aria-label^="Download"]:hover:not(:disabled) svg { transform: translateY(1.5px); }
+  .row-actions button[aria-label^="Remove"]:hover:not(:disabled) svg { transform: rotate(90deg); }
+  .row-actions button[aria-label^="Reset"]:hover:not(:disabled) svg { transform: rotate(-18deg); }
+  .file-info:hover svg:last-child { transform: translateX(2px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #limit-slider, .actions button[data-copied] svg, .actions button[data-saved] svg { transform: none; }
+  @starting-style {
+    #limit-slider:not([hidden]), .actions button[data-copied] svg, .actions button[data-saved] svg { transform: none; }
+  }
+  .controls-heading .icon[data-resetting] svg { animation: none; }
+}
 .rename { padding-left: 10px; height: 32px; }
 .rename input { text-align: left; }
 .list { overflow-y: auto; overscroll-behavior: contain; padding: 0 clamp(20px, 2.5vw, 48px) 40px; }

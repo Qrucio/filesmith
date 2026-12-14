@@ -76,9 +76,16 @@ button {
     transform .16s var(--ease);
 }
 button:disabled { cursor: default; opacity: .5; }
-button:active:not(:disabled) { transform: scale(0.97); transition-duration: .12s; }
+button:active:not(:disabled) { transform: scale(0.96); transition-duration: .12s; }
+.icon:active:not(:disabled) { transform: scale(0.94); }
 button, input, select { -webkit-tap-highlight-color: transparent; }
 svg { flex-shrink: 0; }
+button svg { transition: transform .18s var(--ease); }
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
 .lucide { stroke-width: 1.8; }
 .lucide[width="24"] { width: 16px; height: 16px; }
 ::selection { background: #eb8b504d; }
@@ -136,7 +143,20 @@ header.working {
 .working .brand img { width: 26px; }
 .file-nav { gap: 12px; min-width: 0; border-left: 1px solid var(--line); padding-left: 20px; }
 .file-nav strong { font-size: 15px; }
-.add { height: 34px; padding: 0 12px; font-size: 13px; }
+.theme-toggle svg {
+  opacity: 1;
+  transform: rotate(0deg) scale(1);
+  transition: transform .22s var(--ease), opacity .18s var(--ease);
+}
+@starting-style {
+  .theme-toggle svg { opacity: 0; transform: rotate(-30deg) scale(0.75); }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .add:hover:not(:disabled) svg { transform: rotate(90deg); }
+  .help:hover:not(:disabled) svg { transform: translateY(-1px) scale(1.06); }
+  .file-nav .icon:hover:not(:disabled) svg { transform: rotate(90deg); }
+  .theme-toggle:hover:not(:disabled) svg { transform: rotate(15deg) scale(1.06); }
+}
 dialog {
   padding: 0; color: var(--ink); background: var(--panel);
   border: 1px solid var(--edge); border-radius: 16px; box-shadow: 0 20px 80px #0004;
@@ -227,6 +247,11 @@ dialog:not(.instant)[open]::backdrop { background: #050608a6; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; }
   button:active:not(:disabled) { transform: none; }
+  button svg { transition: none; }
+  .theme-toggle svg { transform: none; }
+  @starting-style {
+    .theme-toggle svg { transform: none; }
+  }
   dialog:not(.instant) { transform: none; }
   @starting-style {
     dialog:not(.instant)[open] { transform: none; }

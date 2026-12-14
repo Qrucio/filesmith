@@ -254,6 +254,7 @@ export function Controls({
   pdfs,
   dirty,
 }: Props) {
+  const [resetting, setResetting] = useState(false);
   const info = doc?.info;
   const settings = settingsFor(preferences, info, pdfs && !images);
   const { ceiling, format, dpi, quality, maxEdge, pdfMode } = settings;
@@ -373,9 +374,14 @@ export function Controls({
           <button
             className="icon"
             disabled={!dirty}
+            data-resetting={resetting || undefined}
             title="Reset settings"
             aria-label="Reset settings"
-            onClick={onReset}
+            onClick={() => {
+              setResetting(true);
+              onReset();
+            }}
+            onAnimationEnd={() => setResetting(false)}
           >
             <RotateCcw size={15} />
           </button>
