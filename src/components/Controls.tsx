@@ -473,7 +473,7 @@ export function Controls({
         </FileSettings>
       )}
       {pdfs ? (
-        <details className="settings-group pdf-advanced" key={doc?.id ?? "batch"}>
+        <details className="settings-group pdf-advanced">
           <summary className="line">
             <span>{mixed ? "PDFs" : "PDF options"}</span>
             <span className={pdfChoice === "raster" ? "warning" : undefined}>

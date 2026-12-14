@@ -244,7 +244,7 @@ export function TopBar({
           title={light ? "Use dark theme" : "Use light theme"}
           aria-label={light ? "Use dark theme" : "Use light theme"}
         >
-          {light ? <Moon size={18} /> : <Sun size={19} />}
+          {light ? <Moon size={18} /> : <Sun size={18} />}
         </button>
       </nav>
     </header>

@@ -567,9 +567,7 @@ function DocumentView({ doc, count, ratio, edits, onEdit }: Props & { count: num
           </button>
         </div>
       </div>
-      {notice && (
-        <p className={mode === "Redact" || hasRedactions ? "pdf-hint sensitive" : "pdf-hint"}>{notice}</p>
-      )}
+      <p className={mode === "Redact" || hasRedactions ? "pdf-hint sensitive" : "pdf-hint"}>{notice}</p>
       <div
         className="pdf-scroll"
         ref={scroll}

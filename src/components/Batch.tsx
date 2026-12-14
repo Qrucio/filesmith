@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Archive, AudioLines, Film, ChevronRight, Download, File, PinOff, X } from "lucide-react";
+import { Archive, AudioLines, Check, Film, ChevronRight, Download, File, PinOff, X } from "lucide-react";
 import { outputFormat, outputName, sourceLabel } from "../lib/conversion";
 import { download, zipFiles } from "../lib/export";
 import { timecode } from "../lib/audio-edits";
@@ -27,13 +27,13 @@ interface Props {
 }
 
 export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, onClear, onUpdate }: Props) {
-  const [archive, setArchive] = useState<{ version: string; count?: number; error?: string }>();
-  const [clearing, setClearing] = useState<string>();
+  const [archive, setArchive] = useState<{ version: string; count?: number; done?: boolean; error?: string }>();
+  const [clearing, setClearing] = useState(false);
   const version = docs.map((d) => d.id + "." + d.revision).join(",");
-  const { count, error } = archive?.version === version ? archive : {};
-  const ids = docs.map((d) => d.id).join(",");
-  const confirm = clearing === ids;
+  const { count, done, error } = archive?.version === version ? archive : {};
+  const confirm = clearing && docs.length > 0;
   const abort = useRef<AbortController | null>(null);
+  const savedTimer = useRef<number>(0);
   const ready = docs.filter((d) => d.result && !d.result.blockedReason);
   const pending = docs.filter((d) => !d.result && !d.error).length;
   const pinned = docs.filter((d) => d.pinned).length;
@@ -42,19 +42,27 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
   const unchanged = ready.filter((d) => d.result?.original).length;
   const failed = docs.length - ready.length - pending;
   useEffect(() => {
-    return () => abort.current?.abort();
+    return () => {
+      abort.current?.abort();
+      window.clearTimeout(savedTimer.current);
+    };
   }, [version]);
 
   async function saveAll() {
     const controller = new AbortController();
     abort.current = controller;
+    window.clearTimeout(savedTimer.current);
     setArchive({ version, count: 0 });
     try {
       const entries = ready.map((doc) => ({ name: outputName(doc), blob: doc.result!.blob }));
       const zip = await zipFiles(entries, controller.signal, (n) => setArchive({ version, count: n }));
       if (!controller.signal.aborted) {
         download(zip, "filesmith.zip");
-        setArchive(undefined);
+        setArchive({ version, done: true });
+        savedTimer.current = window.setTimeout(
+          () => setArchive((prev) => (prev?.version === version && prev.done ? undefined : prev)),
+          1400,
+        );
       }
     } catch (err) {
       if (!controller.signal.aborted)
@@ -76,7 +84,7 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
           <h1>{docs.length} files</h1>
           {confirm ? (
             <div className="line">
-              <button className="quiet" onClick={() => setClearing(undefined)}>
+              <button className="quiet" onClick={() => setClearing(false)}>
                 Cancel
               </button>
               <button className="secondary bad" onClick={onClear}>
@@ -84,7 +92,7 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
               </button>
             </div>
           ) : (
-            <button className="quiet" onClick={() => setClearing(ids)}>
+            <button className="quiet" onClick={() => setClearing(true)}>
               Clear all
             </button>
           )}
@@ -248,7 +256,7 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
           </div>
           {!!pending && (
             <div className="size-meter">
-              <i style={{ transform: `scaleX(${ready.length / docs.length})` }} />
+              <i style={{ transform: `scaleX(${(docs.length - pending) / Math.max(1, docs.length)})` }} />
             </div>
           )}
           {input > 0 && (
@@ -273,11 +281,17 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
           {count === undefined ? (
             <button
               className={ready.length > 0 && unchanged === ready.length ? "secondary" : "primary"}
+              aria-label={done ? `Download ZIP (${ready.length})` : undefined}
+              data-saved={done || undefined}
               disabled={!ready.length || !!pending}
               onClick={saveAll}
             >
-              <Archive />
-              {pending ? `Processing ${pending} more…` : `Download ZIP (${ready.length})`}
+              {done ? <Check /> : <Archive />}
+              {pending
+                ? `Processing ${pending} more…`
+                : done
+                  ? "ZIP saved"
+                  : `Download ZIP (${ready.length})`}
             </button>
           ) : (
             <button
@@ -287,6 +301,11 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
                 setArchive(undefined);
               }}
             >
+              <span
+                className="fill"
+                aria-hidden="true"
+                style={{ transform: `scaleX(${ready.length ? count / ready.length : 0})` }}
+              />
               Cancel ZIP · {count} of {ready.length}
             </button>
           )}

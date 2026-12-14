@@ -142,6 +142,7 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
   const [zoom, setZoom] = useState(1);
   const [playing, setPlaying] = useState(false);
   const [loop, setLoop] = useState(false);
+  const [dropTarget, setDropTarget] = useState<number>();
   const output = !doc.result?.original && doc.result?.blob.size ? doc.result.blob : undefined;
   const [warning, setWarning] = useState("");
   const context = useRef<AudioContext | null>(null);
@@ -674,12 +675,20 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
                 <button
                   key={i}
                   draggable
+                  className={dropTarget === i ? "drop-target" : undefined}
                   aria-label={"Clip " + (i + 1)}
                   aria-pressed={i === active}
                   onClick={() => select(boundaries[i])}
                   onDragStart={(e) => e.dataTransfer.setData("application/x-filesmith-clip", String(i))}
+                  onDragEnter={(e) => {
+                    e.preventDefault();
+                    setDropTarget(i);
+                  }}
                   onDragOver={(e) => e.preventDefault()}
+                  onDragLeave={() => setDropTarget((prev) => (prev === i ? undefined : prev))}
+                  onDragEnd={() => setDropTarget(undefined)}
                   onDrop={(e) => {
+                    setDropTarget(undefined);
                     const index = e.dataTransfer.getData("application/x-filesmith-clip");
                     if (index !== "") {
                       e.preventDefault();

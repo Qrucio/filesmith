@@ -652,8 +652,8 @@ export function PdfPage({
               ...positioned(e),
               color: e.color,
               fontSize: (e.size * width) / view.width,
-              background: e.type === "replace" ? "white" : "transparent",
-            };
+              "--pdf-fill": e.type === "replace" ? "white" : "transparent",
+            } as CSSProperties;
             if (mode === "Add text" && e.type === "text") {
               return (
                 <DraggableText

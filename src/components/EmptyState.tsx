@@ -80,7 +80,7 @@ export function EmptyState({ onOpen, onSample, loading, dragging, mod }: Props) 
   return (
     <main className="home">
       <div className="welcome">
-        <section className={`dropzone ${dragging ? "dragging" : ""}`} onClick={onOpen}>
+        <section className={`dropzone ${dragging ? "dragging" : ""}`}>
           <i className="corner tl" />
           <i className="corner tr" />
           <i className="corner bl" />
@@ -89,7 +89,7 @@ export function EmptyState({ onOpen, onSample, loading, dragging, mod }: Props) 
           <h1>{dragging ? "Release to add files" : "Drop files here"}</h1>
           <p>Compress, convert and edit images, video, audio and PDFs.</p>
           <div className="pick-row">
-            <button className="primary choose">
+            <button type="button" className="primary choose" onClick={onOpen}>
               <Plus size={19} />
               Choose files
             </button>

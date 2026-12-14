@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeftRight, Eye, FileWarning, LoaderCircle, ScanSearch } from "lucide-react";
 import type { Doc } from "../lib/types";
 import { outputFormat, sourceLabel } from "../lib/conversion";
@@ -14,12 +14,17 @@ interface Props {
 function useUrl(blob?: Blob) {
   const [entry, setEntry] = useState<{ blob: Blob; url: string }>();
   useLayoutEffect(() => {
-    if (!blob) return;
+    if (!blob) {
+      setEntry(undefined);
+      return;
+    }
     const next = URL.createObjectURL(blob);
     queueMicrotask(() => setEntry({ blob, url: next }));
-    return () => URL.revokeObjectURL(next);
+    return () => {
+      window.setTimeout(() => URL.revokeObjectURL(next), 1000);
+    };
   }, [blob]);
-  return entry && entry.blob === blob ? entry.url : undefined;
+  return blob ? entry?.url : undefined;
 }
 
 const modes = ["Output", "Compare", "Difference"] as const;
@@ -27,18 +32,32 @@ type ViewMode = (typeof modes)[number] | "Original";
 
 export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
   const [mode, setMode] = useState<ViewMode>("Output");
-  const [split, setSplit] = useState(50);
   const [box, setBox] = useState({ w: 0, h: 0 });
-  const pointer = useRef({ x: 0.5, y: 0.5 });
-  const raf = useRef(0);
+  const [loaded, setLoaded] = useState(0);
+  const [lastOutput, setLastOutput] = useState<Blob>();
   const stage = useRef<HTMLDivElement>(null);
   const source = useRef<HTMLImageElement>(null);
   const output = useRef<HTMLImageElement>(null);
+  const outputLayer = useRef<HTMLDivElement>(null);
+  const splitLine = useRef<HTMLDivElement>(null);
+  const leftBadge = useRef<HTMLSpanElement>(null);
+  const rightBadge = useRef<HTMLSpanElement>(null);
   const lens = useRef<HTMLCanvasElement>(null);
+  const splitValue = useRef(50);
+  const pointerValue = useRef({ x: 0.5, y: 0.5 });
+  const wipeRaf = useRef(0);
+  const loupeRaf = useRef(0);
   const { result, info } = doc;
   const frame = info;
+
+  useLayoutEffect(() => {
+    if (doc.error || result?.original) setLastOutput(undefined);
+    else if (result?.blob) setLastOutput(result.blob);
+  }, [doc.error, result]);
+
+  const activeAfterBlob = result ? (result.original ? undefined : result.blob) : doc.error ? undefined : lastOutput;
   const before = useUrl(info ? doc.file : undefined);
-  const after = useUrl(!result?.original ? result?.blob : undefined);
+  const after = useUrl(activeAfterBlob);
   const current = after ? (diff ? "Difference" : mode) : "Output";
   const compare = current === "Compare";
   const magnify = loupe && !!after && current !== "Difference";
@@ -47,23 +66,34 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
   const height = (frame?.height ?? 0) * scale;
   const failed = doc.error && !info;
 
-  useLayoutEffect(() => {
-    const resize = new ResizeObserver(([entry]) =>
-      setBox({ w: entry.contentRect.width, h: entry.contentRect.height }),
-    );
-    resize.observe(stage.current!);
-    return () => resize.disconnect();
-  }, []);
+  const paintWipe = useCallback(
+    (pct: number) => {
+      if (outputLayer.current) {
+        outputLayer.current.style.clipPath = compare ? `inset(-1px -1px -1px ${pct}%)` : "";
+      }
+      if (splitLine.current) {
+        splitLine.current.style.transform = `translateX(${(pct / 100) * width}px)`;
+      }
+      if (leftBadge.current) {
+        leftBadge.current.style.opacity = String(Math.max(0, Math.min(1, (pct - 22) / 4)));
+      }
+      if (rightBadge.current) {
+        rightBadge.current.style.opacity = String(Math.max(0, Math.min(1, (78 - pct) / 4)));
+      }
+    },
+    [compare, width],
+  );
 
-  const paintRef = useRef<() => void>(() => {});
-  const paintLens = () => {
+  const paintLoupe = useCallback(() => {
     const a = source.current,
       b = output.current,
       canvas = lens.current;
-    if (!canvas || !width || !height) return;
-    canvas.style.left = Math.max(0, Math.min(width - 178, pointer.current.x * width - 89)) + "px";
-    canvas.style.top = Math.max(0, Math.min(height - 178, pointer.current.y * height - 89)) + "px";
-    if (!a?.naturalWidth || !b?.naturalWidth || !info) return;
+    if (!canvas || !info) return;
+    const { x, y } = pointerValue.current;
+    const lx = Math.max(0, Math.min(width - 178, x * width - 89));
+    const ly = Math.max(0, Math.min(height - 178, y * height - 89));
+    canvas.style.transform = `translate(${lx}px, ${ly}px)`;
+    if (!a?.naturalWidth || !b?.naturalWidth) return;
     const ctx = canvas.getContext("2d")!;
     const r = canvas.width / 2;
     ctx.fillStyle = "#777";
@@ -76,37 +106,32 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
       ctx.clip();
       const w = info.width * zoom;
       const h = info.height * zoom;
-      ctx.drawImage(
-        img,
-        Math.round(r - pointer.current.x * w),
-        Math.round(r - pointer.current.y * h),
-        w,
-        h,
-      );
+      ctx.drawImage(img, Math.round(r - x * w), Math.round(r - y * h), w, h);
       ctx.restore();
     }
     ctx.fillStyle = "white";
     ctx.fillRect(r, 0, 1, r * 2);
-  };
+  }, [height, info, scale, width]);
+
   useLayoutEffect(() => {
-    paintRef.current = paintLens;
-  });
+    const resize = new ResizeObserver(([entry]) =>
+      setBox({ w: entry.contentRect.width, h: entry.contentRect.height }),
+    );
+    resize.observe(stage.current!);
+    return () => {
+      resize.disconnect();
+      cancelAnimationFrame(wipeRaf.current);
+      cancelAnimationFrame(loupeRaf.current);
+    };
+  }, []);
+
   useLayoutEffect(() => {
-    paintRef.current();
-  }, [magnify, info, scale, width, height, before, after]);
+    paintWipe(splitValue.current);
+  }, [paintWipe]);
 
   useEffect(() => {
-    if (!magnify && raf.current) {
-      cancelAnimationFrame(raf.current);
-      raf.current = 0;
-    }
-    return () => {
-      if (raf.current) {
-        cancelAnimationFrame(raf.current);
-        raf.current = 0;
-      }
-    };
-  }, [magnify]);
+    if (magnify) paintLoupe();
+  }, [magnify, loaded, paintLoupe]);
 
   return (
     <section className="viewer" aria-label="File preview">
@@ -139,7 +164,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
             className="icon loupe"
             title="Magnifier (L)"
             aria-label="Magnifier"
-            aria-pressed={magnify}
+            aria-pressed={loupe && !!after}
             disabled={!after || current === "Difference"}
             onClick={onToggleLoupe}
           >
@@ -159,11 +184,14 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
             onPointerMove={(e) => {
               if (!magnify || !width || !height) return;
               const rect = e.currentTarget.getBoundingClientRect();
-              pointer.current = { x: (e.clientX - rect.left) / width, y: (e.clientY - rect.top) / height };
-              if (!raf.current) {
-                raf.current = requestAnimationFrame(() => {
-                  raf.current = 0;
-                  paintRef.current();
+              pointerValue.current = {
+                x: Math.max(0, Math.min(1, (e.clientX - rect.left) / width)),
+                y: Math.max(0, Math.min(1, (e.clientY - rect.top) / height)),
+              };
+              if (!loupeRaf.current) {
+                loupeRaf.current = requestAnimationFrame(() => {
+                  loupeRaf.current = 0;
+                  paintLoupe();
                 });
               }
             }}
@@ -173,29 +201,38 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
                 ref={source}
                 src={before}
                 alt="Original"
-                onLoad={() => paintRef.current()}
+                onLoad={() => setLoaded((v) => v + 1)}
                 draggable={false}
               />
             </div>
             {after && (
               <div
+                ref={outputLayer}
                 className="layer output"
-                style={{ clipPath: compare ? `inset(-1px -1px -1px ${split}%)` : undefined }}
+                style={{ clipPath: compare ? `inset(-1px -1px -1px ${splitValue.current}%)` : undefined }}
               >
                 <img
                   ref={output}
                   src={after}
                   alt="Converted output"
-                  onLoad={() => paintRef.current()}
+                  onLoad={() => setLoaded((v) => v + 1)}
                   draggable={false}
                 />
               </div>
             )}
             {compare && (
               <>
-                {split > 24 && <span className="badge left">Original</span>}
-                {split < 76 && <span className="badge right">Output</span>}
-                <div className="split" style={{ left: `${split}%` }}>
+                <span ref={leftBadge} className="badge left" aria-hidden="true">
+                  Original
+                </span>
+                <span ref={rightBadge} className="badge right" aria-hidden="true">
+                  Output
+                </span>
+                <div
+                  ref={splitLine}
+                  className="split"
+                  style={{ transform: `translateX(${(splitValue.current / 100) * width}px)` }}
+                >
                   <ArrowLeftRight />
                 </div>
                 <input
@@ -203,13 +240,31 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
                   min="0"
                   max="100"
                   step="0.1"
-                  value={split}
+                  defaultValue={50}
                   aria-label="Compare original with output"
-                  onChange={(e) => setSplit(Number(e.target.value))}
+                  onChange={(e) => {
+                    splitValue.current = Number(e.currentTarget.value);
+                    if (!wipeRaf.current) {
+                      wipeRaf.current = requestAnimationFrame(() => {
+                        wipeRaf.current = 0;
+                        paintWipe(splitValue.current);
+                      });
+                    }
+                  }}
                 />
               </>
             )}
-            {magnify && <canvas ref={lens} width="178" height="178" className="lens" />}
+            {magnify && (
+              <canvas
+                ref={lens}
+                width="178"
+                height="178"
+                className="lens"
+                style={{
+                  transform: `translate(${Math.max(0, Math.min(width - 178, pointerValue.current.x * width - 89))}px, ${Math.max(0, Math.min(height - 178, pointerValue.current.y * height - 89))}px)`,
+                }}
+              />
+            )}
           </div>
         )}
       </div>

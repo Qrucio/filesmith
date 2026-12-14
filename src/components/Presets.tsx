@@ -139,30 +139,37 @@ export function Presets({ settings, apply }: { settings: Preferences; apply: (ne
         <div className="presets">
           <div className="line">
             <h2>Presets</h2>
-            <button className="icon" title="Close presets" onClick={() => dialog.current?.close()}>
+            <button
+              className="icon"
+              title="Close presets"
+              aria-label="Close presets"
+              onClick={() => dialog.current?.close()}
+            >
               <X />
             </button>
           </div>
-          {items.map((item) => (
-            <div className="line saved" key={item.name}>
-              <button
-                onClick={() => {
-                  apply(item.settings);
-                  dialog.current?.close();
-                }}
-              >
-                <strong>{item.name}</strong>
-                <small>{describe(item.settings)}</small>
-              </button>
-              <button
-                className="icon"
-                aria-label={`Delete ${item.name}`}
-                onClick={() => write(items.filter((i) => i !== item))}
-              >
-                <Trash2 />
-              </button>
-            </div>
-          ))}
+          <div className="preset-list">
+            {items.map((item) => (
+              <div className="line saved" key={item.name}>
+                <button
+                  onClick={() => {
+                    apply(item.settings);
+                    dialog.current?.close();
+                  }}
+                >
+                  <strong>{item.name}</strong>
+                  <small>{describe(item.settings)}</small>
+                </button>
+                <button
+                  className="icon"
+                  aria-label={`Delete ${item.name}`}
+                  onClick={() => write(items.filter((i) => i !== item))}
+                >
+                  <Trash2 />
+                </button>
+              </div>
+            ))}
+          </div>
           <form
             onSubmit={(e) => {
               e.preventDefault();

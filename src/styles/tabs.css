@@ -7,8 +7,10 @@
 .batch-tab, .file-tab {
   flex: none; display: flex; align-items: center; height: 38px;
   border-radius: 8px; color: var(--muted);
-  transition: background-color .16s, color .16s;
+  transition: background-color .16s var(--ease), color .16s var(--ease), transform .16s var(--ease);
 }
+.batch-tab:active, .file-tab:active { transform: scale(0.98); transition-duration: .12s; }
+.file-tab .tab-open:active, .file-tab .tab-close:active { transform: none; }
 .batch-tab { gap: 7px; padding: 0 10px; }
 .batch-tab span {
   font-size: 12px; min-width: 20px; padding: 1px 5px; border-radius: 5px;
@@ -35,13 +37,15 @@
 .tab-name { display: flex; min-width: 0; white-space: nowrap; }
 .tab-close {
   width: 24px; height: 26px; border-radius: 5px; color: var(--soft); flex: none;
+  transition: opacity .14s var(--ease), background-color .16s var(--ease), color .16s var(--ease);
 }
-.batch-tab:hover, .file-tab:hover, .tab-scroll:hover:enabled { background: var(--panel); color: var(--ink); }
 .file-tab.current, .batch-tab[aria-current] { background: var(--field); color: var(--ink); }
 .batch-tab[aria-current] svg { color: var(--accent); }
 .batch-tab[aria-current] span { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
-.tab-close:hover { background: var(--hover); color: var(--ink); }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
+  .batch-tab:hover, .file-tab:hover, .tab-scroll:hover:enabled { background: var(--panel); color: var(--ink); }
+  .file-tab.current:hover, .batch-tab[aria-current]:hover { background: var(--hover); }
+  .tab-close:hover { background: var(--hover); color: var(--ink); }
   .file-tab:not(.current, :hover, :focus-within) .tab-close { opacity: 0; }
 }
 @media (max-width: 1040px) {
@@ -59,6 +63,6 @@
   .tab-close { width: 30px; height: 34px; }
   .tab-scroll { display: none; }
   .batch-tab { padding: 0 7px; gap: 5px; }
-  .tab-rail { scroll-snap-type: x proximity; }
+  .tab-rail { scroll-snap-type: x proximity; overscroll-behavior-x: contain; }
   .file-tab { scroll-snap-align: start; }
 }

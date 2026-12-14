@@ -42,6 +42,7 @@ function ShortcutDialog({ onClose }: { onClose: () => void }) {
   return (
     <dialog
       ref={ref}
+      className="instant"
       aria-labelledby="shortcuts"
       onClose={onClose}
       onClick={(e) => {
@@ -78,7 +79,18 @@ export default function App() {
   const [diff, setDiff] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [help, setHelp] = useState(false);
-  const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
+  const [notice, setNotice] = useState<{ id: number; text: string; error?: boolean; leaving?: boolean }>();
+  const noticeSeq = useRef(0);
+  const showNotice = (next: { text: string; error?: boolean }) =>
+    setNotice({ id: ++noticeSeq.current, ...next });
+  const dismissNotice = () => {
+    if (!notice || notice.leaving) return;
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setNotice(undefined);
+      return;
+    }
+    setNotice({ ...notice, leaving: true });
+  };
   const [light, setLight] = useState(() => document.documentElement.dataset.theme === "light");
   const [loading, setLoading] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -109,7 +121,7 @@ export default function App() {
       if (!signal?.aborted) add(files, prefs);
     } catch {
       if (!signal?.aborted)
-        setNotice({ text: "Couldn't open this sample. Try again or choose a local file.", error: true });
+        showNotice({ text: "Couldn't open this sample. Try again or choose a local file.", error: true });
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -140,25 +152,41 @@ export default function App() {
     if (!doc.result || doc.result.blockedReason) return;
     const name = outputName(doc);
     download(doc.result.blob, name);
-    setNotice({ text: `Downloading ${name} · ${bytes(doc.result.blob.size)}` });
+    showNotice({ text: `Downloading ${name} · ${bytes(doc.result.blob.size)}` });
   }
 
-  async function copy(doc: Doc) {
-    if (doc.kind !== "image" || !doc.result || doc.result.blockedReason) return;
+  async function copy(doc: Doc): Promise<boolean> {
+    if (doc.kind !== "image" || !doc.result || doc.result.blockedReason) return false;
     try {
       await copyImage(doc.result.blob);
-      setNotice({ text: "Image copied to clipboard" });
+      showNotice({ text: "Image copied to clipboard" });
+      return true;
     } catch {
-      setNotice({
+      showNotice({
         text: "Couldn't access the clipboard. Allow clipboard access or download the image.",
         error: true,
       });
+      return false;
     }
   }
 
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(undefined), notice.error ? 7000 : 3600);
+    if (notice.leaving) {
+      const timer = window.setTimeout(() => setNotice(undefined), 180);
+      return () => window.clearTimeout(timer);
+    }
+    const timer = window.setTimeout(
+      () =>
+        setNotice((prev) =>
+          prev?.id === notice.id
+            ? matchMedia("(prefers-reduced-motion: reduce)").matches
+              ? undefined
+              : { ...prev, leaving: true }
+            : prev,
+        ),
+      notice.error ? 7000 : 3600,
+    );
     return () => window.clearTimeout(timer);
   }, [notice]);
 
@@ -195,7 +223,7 @@ export default function App() {
       }
       if (
         target instanceof HTMLElement &&
-        target.closest("input, textarea, select, [contenteditable], [role=slider]")
+        target.closest("input:not([type=range]), textarea, select, [contenteditable], [role=slider]")
       )
         return;
       const single = active && !batch;
@@ -243,7 +271,9 @@ export default function App() {
       document.documentElement.dataset.pointer = "1";
     };
     const keyboard = (e: KeyboardEvent) => {
-      if (e.key === "Tab") delete document.documentElement.dataset.pointer;
+      if (["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+        delete document.documentElement.dataset.pointer;
+      }
     };
     window.addEventListener("pointerdown", pointer, true);
     window.addEventListener("keydown", keyboard, true);
@@ -270,6 +300,9 @@ export default function App() {
   function toggleLight() {
     const theme = light ? "dark" : "light";
     document.documentElement.dataset.theme = theme;
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", theme === "light" ? "#f6f6f5" : "#111214");
     setLight(!light);
     try {
       localStorage.setItem("theme", theme);
@@ -362,17 +395,22 @@ export default function App() {
           e.target.value = "";
         }}
       />
-      {dragging && active && (
-        <div className="drop-overlay">
+      {active && (
+        <div className={dragging ? "drop-overlay on" : "drop-overlay"} aria-hidden={!dragging}>
           <Files size={36} />
           Drop to add files
         </div>
       )}
       {notice && (
-        <div role="status" className="toast pop">
+        <div
+          key={notice.id}
+          role="status"
+          aria-live="polite"
+          className={notice.leaving ? "toast leaving" : "toast"}
+        >
           {notice.error ? <CircleAlert /> : <Check />}
           <span>{notice.text}</span>
-          <button className="icon" aria-label="Dismiss" onClick={() => setNotice(undefined)}>
+          <button className="icon" aria-label="Dismiss" onClick={dismissNotice}>
             <X />
           </button>
         </div>
