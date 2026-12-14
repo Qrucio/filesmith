@@ -18,7 +18,7 @@
 .pdf-toolbar button[aria-pressed=true] {
   color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--stage));
 }
-.pdf-actions button:last-child { margin-left: 8px; border: 1px solid var(--edge); }
+.pdf-actions button:last-child { margin-left: 8px; border: 1px solid var(--line); }
 .pdf-hint {
   color: var(--muted); font-size: 13px; background: var(--panel); padding: 8px 16px;
   border-bottom: 1px solid var(--line); text-align: center;
@@ -53,7 +53,51 @@
   display: block; text-align: left; white-space: pre; font: 400 12px/1.2 Arial, sans-serif;
 }
 .pdf-written.pdf-run { z-index: 2; outline: 1px dashed #186be1; }
+.pdf-written.pdf-movable { cursor: grab; touch-action: none; user-select: none; padding: 0; border-radius: 2px; }
+.pdf-written.pdf-movable.dragging { cursor: grabbing; outline: 2px solid #186be1; background: #2779e717 !important; }
 .pdf-insert { cursor: crosshair; }
+.pdf-inline-box { position: absolute; z-index: 5; }
+.pdf-inline-editor {
+  display: inline-grid; position: relative; font-family: Arial, sans-serif; line-height: 1.2;
+  outline: 1.5px solid #186be1; border-radius: 2px; background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+}
+.pdf-inline-mirror, .pdf-inline-textarea {
+  grid-area: 1 / 1; font: inherit; line-height: 1.2; letter-spacing: normal; white-space: pre;
+  padding: 0; margin: 0; border: 0; min-width: 3ch; min-height: 1.2em;
+}
+.pdf-inline-mirror { visibility: hidden; pointer-events: none; }
+.pdf-inline-textarea {
+  width: 100%; height: 100%; resize: none; overflow: hidden; background: transparent;
+  color: inherit; outline: none;
+}
+.pdf-inline-textarea::placeholder { color: #71757c; opacity: 1; }
+.pdf-inline-bar {
+  position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 6;
+  display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 8px;
+  background: var(--panel); color: var(--ink); border: 1px solid var(--edge);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25); white-space: nowrap;
+}
+.pdf-inline-bar.below { top: calc(100% + 6px); bottom: auto; }
+.pdf-inline-bar.align-right { left: auto; right: 0; }
+.pdf-inline-drag {
+  width: 26px; height: 26px; border-radius: 5px; color: var(--muted); cursor: grab; touch-action: none;
+}
+.pdf-inline-drag:active { cursor: grabbing; transform: none !important; }
+.pdf-inline-drag:hover { background: var(--field); color: var(--ink); }
+.pdf-inline-size { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: var(--muted); }
+.pdf-inline-size input {
+  width: 44px; height: 26px; padding: 0 4px; border: 1px solid var(--edge); border-radius: 5px;
+  background: var(--bg); color: var(--ink); font: 12px var(--mono); text-align: center;
+}
+.pdf-inline-bar input[type=color] {
+  width: 26px; height: 26px; padding: 2px; border: 1px solid var(--edge); border-radius: 5px;
+  background: var(--bg); cursor: pointer;
+}
+.pdf-inline-action { width: 26px; height: 26px; border-radius: 5px; color: var(--muted); }
+.pdf-inline-action:hover { background: var(--field); color: var(--ink); }
+.pdf-inline-action.done { color: var(--accent); }
+.pdf-inline-action.done:hover { background: color-mix(in srgb, var(--accent) 14%, var(--field)); }
 .pdf-widget {
   background: #eef6ff; color: #111; accent-color: #195fc2; padding: 0 3px; margin: 0;
   outline: 1px solid #4786cf; border: none; border-radius: 1px; resize: none; z-index: 1;

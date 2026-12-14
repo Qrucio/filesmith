@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeftRight, FileWarning, LoaderCircle, ScanSearch } from "lucide-react";
+import { ArrowLeftRight, Eye, FileWarning, LoaderCircle, ScanSearch } from "lucide-react";
 import type { Doc } from "../lib/types";
 import { outputFormat, sourceLabel } from "../lib/conversion";
 import { formatLabel } from "../lib/format";
@@ -22,10 +22,11 @@ function useUrl(blob?: Blob) {
   return entry && entry.blob === blob ? entry.url : undefined;
 }
 
-const modes = ["Original", "Compare", "Output", "Difference"] as const;
+const modes = ["Output", "Compare", "Difference"] as const;
+type ViewMode = (typeof modes)[number] | "Original";
 
 export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
-  const [mode, setMode] = useState<(typeof modes)[number]>("Compare");
+  const [mode, setMode] = useState<ViewMode>("Output");
   const [split, setSplit] = useState(50);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const pointer = useRef({ x: 0.5, y: 0.5 });
@@ -38,7 +39,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
   const frame = info;
   const before = useUrl(info ? doc.file : undefined);
   const after = useUrl(!result?.original ? result?.blob : undefined);
-  const current = after ? (diff ? "Difference" : mode) : "Original";
+  const current = after ? (diff ? "Difference" : mode) : "Output";
   const compare = current === "Compare";
   const magnify = loupe && !!after && current !== "Difference";
   const scale = frame ? Math.min(box.w / frame.width, box.h / frame.height) : 0;
@@ -92,7 +93,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
   });
   useLayoutEffect(() => {
     paintRef.current();
-  }, [magnify, info, scale, width, height]);
+  }, [magnify, info, scale, width, height, before, after]);
 
   useEffect(() => {
     if (!magnify && raf.current) {
@@ -114,7 +115,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
           {modes.map((m) => (
             <button
               key={m}
-              disabled={!after && m !== "Original"}
+              disabled={!after && m !== "Output"}
               aria-pressed={current === m}
               onClick={() => setMode(m)}
             >
@@ -122,16 +123,29 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
             </button>
           ))}
         </div>
-        <button
-          className="icon loupe"
-          title="Magnifier (L)"
-          aria-label="Magnifier"
-          aria-pressed={magnify}
-          disabled={!after || current === "Difference"}
-          onClick={onToggleLoupe}
-        >
-          <ScanSearch size={19} />
-        </button>
+        <div className="view-tools-right">
+          <button
+            className="quiet show-original"
+            aria-label="Show original"
+            title="Show original image"
+            aria-pressed={current === "Original"}
+            disabled={!after}
+            onClick={() => setMode(current === "Original" ? "Output" : "Original")}
+          >
+            <Eye size={16} />
+            <span>Show original</span>
+          </button>
+          <button
+            className="icon loupe"
+            title="Magnifier (L)"
+            aria-label="Magnifier"
+            aria-pressed={magnify}
+            disabled={!after || current === "Difference"}
+            onClick={onToggleLoupe}
+          >
+            <ScanSearch size={19} />
+          </button>
+        </div>
       </div>
       <div className="stage" ref={stage}>
         {failed ? (
@@ -140,7 +154,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
           <LoaderCircle className="spin" size={24} />
         ) : (
           <div
-            className={`frame ${current.toLowerCase()}`}
+            className={`frame ${current.toLowerCase()}${after ? " has-output" : ""}`}
             style={{ width, height }}
             onPointerMove={(e) => {
               if (!magnify || !width || !height) return;

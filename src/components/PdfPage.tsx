@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
-import { LoaderCircle } from "lucide-react";
+import { Check, LoaderCircle, Move, Trash2 } from "lucide-react";
 import { Util, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { canvasScale } from "../lib/canvas-limits";
 import type { PdfEdit, PdfRect } from "../lib/pdf-edits";
 
-export type Mode = "Read" | "Edit text" | "Add text" | "Fill forms" | "Redact" | "Output";
+export type Mode = "Read" | "Edit text" | "Add text" | "Fill forms" | "Redact";
 export type TextEdit = Extract<PdfEdit, { text: string }>;
 export type Draft = { edit: TextEdit; index?: number; width: number; height: number };
+export type ActiveText = TextEdit & { index?: number };
+export type PageMetrics = { ratio: number; width: number; height: number };
 type View = ReturnType<PDFPageProxy["getViewport"]>;
 
 interface Field extends PdfRect {
@@ -146,27 +148,340 @@ function Widget({
   );
 }
 
+function DraggableText({
+  edit,
+  width,
+  viewWidth,
+  onMove,
+  onActivate,
+}: {
+  edit: TextEdit;
+  width: number;
+  viewWidth: number;
+  onMove: (x: number, y: number) => void;
+  onActivate: () => void;
+}) {
+  const [dragPos, setDragPos] = useState<{ x: number; y: number }>();
+  const drag = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    pageW: number;
+    pageH: number;
+    moved: boolean;
+  } | null>(null);
+  const pos = dragPos ?? edit;
+  const style: CSSProperties = {
+    left: pos.x * 100 + "%",
+    top: pos.y * 100 + "%",
+    width: edit.w * 100 + "%",
+    height: edit.h * 100 + "%",
+    color: edit.color,
+    fontSize: (edit.size * width) / viewWidth,
+    background: "transparent",
+  };
+  return (
+    <button
+      type="button"
+      className={dragPos ? "pdf-written pdf-run pdf-movable dragging" : "pdf-written pdf-run pdf-movable"}
+      style={style}
+      aria-label={"Edit or move " + edit.text}
+      title="Drag to move, click to edit"
+      onPointerDown={(e) => {
+        if (e.button !== 0 || !e.isPrimary) return;
+        const pageRect = e.currentTarget.parentElement?.getBoundingClientRect();
+        if (!pageRect?.width || !pageRect.height) return;
+        e.stopPropagation();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag.current = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          origX: edit.x,
+          origY: edit.y,
+          pageW: pageRect.width,
+          pageH: pageRect.height,
+          moved: false,
+        };
+      }}
+      onPointerMove={(e) => {
+        const state = drag.current;
+        if (!state || e.pointerId !== state.pointerId) return;
+        const dx = e.clientX - state.startX;
+        const dy = e.clientY - state.startY;
+        if (!state.moved && Math.hypot(dx, dy) < 4) return;
+        state.moved = true;
+        const maxX = Math.max(0, 1 - edit.w);
+        const maxY = Math.max(0, 1 - edit.h);
+        setDragPos({
+          x: Math.max(0, Math.min(maxX, state.origX + dx / state.pageW)),
+          y: Math.max(0, Math.min(maxY, state.origY + dy / state.pageH)),
+        });
+      }}
+      onPointerUp={(e) => {
+        const state = drag.current;
+        if (!state || e.pointerId !== state.pointerId) return;
+        drag.current = null;
+        if (state.moved && dragPos) {
+          const { x, y } = dragPos;
+          setDragPos(undefined);
+          onMove(x, y);
+        } else {
+          setDragPos(undefined);
+          onActivate();
+        }
+      }}
+      onPointerCancel={() => {
+        drag.current = null;
+        setDragPos(undefined);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onActivate();
+        }
+      }}
+    >
+      {edit.text}
+    </button>
+  );
+}
+
+function InlineTextBox({
+  active,
+  width,
+  viewWidth,
+  onChange,
+  onCommit,
+  onRemove,
+}: {
+  active: ActiveText;
+  width: number;
+  viewWidth: number;
+  onChange: (next: ActiveText) => void;
+  onCommit: () => void;
+  onRemove: () => void;
+}) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [sizeDraft, setSizeDraft] = useState<string>();
+  const drag = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    pageW: number;
+    pageH: number;
+    maxX: number;
+    maxY: number;
+  } | null>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, [active.index, active.page]);
+
+  const fontSize = (active.size * width) / viewWidth;
+  const barClasses = [
+    "pdf-inline-bar",
+    active.y < 0.09 ? "below" : "",
+    active.x > 0.62 ? "align-right" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  function startDrag(e: PointerEvent<HTMLElement>) {
+    if (e.button !== 0 || !e.isPrimary) return;
+    const box = boxRef.current;
+    const page = box?.parentElement;
+    if (!box || !page) return;
+    const pageRect = page.getBoundingClientRect();
+    const boxRect = box.getBoundingClientRect();
+    if (!pageRect.width || !pageRect.height) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: active.x,
+      origY: active.y,
+      pageW: pageRect.width,
+      pageH: pageRect.height,
+      maxX: Math.max(0, 1 - boxRect.width / pageRect.width),
+      maxY: Math.max(0, 1 - boxRect.height / pageRect.height),
+    };
+  }
+
+  function moveDrag(e: PointerEvent<HTMLElement>) {
+    const state = drag.current;
+    if (!state || e.pointerId !== state.pointerId) return;
+    const x = Math.max(0, Math.min(state.maxX, state.origX + (e.clientX - state.startX) / state.pageW));
+    const y = Math.max(0, Math.min(state.maxY, state.origY + (e.clientY - state.startY) / state.pageH));
+    onChange({ ...active, x, y });
+  }
+
+  function endDrag(e: PointerEvent<HTMLElement>) {
+    const state = drag.current;
+    if (!state || e.pointerId !== state.pointerId) return;
+    drag.current = null;
+    inputRef.current?.focus();
+  }
+
+  return (
+    <div
+      ref={boxRef}
+      className="pdf-inline-box"
+      style={{ left: active.x * 100 + "%", top: active.y * 100 + "%" }}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div className={barClasses}>
+        <button
+          type="button"
+          className="pdf-inline-drag"
+          aria-label="Move text box"
+          title="Drag to move"
+          onPointerDown={startDrag}
+          onPointerMove={moveDrag}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+        >
+          <Move size={14} />
+        </button>
+        <label className="pdf-inline-size" title="Font size (pt)">
+          <input
+            type="number"
+            aria-label="Font size"
+            min={4}
+            max={200}
+            step={1}
+            value={sizeDraft ?? String(active.size)}
+            onChange={(e) => {
+              const raw = e.currentTarget.value;
+              setSizeDraft(raw);
+              const pt = Number(raw);
+              if (Number.isFinite(pt) && pt >= 1 && pt <= 400) {
+                onChange({ ...active, size: pt });
+              }
+            }}
+            onBlur={() => setSizeDraft(undefined)}
+          />
+          <span>pt</span>
+        </label>
+        <input
+          type="color"
+          aria-label="Text color"
+          title="Text color"
+          value={active.color}
+          onChange={(e) => onChange({ ...active, color: e.currentTarget.value })}
+        />
+        <button
+          type="button"
+          className="pdf-inline-action"
+          aria-label="Remove text"
+          title="Remove text"
+          onClick={onRemove}
+        >
+          <Trash2 size={14} />
+        </button>
+        <button
+          type="button"
+          className="pdf-inline-action done"
+          aria-label="Done editing text"
+          title="Done (Esc)"
+          onClick={onCommit}
+        >
+          <Check size={14} />
+        </button>
+      </div>
+      <div
+        className="pdf-inline-editor"
+        style={{
+          fontSize: fontSize + "px",
+          color: active.color,
+        }}
+      >
+        <span className="pdf-inline-mirror" aria-hidden="true">
+          {(active.text || " ") + (active.text.endsWith("\n") ? " " : "")}
+        </span>
+        <textarea
+          ref={inputRef}
+          className="pdf-inline-textarea"
+          aria-label="Text"
+          placeholder="Type text…"
+          maxLength={5000}
+          rows={1}
+          value={active.text}
+          onChange={(e) => onChange({ ...active, text: e.currentTarget.value })}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              onCommit();
+            } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+              e.preventDefault();
+              onCommit();
+            }
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
 interface Props {
   pdf: PDFDocumentProxy;
   number: number;
   width: number;
   mode: Mode;
+  hideOverlays: boolean;
   edits: PdfEdit[];
+  activeText?: ActiveText;
+  onStartInline: (next: ActiveText) => void;
+  onChangeInline: (next: ActiveText) => void;
+  onCommitInline: () => void;
+  onRemoveInline: () => void;
   commit: (edit: PdfEdit, index?: number) => void;
   open: (draft: Draft) => void;
-  onMeasure: (n: number, ratio: number) => void;
+  onMeasure: (n: number, metrics: PageMetrics) => void;
 }
 
-export function PdfPage({ pdf, number, width, mode, edits, commit, open, onMeasure }: Props) {
+export function PdfPage({
+  pdf,
+  number,
+  width,
+  mode,
+  hideOverlays,
+  edits,
+  activeText,
+  onStartInline,
+  onChangeInline,
+  onCommitInline,
+  onRemoveInline,
+  commit,
+  open,
+  onMeasure,
+}: Props) {
   const layer = useRef<HTMLDivElement>(null);
-  const [page, setPage] = useState<PDFPageProxy>();
-  const [fields, setFields] = useState<Field[]>();
-  const [runs, setRuns] = useState<TextEdit[]>();
-  const [error, setError] = useState(false);
-  const [annotationError, setAnnotationError] = useState(false);
+  const [pageState, setPageState] = useState<{ pdf: PDFDocumentProxy; page: PDFPageProxy }>();
+  const [fieldsState, setFieldsState] = useState<{ page: PDFPageProxy; list: Field[] }>();
+  const [runsState, setRunsState] = useState<{ page: PDFPageProxy; list: TextEdit[] }>();
+  const [errorPdf, setErrorPdf] = useState<PDFDocumentProxy>();
+  const [annotationErrorPage, setAnnotationErrorPage] = useState<PDFPageProxy>();
   const [draw, setDraw] = useState<PdfRect>();
   const origin = useRef<{ x: number; y: number } | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  const [loadedPage, setLoadedPage] = useState<PDFPageProxy>();
+
+  const page = pageState?.pdf === pdf ? pageState.page : undefined;
+  const fields = page && fieldsState?.page === page ? fieldsState.list : undefined;
+  const runs = page && runsState?.page === page ? runsState.list : undefined;
+  const error = errorPdf === pdf;
+  const annotationError = !!page && annotationErrorPage === page;
+  const loaded = !!page && loadedPage === page;
+
   useEffect(() => {
     let disposed = false;
     let handle: PDFPageProxy | undefined;
@@ -176,11 +491,11 @@ export function PdfPage({ pdf, number, width, mode, edits, commit, open, onMeasu
         if (disposed) return;
         handle = next;
         const view = next.getViewport({ scale: 1 });
-        onMeasure(number, view.height / view.width);
-        setPage(next);
+        onMeasure(number, { ratio: view.height / view.width, width: view.width, height: view.height });
+        setPageState({ pdf, page: next });
       })
       .catch(() => {
-        if (!disposed) setError(true);
+        if (!disposed) setErrorPdf(pdf);
       });
     return () => {
       disposed = true;
@@ -210,42 +525,44 @@ export function PdfPage({ pdf, number, width, mode, edits, commit, open, onMeasu
       .then(() => {
         if (disposed) return;
         target.replaceChildren(canvas);
-        setLoaded(true);
+        setLoadedPage(page);
       })
       .catch(() => {
-        if (!disposed) setError(true);
+        if (!disposed) setErrorPdf(pdf);
       });
     return () => {
       disposed = true;
       task.cancel();
       if (!target.isConnected) canvas.width = canvas.height = 0;
     };
-  }, [page, width]);
+  }, [pdf, page, width]);
 
-  const needsFields = mode === "Fill forms" || (mode !== "Output" && edits.some((e) => e.type === "field"));
+  const needsFields =
+    !hideOverlays && (mode === "Fill forms" || edits.some((e) => e.type === "field"));
   useEffect(() => {
     if (!page || !needsFields || fields) return;
     let disposed = false;
     getFields(page, page.getViewport({ scale: 1 }))
       .then((list) => {
-        if (!disposed) setFields(list);
+        if (!disposed) setFieldsState({ page, list });
       })
       .catch(() => {
-        if (!disposed) setAnnotationError(true);
+        if (!disposed) setAnnotationErrorPage(page);
       });
     return () => {
       disposed = true;
     };
   }, [page, needsFields, fields]);
+
   useEffect(() => {
-    if (!page || !loaded || (mode !== "Edit text" && mode !== "Read" && mode !== "Output") || runs) return;
+    if (!page || !loaded || (mode !== "Edit text" && mode !== "Read") || runs) return;
     let disposed = false;
     getRuns(page, page.getViewport({ scale: 1 }))
       .then((list) => {
-        if (!disposed) setRuns(list);
+        if (!disposed) setRunsState({ page, list });
       })
       .catch(() => {
-        if (!disposed) setAnnotationError(true);
+        if (!disposed) setAnnotationErrorPage(page);
       });
     return () => {
       disposed = true;
@@ -255,7 +572,7 @@ export function PdfPage({ pdf, number, width, mode, edits, commit, open, onMeasu
   if (error) return <span className="pdf-page-message">Couldn’t display page {number}.</span>;
   const view = page?.getViewport({ scale: 1 });
   if (!view) return <LoaderCircle className="spin" />;
-  const pageEdits = mode === "Output" ? [] : edits.filter((e) => e.page === number && e.type !== "field");
+  const pageEdits = hideOverlays ? [] : edits.filter((e) => e.page === number && e.type !== "field");
   function point(e: PointerEvent<HTMLDivElement>) {
     const box = e.currentTarget.getBoundingClientRect();
     return { x: clamp((e.clientX - box.left) / box.width), y: clamp((e.clientY - box.top) / box.height) };
@@ -267,13 +584,15 @@ export function PdfPage({ pdf, number, width, mode, edits, commit, open, onMeasu
   }
   const empty =
     mode === "Edit text" ? runs?.length === 0 : mode === "Fill forms" ? fields?.length === 0 : false;
+  const pageActiveText = activeText?.page === number ? activeText : undefined;
+
   return (
     <>
       <div className="pdf-paint" ref={layer} />
       {!loaded && <LoaderCircle className="spin" />}
       {loaded && (
         <>
-          {(mode === "Read" || mode === "Output" || mode === "Edit text") &&
+          {(mode === "Read" || mode === "Edit text") &&
             runs?.map((run, i) => {
               if (
                 pageEdits.some(
@@ -327,19 +646,45 @@ export function PdfPage({ pdf, number, width, mode, edits, commit, open, onMeasu
             })}
           {pageEdits.map((e) => {
             if (e.type === "field" || e.type === "redact") return null;
+            const index = edits.indexOf(e);
+            if (pageActiveText?.index === index) return null;
             const style = {
               ...positioned(e),
               color: e.color,
               fontSize: (e.size * width) / view.width,
               background: e.type === "replace" ? "white" : "transparent",
             };
-            const index = edits.indexOf(e);
-            return mode === "Edit text" || mode === "Add text" ? (
+            if (mode === "Add text" && e.type === "text") {
+              return (
+                <DraggableText
+                  key={index}
+                  edit={e}
+                  width={width}
+                  viewWidth={view.width}
+                  onMove={(x, y) => commit({ ...e, x, y }, index)}
+                  onActivate={() => {
+                    onCommitInline();
+                    onStartInline({ ...e, index });
+                  }}
+                />
+              );
+            }
+            return mode === "Edit text" && e.type === "replace" ? (
               <button
                 key={index}
                 className="pdf-written pdf-run"
                 style={style}
                 onClick={() => open({ edit: e, index, width: view.width, height: view.height })}
+                aria-label={"Edit " + e.text}
+              >
+                {e.text}
+              </button>
+            ) : mode === "Edit text" && e.type === "text" ? (
+              <button
+                key={index}
+                className="pdf-written pdf-run"
+                style={style}
+                onClick={() => onStartInline({ ...e, index })}
                 aria-label={"Edit " + e.text}
               >
                 {e.text}
@@ -355,26 +700,40 @@ export function PdfPage({ pdf, number, width, mode, edits, commit, open, onMeasu
               className="pdf-insert"
               aria-label={"Add text to page " + number}
               onClick={(e) => {
+                if (activeText) {
+                  onCommitInline();
+                  return;
+                }
                 const box = e.currentTarget.getBoundingClientRect();
-                const x = e.detail ? clamp((e.clientX - box.left) / box.width) : 0.1;
-                const y = e.detail ? clamp((e.clientY - box.top) / box.height) : 0.1;
-                const size = Math.max(6, Math.round(view.width / 48));
-                open({
-                  width: view.width,
-                  height: view.height,
-                  edit: {
-                    type: "text",
-                    text: "",
-                    color: "#111111",
-                    size,
-                    page: number,
-                    x,
-                    y,
-                    w: 1 - x,
-                    h: Math.min(1 - y, (1.2 * size) / view.height),
-                  },
+                const clickX = e.detail ? clamp((e.clientX - box.left) / box.width) : 0.1;
+                const clickY = e.detail ? clamp((e.clientY - box.top) / box.height) : 0.1;
+                const size = Math.max(8, Math.round(view.width / 48));
+                const minW = Math.min(0.2, 48 / view.width);
+                const minH = Math.min(0.2, (size * 1.2) / view.height);
+                const x = Math.min(clickX, Math.max(0, 1 - minW));
+                const y = Math.min(clickY, Math.max(0, 1 - minH));
+                onStartInline({
+                  type: "text",
+                  text: "",
+                  color: "#111111",
+                  size,
+                  page: number,
+                  x,
+                  y,
+                  w: minW,
+                  h: minH,
                 });
               }}
+            />
+          )}
+          {mode === "Add text" && pageActiveText && (
+            <InlineTextBox
+              active={pageActiveText}
+              width={width}
+              viewWidth={view.width}
+              onChange={onChangeInline}
+              onCommit={onCommitInline}
+              onRemove={onRemoveInline}
             />
           )}
           {pageEdits.map(

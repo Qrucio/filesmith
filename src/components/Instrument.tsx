@@ -116,7 +116,9 @@ function ResultSummary({ doc, onChange }: Pick<Props, "doc" | "onChange">) {
         <p>
           {doc.info?.pages} {doc.info?.pages === 1 ? "page" : "pages"} ·{" "}
           {doc.pdfEdits?.some((e) => e.type === "redact")
-            ? "Redacted · Image-only PDF"
+            ? result.pdfMode === "raster"
+              ? "Redacted · Image-only PDF"
+              : "Redacted PDF"
             : doc.pdfEdits?.length
               ? result.pdfMode === "raster"
                 ? "Edited · Image-only PDF"
