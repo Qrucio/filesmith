@@ -101,11 +101,13 @@
   .sample:hover:not(:disabled) { border-color: var(--edge); background: var(--panel); }
   .sample:hover > svg { color: var(--ink); }
 }
+.choose.primary svg { transition: transform .18s var(--ease); }
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
   .dropzone:has(.choose:hover) .choose svg { transform: rotate(90deg); }
-  .samples .quiet:hover:not(:disabled) svg { transform: scale(1.08); }
-  .sample:hover:not(:disabled) { transform: translateY(-1px); }
-  .sample:hover > svg { transform: translate(2px,-2px); }
+  .sample:hover > svg { transform: translate(1px,-1px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .choose.primary svg { transition: none; }
 }
 .sample span { overflow: hidden; }
 .sample strong { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 14px; font-weight: 500; }
