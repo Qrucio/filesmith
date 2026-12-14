@@ -7,7 +7,9 @@ import { fitPdf, type RenderedPage } from "./pdf-fit";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
-const assetDir = import.meta.env.DEV ? "node_modules/pdfjs-dist/" : "pdfjs/";
+const assetDir = import.meta.env.DEV
+  ? "node_modules/pdfjs-dist/"
+  : (import.meta.env.VITE_PDFJS_ASSET_DIR || "pdfjs/");
 const assets = new URL(import.meta.env.BASE_URL + assetDir, document.baseURI).href;
 const PREVIEW_EDGE = 1100;
 export interface PdfInfo {
