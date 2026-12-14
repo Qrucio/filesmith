@@ -28,7 +28,7 @@ const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
 const shortcuts = [
   [mod + " O", "Choose files"],
   [mod + " V", "Paste files or text"],
-  ["↑ ↓", "Previous or next file"],
+  ["← →", "Previous or next file"],
   ["L", "Toggle magnifier"],
   ["Space", "Play media or hold for image differences"],
   [mod + " Z", "Undo edit"],
@@ -335,8 +335,8 @@ export default function App() {
       if (key === "l" && !e.repeat && active.kind === "image") setLoupe((v) => !v);
       if (active.kind === "pdf" && target instanceof HTMLElement && target.closest(".workspace > section"))
         return;
-      if (key === "arrowdown" || key === "arrowup") {
-        const next = docs[docs.indexOf(active) + (key === "arrowdown" ? 1 : -1)];
+      if (key === "arrowright" || key === "arrowleft") {
+        const next = docs[docs.indexOf(active) + (key === "arrowright" ? 1 : -1)];
         if (next) {
           e.preventDefault();
           select(next.id);
