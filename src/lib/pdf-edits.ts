@@ -20,7 +20,7 @@ import {
   pushGraphicsState,
   rgb,
 } from "pdf-lib";
-import { AnnotationMode, type PDFPageProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { AnnotationMode, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { canvasScale } from "./canvas-limits";
 import { withPdf } from "./pdf";
 
@@ -112,6 +112,15 @@ function encodeCanvas(canvas: HTMLCanvasElement, type: "image/jpeg" | "image/png
   );
 }
 
+function coverRect(ctx: CanvasRenderingContext2D, width: number, height: number, rect: PdfRect, color: string) {
+  const left = Math.floor(width * rect.x) - 1;
+  const top = Math.floor(height * rect.y) - 1;
+  const right = Math.ceil(width * (rect.x + rect.w)) + 1;
+  const bottom = Math.ceil(height * (rect.y + rect.h)) + 1;
+  ctx.fillStyle = color;
+  ctx.fillRect(left, top, right - left, bottom - top);
+}
+
 // The opaque marks are burned into the only copy of the pixels BEFORE
 // encoding. Redacted pages never inherit a source PDF object or stream.
 async function pageImage(page: PDFPageProxy, edits: Mark[], redact: boolean, signal: AbortSignal) {
@@ -139,21 +148,13 @@ async function pageImage(page: PDFPageProxy, edits: Mark[], redact: boolean, sig
     ctx.resetTransform();
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
-    const cover = (rect: PdfRect, color: string) => {
-      const left = Math.floor(viewport.width * rect.x) - 1;
-      const top = Math.floor(viewport.height * rect.y) - 1;
-      const right = Math.ceil(viewport.width * (rect.x + rect.w)) + 1;
-      const bottom = Math.ceil(viewport.height * (rect.y + rect.h)) + 1;
-      ctx.fillStyle = color;
-      ctx.fillRect(left, top, right - left, bottom - top);
-    };
-    for (const edit of edits) if (edit.type === "replace") cover(edit, "#fff");
+    for (const edit of edits) if (edit.type === "replace") coverRect(ctx, viewport.width, viewport.height, edit, "#fff");
     if (redact) {
       ctx.scale(scale, scale);
       for (const edit of edits)
         if (edit.type !== "redact") paintText(ctx, edit, width * edit.x, height * edit.y);
       ctx.resetTransform();
-      for (const edit of edits) if (edit.type === "redact") cover(edit, "#000");
+      for (const edit of edits) if (edit.type === "redact") coverRect(ctx, viewport.width, viewport.height, edit, "#000");
     }
     const jpeg = await encodeCanvas(canvas, "image/jpeg");
     signal.throwIfAborted();
@@ -162,6 +163,142 @@ async function pageImage(page: PDFPageProxy, edits: Mark[], redact: boolean, sig
     signal.removeEventListener("abort", abort);
     canvas.width = canvas.height = 0;
     page.cleanup();
+  }
+}
+
+type Viewport = ReturnType<PDFPageProxy["getViewport"]>;
+
+async function paintFieldEdits(
+  ctx: CanvasRenderingContext2D,
+  page: PDFPageProxy,
+  viewport: Viewport,
+  scale: number,
+  fieldEdits: FieldEdit[],
+) {
+  if (!fieldEdits.length) return;
+  const byName = new Map(fieldEdits.map((e) => [e.name, e.value]));
+  for (const a of await page.getAnnotations({ intent: "display" })) {
+    if (a.subtype !== "Widget" || !a.fieldName || a.readOnly || a.hidden || a.password || !a.rect) continue;
+    if (!byName.has(a.fieldName)) continue;
+    const value = byName.get(a.fieldName)!;
+    const [x1, y1] = viewport.convertToViewportPoint(a.rect[0], a.rect[1]);
+    const [x2, y2] = viewport.convertToViewportPoint(a.rect[2], a.rect[3]);
+    const left = Math.min(x1, x2);
+    const top = Math.min(y1, y2);
+    const boxW = Math.abs(x2 - x1);
+    const boxH = Math.abs(y2 - y1);
+    if (boxW <= 0 || boxH <= 0) continue;
+
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(left - 1, top - 1, boxW + 2, boxH + 2);
+
+    if (a.checkBox) {
+      ctx.strokeStyle = "#555";
+      ctx.lineWidth = Math.max(1, scale);
+      ctx.strokeRect(left + 0.5, top + 0.5, Math.max(1, boxW - 1), Math.max(1, boxH - 1));
+      if (value === true) {
+        ctx.save();
+        ctx.strokeStyle = "#195fc2";
+        ctx.lineWidth = Math.max(1.5, Math.min(boxW, boxH) * 0.16);
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(left + boxW * 0.22, top + boxH * 0.52);
+        ctx.lineTo(left + boxW * 0.44, top + boxH * 0.74);
+        ctx.lineTo(left + boxW * 0.8, top + boxH * 0.28);
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else if (a.radioButton && a.buttonValue) {
+      const cx = left + boxW / 2;
+      const cy = top + boxH / 2;
+      const r = Math.max(1, Math.min(boxW, boxH) / 2 - scale);
+      ctx.strokeStyle = "#555";
+      ctx.lineWidth = Math.max(1, scale);
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      if (value === a.buttonValue) {
+        ctx.fillStyle = "#195fc2";
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 0.55, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (a.fieldType === "Tx" || (a.fieldType === "Ch" && !a.multiSelect)) {
+      const text =
+        a.fieldType === "Ch"
+          ? ((a.options as { displayValue: string; exportValue: string }[] | undefined)?.find(
+              (o) => o.exportValue === value,
+            )?.displayValue ?? String(value))
+          : String(value);
+      if (!text) continue;
+      const font = a.defaultAppearanceData?.fontSize || (a.multiLine ? 12 : Math.min(16, (boxH / scale) * 0.74));
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(left, top, boxW, boxH);
+      ctx.clip();
+      ctx.fillStyle = "#111";
+      ctx.font = `${font * scale}px Arial, sans-serif`;
+      const padX = 3 * scale;
+      if (a.multiLine) {
+        for (const [i, line] of text.split(/\r\n?|\n/).entries()) {
+          ctx.fillText(line, left + padX, top + (0.94 + 1.2 * i) * font * scale);
+        }
+      } else {
+        ctx.textBaseline = "middle";
+        ctx.fillText(text, left + padX, top + boxH / 2);
+      }
+      ctx.restore();
+    }
+  }
+}
+
+/** Render a single PDF page (with any unbaked edits) as a PNG image blob. */
+export async function renderPagePng(
+  pdf: PDFDocumentProxy,
+  pageNumber: number,
+  options: { width?: number; edits?: PdfEdit[]; hideOverlays?: boolean } = {},
+): Promise<Blob> {
+  const page = await pdf.getPage(pageNumber);
+  const view = page.getViewport({ scale: 1 });
+  const targetWidth = options.width ?? view.width;
+  const desiredScale = Math.max(2, (targetWidth / view.width) * Math.max(1.5, window.devicePixelRatio || 1));
+  const scale = canvasScale(
+    view.width,
+    view.height,
+    Math.min(desiredScale, Math.sqrt(6_000_000 / (view.width * view.height))),
+  );
+  if (!scale) throw new Error("This page is too large to capture.");
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(viewport.width));
+  canvas.height = Math.max(1, Math.round(viewport.height));
+  const ctx = canvas.getContext("2d", { alpha: false });
+  if (!ctx) throw new Error("Unable to open a drawing surface.");
+  try {
+    await page.render({ canvas, viewport, background: "#fff" }).promise;
+    const edits = options.hideOverlays ? [] : (options.edits ?? []);
+    if (edits.length) {
+      await paintFieldEdits(
+        ctx,
+        page,
+        viewport,
+        scale,
+        edits.filter((e): e is FieldEdit => e.type === "field"),
+      );
+      const marks = edits.filter((e): e is Mark => e.page === pageNumber && e.type !== "field");
+      for (const edit of marks) if (edit.type === "replace") coverRect(ctx, canvas.width, canvas.height, edit, "#fff");
+      ctx.save();
+      ctx.scale(scale, scale);
+      for (const edit of marks) {
+        if (edit.type !== "redact") paintText(ctx, edit, view.width * edit.x, view.height * edit.y);
+      }
+      ctx.restore();
+      for (const edit of marks) if (edit.type === "redact") coverRect(ctx, canvas.width, canvas.height, edit, "#000");
+    }
+    return await encodeCanvas(canvas, "image/png");
+  } finally {
+    canvas.width = canvas.height = 0;
   }
 }
 

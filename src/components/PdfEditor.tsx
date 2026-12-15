@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   BookOpen,
+  Camera,
+  Check,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -23,7 +25,8 @@ import {
 } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { Doc } from "../lib/types";
-import type { PdfEdit } from "../lib/pdf-edits";
+import { copyPng } from "../lib/export";
+import { renderPagePng, type PdfEdit } from "../lib/pdf-edits";
 import { withPdf } from "../lib/pdf";
 import { haptic } from "../lib/haptics";
 import { useSheetDrag } from "../lib/sheetDrag";
@@ -37,6 +40,7 @@ interface Props {
   onEdit: (edits: PdfEdit[]) => void;
   viewerOnly: boolean;
   onViewerOnlyChange: (viewerOnly: boolean) => void;
+  onNotice?: (next: { text: string; error?: boolean }) => void;
 }
 
 const tools = [
@@ -304,6 +308,27 @@ function usePdfSlot(blob?: Blob) {
   return opened?.blob === blob ? opened : undefined;
 }
 
+function resolveInlineTextEdit(currentText: ActiveText, metrics: Record<number, PageMetrics>): TextEdit {
+  const pageMetrics = metrics[currentText.page];
+  const viewW = pageMetrics?.width ?? 612;
+  const viewH = pageMetrics?.height ?? 792;
+  const pt = Number.isFinite(currentText.size) && currentText.size > 0 ? currentText.size : 12;
+  const measured = measureTextBox(currentText.text, pt, viewW, viewH);
+  const x = Math.max(0, Math.min(currentText.x, 0.98));
+  const y = Math.max(0, Math.min(currentText.y, 0.98));
+  return {
+    type: "text",
+    page: currentText.page,
+    x,
+    y,
+    w: Math.min(1 - x, measured.w),
+    h: Math.min(1 - y, measured.h),
+    text: currentText.text,
+    size: pt,
+    color: /^#[\da-f]{6}$/i.test(currentText.color) ? currentText.color : "#111111",
+  };
+}
+
 function DocumentView({
   doc,
   count,
@@ -312,6 +337,7 @@ function DocumentView({
   onEdit,
   viewerOnly,
   onViewerOnlyChange,
+  onNotice,
 }: Props & { count: number; ratio: number }) {
   const [mode, setMode] = useState<Mode>("Read");
   const [showOriginal, setShowOriginal] = useState(false);
@@ -326,6 +352,10 @@ function DocumentView({
   const [lastOutput, setLastOutput] = useState<Blob>();
   const [past, setPast] = useState<PdfEdit[][]>([]);
   const [future, setFuture] = useState<PdfEdit[][]>([]);
+  const [capturing, setCapturing] = useState(false);
+  const [copiedPage, setCopiedPage] = useState<number>();
+  const copyTimer = useRef<number>(0);
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
   const scroll = useRef<HTMLDivElement>(null);
   const stack = useRef<HTMLDivElement>(null);
   const currentRef = useRef(current);
@@ -384,27 +414,7 @@ function DocumentView({
       }
       return;
     }
-    const pageMetrics = metrics[currentText.page];
-    const viewW = pageMetrics?.width ?? 612;
-    const viewH = pageMetrics?.height ?? 792;
-    const pt = Number.isFinite(currentText.size) && currentText.size > 0 ? currentText.size : 12;
-    const measured = measureTextBox(currentText.text, pt, viewW, viewH);
-    const x = Math.max(0, Math.min(currentText.x, 0.98));
-    const y = Math.max(0, Math.min(currentText.y, 0.98));
-    commit(
-      {
-        type: "text",
-        page: currentText.page,
-        x,
-        y,
-        w: Math.min(1 - x, measured.w),
-        h: Math.min(1 - y, measured.h),
-        text: currentText.text,
-        size: pt,
-        color: /^#[\da-f]{6}$/i.test(currentText.color) ? currentText.color : "#111111",
-      },
-      currentText.index,
-    );
+    commit(resolveInlineTextEdit(currentText, metrics), currentText.index);
   }
   function removeInline() {
     if (!activeText) return;
@@ -434,6 +444,44 @@ function DocumentView({
   function exitViewerOnly() {
     haptic.tap();
     onViewerOnlyChange(false);
+  }
+  async function capturePage() {
+    const pdf = source?.pdf;
+    if (!pdf || capturing) return;
+    const targetPage = current;
+    let snapshotEdits = edits;
+    if (activeText?.page === targetPage) {
+      if (activeText.text.trim()) {
+        snapshotEdits = edits.slice();
+        snapshotEdits[activeText.index ?? snapshotEdits.length] = resolveInlineTextEdit(activeText, metrics);
+      } else if (activeText.index !== undefined) {
+        snapshotEdits = edits.filter((_, i) => i !== activeText.index);
+      }
+    }
+    const hideOverlays = isBakedOutput || viewingOriginal;
+    setCapturing(true);
+    try {
+      await copyPng(() =>
+        renderPagePng(pdf, targetPage, {
+          width,
+          edits: snapshotEdits,
+          hideOverlays,
+        }),
+      );
+      haptic.success();
+      setCopiedPage(targetPage);
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopiedPage(undefined), 1300);
+      onNotice?.({ text: `Page ${targetPage} copied to clipboard` });
+    } catch {
+      haptic.warning();
+      onNotice?.({
+        text: "Couldn't access the clipboard. Allow clipboard access and try again.",
+        error: true,
+      });
+    } finally {
+      setCapturing(false);
+    }
   }
   function undo() {
     if (activeText) {
@@ -801,6 +849,22 @@ function DocumentView({
         </div>
         <div className="pdf-footer-right">
           {zoomControls}
+          <button
+            className="icon pdf-snapshot"
+            aria-label="Capture page screenshot"
+            title={copiedPage === current ? "Copied to clipboard" : "Capture page screenshot"}
+            data-copied={copiedPage === current || undefined}
+            disabled={!source?.pdf || capturing}
+            onClick={() => void capturePage()}
+          >
+            {capturing ? (
+              <LoaderCircle className="spin" size={16} />
+            ) : copiedPage === current ? (
+              <Check size={16} />
+            ) : (
+              <Camera size={16} />
+            )}
+          </button>
           <button
             className="quiet pdf-fullscreen-toggle"
             aria-label={viewerOnly ? "Exit fullscreen" : "Fullscreen"}

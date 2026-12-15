@@ -639,3 +639,68 @@ test("fullscreen viewer mode hides top and sidebar controls while keeping footer
   await expect(thumbs).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 });
+
+test("captures the current PDF page as a PNG snapshot and copies it to the clipboard", async ({
+  page,
+  context,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "Clipboard read/write permission grant is Chromium-specific");
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+
+  await open(page, await readFile("public/samples/scan-pack.pdf"));
+  const capture = page.locator(".pdf-footer-right").getByRole("button", { name: "Capture page screenshot" });
+  await expect(capture).toBeEnabled();
+
+  await page.getByLabel("Page thumbnails", { exact: true }).getByRole("button", { name: "Page 4", exact: true }).click();
+  await expect(page.getByText("Page 4 of 9")).toBeVisible();
+  await expect(page.locator('.pdf-page[data-page="4"] canvas')).toBeVisible();
+
+  await capture.click();
+  await expect(page.getByText("Page 4 copied to clipboard")).toBeVisible();
+  await expect(capture).toHaveAttribute("data-copied", "true");
+
+  const page4Bytes = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    if (!item.types.includes("image/png")) throw new Error("Missing image/png in clipboard");
+    const blob = await item.getType("image/png");
+    return Array.from(new Uint8Array(await blob.arrayBuffer()));
+  });
+  const page4Meta = await sharp(Buffer.from(page4Bytes)).metadata();
+  expect(page4Meta.format).toBe("png");
+  expect(page4Meta.width).toBeGreaterThanOrEqual(1000);
+  expect(page4Meta.height).toBeGreaterThan(page4Meta.width!);
+
+  // Also works in fullscreen viewer mode and captures unbaked redaction/text edits cleanly.
+  await open(page, interactivePdf());
+  await button(page, "Redact").click();
+  const mask = page.getByLabel("Redact page 1", { exact: true });
+  await expect(mask).toBeVisible();
+  const box = (await mask.boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.04, box.y + box.height * 0.05);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.16, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.locator(".pdf-blackout")).toHaveCount(1);
+
+  await capture.click();
+  await expect(page.getByText("Page 1 copied to clipboard")).toBeVisible();
+
+  await button(page, "Fullscreen").click();
+  await expect(page.locator(".workspace")).toHaveClass(/pdf-viewer-only/);
+  await capture.click();
+  await expect(page.getByText("Page 1 copied to clipboard")).toBeVisible();
+
+  const redactedBytes = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    const blob = await item.getType("image/png");
+    return Array.from(new Uint8Array(await blob.arrayBuffer()));
+  });
+  const redactedImage = sharp(Buffer.from(redactedBytes));
+  const redactedMeta = await redactedImage.metadata();
+  const pixels = await redactedImage.greyscale().raw().toBuffer();
+  const w = redactedMeta.width!;
+  const h = redactedMeta.height!;
+  expect(pixels[Math.floor(h * 0.1) * w + Math.floor(w * 0.2)]).toBeLessThan(15);
+  expect(pixels[Math.floor(h * 0.02) * w + Math.floor(w * 0.2)]).toBeGreaterThan(235);
+});

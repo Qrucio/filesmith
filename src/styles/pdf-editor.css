@@ -10,7 +10,7 @@
   border-bottom: 1px solid var(--line); background: var(--stage);
 }
 .pdf-footer.viewer-only { padding-block: 6px; }
-.pdf-toolbar button, .pdf-footer .pdf-pages-toggle, .pdf-footer .pdf-fullscreen-toggle {
+.pdf-toolbar button, .pdf-footer .pdf-pages-toggle, .pdf-footer .pdf-snapshot, .pdf-footer .pdf-fullscreen-toggle {
   height: 34px; border-radius: 7px; gap: 6px; font-size: 13px; white-space: nowrap;
   color: var(--muted);
 }
@@ -21,6 +21,7 @@
 @media (hover: hover) and (pointer: fine) {
   .pdf-toolbar button:enabled:not([aria-pressed=true]):hover,
   .pdf-footer .pdf-pages-toggle:enabled:not([aria-pressed=true]):hover,
+  .pdf-footer .pdf-snapshot:enabled:hover,
   .pdf-footer .pdf-fullscreen-toggle:enabled:hover { color: var(--ink); background: var(--field); }
   .pdf-toolbar button[aria-pressed=true]:enabled:hover,
   .pdf-footer .pdf-pages-toggle[aria-pressed=true]:enabled:hover {
@@ -190,6 +191,8 @@
 .pdf-footer { border-top: 1px solid var(--line); border-bottom: none; padding-block: 8px; }
 .pdf-footer .quiet { min-width: 66px; font-size: 13px; }
 .pdf-footer .pdf-pages-toggle { width: 32px; height: 32px; }
+.pdf-footer .pdf-snapshot { width: 32px; height: 32px; margin-left: 4px; }
+.pdf-footer .pdf-snapshot[data-copied] { color: var(--good); }
 .pdf-footer .pdf-fullscreen-toggle { height: 32px; margin-left: 4px; }
 .pdf-zoom .fit-page { margin-right: 6px; }
 .pdf-paging .quiet { min-width: 84px; }
@@ -226,6 +229,7 @@
     display: block; position: absolute; inset: 0; z-index: 5;
     background: rgba(0, 0, 0, 0.35);
   }
+  .pdf-footer .pdf-snapshot { margin-left: 0; }
   .pdf-footer .pdf-fullscreen-toggle span { display: none; }
   .pdf-footer .pdf-fullscreen-toggle { width: 32px; min-width: 32px; padding: 0; margin-left: 0; }
 }

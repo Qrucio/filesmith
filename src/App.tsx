@@ -481,6 +481,7 @@ export default function App() {
                 onEdit={(pdfEdits) => edit(active.id, { pdfEdits })}
                 viewerOnly={pdfViewerOnly}
                 onViewerOnlyChange={setPdfViewerOnly}
+                onNotice={showNotice}
               />
             </Suspense>
           ) : (
