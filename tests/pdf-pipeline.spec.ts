@@ -29,7 +29,16 @@ async function open(page: Page, buffer: Buffer) {
     .setInputFiles({ name: "notes.pdf", mimeType: "application/pdf", buffer });
 }
 
+async function openExport(page: Page) {
+  const drawer = page.locator(".pdf-drawer");
+  if (!(await drawer.evaluate((el) => el.classList.contains("open")).catch(() => false))) {
+    await button(page, "Save options").click();
+    await expect(drawer).toHaveClass(/open/);
+  }
+}
+
 async function download(page: Page) {
+  await openExport(page);
   const [file] = await Promise.all([page.waitForEvent("download"), button(page, "Download").click()]);
   return readFile(await file.path());
 }
@@ -63,6 +72,9 @@ test("Automatic and Lossless preserve PDF structure and only Automatic resamples
 }) => {
   const source = interactivePdf();
   await open(page, source);
+  await expect(page.locator(".pdf-drawer")).toBeHidden();
+  await expect(button(page, "Save options")).toBeVisible();
+  await openExport(page);
   await expect(button(page, "Download original")).toBeEnabled();
   await button(page, "Compress").click();
   await expect(button(page, "Rasterize")).toBeHidden();
@@ -95,6 +107,7 @@ test("Automatic and Lossless preserve PDF structure and only Automatic resamples
 
 test("A size limit preserves the photo when possible and never overrides Lossless", async ({ page }) => {
   await open(page, interactivePdf());
+  await openExport(page);
   const limit = page.getByLabel("Size limit", { exact: true });
   await limit.fill("745 KB");
   await limit.press("Enter");
@@ -111,6 +124,7 @@ test("A size limit preserves the photo when possible and never overrides Lossles
 
 test("Rasterize flattens a PDF only when explicitly selected", async ({ page }) => {
   await open(page, interactivePdf());
+  await openExport(page);
   await page.locator(".pdf-advanced summary").click();
   await button(page, "Rasterize").click();
   await expect(page.locator(".warning").filter({ hasText: /links/i }).first()).toBeVisible();
@@ -124,12 +138,18 @@ test("PDF signature markers and password protection prevent rewriting", async ({
   for (const marker of ["flagged", "unflagged"] as const) {
     await open(page, interactivePdf(marker));
     await expect(page.getByRole("alert")).toContainText(/sign/i);
+    await openExport(page);
+    await expect(page.getByRole("alert")).toContainText(/sign/i);
     await expect(button(page, "Download")).toBeDisabled();
   }
   await open(page, ownerProtectedPdf());
   await expect(page.getByRole("alert")).toContainText(/encrypted/i);
+  await openExport(page);
+  await expect(page.getByRole("alert")).toContainText(/encrypted/i);
   await expect(button(page, "Download")).toBeDisabled();
   await open(page, lockedPdf());
+  await expect(page.getByRole("alert")).toContainText(/password/i);
+  await openExport(page);
   await expect(page.getByRole("alert")).toContainText(/password/i);
   await expect(button(page, "Download")).toBeDisabled();
 });
@@ -137,6 +157,7 @@ test("PDF signature markers and password protection prevent rewriting", async ({
 test("Automatic preserves single-channel grayscale scans after rapid mode changes", async ({ page }) => {
   const gray = await sharp(photo).toColourspace("b-w").jpeg({ quality: 90 }).toBuffer();
   await open(page, interactivePdf(undefined, gray));
+  await openExport(page);
   await page.locator(".pdf-advanced summary").click();
   await button(page, "Rasterize").click();
   await button(page, "Lossless").click();
@@ -171,6 +192,7 @@ test("a mixed ZIP honors per-PDF settings, even after changes to the batch", asy
       { name: "source.jpg", mimeType: "image/jpeg", buffer: photo },
     ]);
   await page.locator(".file-info").first().click();
+  await openExport(page);
   await page.locator(".pdf-advanced summary").click();
   await button(page, "Lossless").click();
   await expect(page.locator("#dpi")).toHaveCount(0);
@@ -200,6 +222,7 @@ test("Automatic compresses a 72 DPI scan while preserving its indirect ICC profi
   if (!icc) throw new Error("Missing test color profile");
   const source = profiledScan(jpeg, icc);
   await open(page, source);
+  await openExport(page);
   await button(page, "Compress").click();
   const data = await download(page);
   expect(data.length).toBeLessThan(source.length * 0.65);
@@ -233,6 +256,7 @@ test("PDF placement overrides EXIF rotation inside a wrapped JPEG with an identi
     .toBuffer();
   const source = wrappedPhoto(jpeg);
   await open(page, source);
+  await openExport(page);
   await button(page, "Compress").click();
   const out = await download(page);
   expect(out.length).toBeLessThan(source.length * 0.7);
@@ -248,6 +272,7 @@ test("PDF placement overrides EXIF rotation inside a wrapped JPEG with an identi
 
 test("Rasterize uses the highest safe resolution across all pages, including rotated A3", async ({ page }) => {
   await open(page, oversizePages(true));
+  await openExport(page);
   await page.locator(".pdf-advanced summary").click();
   await button(page, "Rasterize").click();
   await page.locator("#dpi").selectOption("300");
@@ -268,6 +293,7 @@ test("Rasterize uses the highest safe resolution across all pages, including rot
 
 test("an unreachable automatic limit explains why without suggesting rasterization", async ({ page }) => {
   await open(page, oversizePages());
+  await openExport(page);
   const limit = page.locator("#limit");
   await limit.fill("100 B");
   await limit.press("Enter");
@@ -286,6 +312,7 @@ test("Automatic compresses oversized 20 and 25 MP Adobe scans with bounded canva
     const jpeg = await sharp(photo).resize(width, 4000).jpeg({ quality: 95 }).toBuffer();
     const source = largeScan(jpeg, width, 4000);
     await open(page, source);
+    await openExport(page);
     await button(page, "Compress").click();
     await expect(page.locator(".result")).toContainText("1 image optimized", { timeout: 35000 });
     const bytes = await download(page);
@@ -309,6 +336,7 @@ test("Automatic compresses oversized 20 and 25 MP Adobe scans with bounded canva
 test("Automatic shares duplicate Type 3 glyphs and rejects larger raster output", async ({ page }) => {
   const source = repeatedGlyphs();
   await open(page, source);
+  await openExport(page);
   await button(page, "Compress").click();
   await expect(page.getByRole("group", { name: "PDF compression" })).toBeHidden();
   await expect(page.locator(".result")).toContainText("Lossless compression");
@@ -338,6 +366,7 @@ test("Automatic shares duplicate Type 3 glyphs and rejects larger raster output"
 
 test("duplicated photos are stored once with enough pixels for the largest use", async ({ page }) => {
   await open(page, repeatedPhoto());
+  await openExport(page);
   await button(page, "Compress").click();
   const bytes = await download(page);
   await expect(page.locator(".result")).toContainText("1 image optimized");
@@ -356,12 +385,18 @@ test("duplicated photos are stored once with enough pixels for the largest use",
 
 test("fill and add text inline with repositioning, then verify output by default", async ({ page }) => {
   await open(page, interactivePdf());
+  await expect(page.locator(".pdf-drawer")).toBeHidden();
+  await expect(button(page, "Save options")).not.toHaveClass(/has-changes/);
+  await openExport(page);
   await page.locator("#limit").fill("2 MB");
   await page.locator("#limit").press("Enter");
   await expect(button(page, "Download original")).toBeEnabled();
   await expect(button(page, "Show original")).toBeDisabled();
+  await button(page, "Close save options").click();
+  await expect(page.locator(".pdf-drawer")).toBeHidden();
   await button(page, "Fill forms").click();
   await page.getByLabel("Observer", { exact: true }).fill("Grace");
+  await expect(button(page, "Save options")).toHaveClass(/has-changes/);
   await button(page, "Add text").click();
   await button(page, "Add text to page 1").press("Enter");
   // Typing happens inline without opening a modal dialog.
@@ -414,6 +449,7 @@ test("edit a PDF text run and undo or redo the replacement", async ({ page }) =>
   await button(page, "Edit " + title).click();
   await page.getByLabel("Text", { exact: true }).fill("Revised notes");
   await button(page, "Apply").click();
+  await expect(button(page, "Save options")).toHaveClass(/has-changes/);
   await button(page, "Undo").click();
   await expect(button(page, "Edit " + title)).toBeVisible();
   await button(page, "Redo").click();
@@ -438,6 +474,8 @@ test("redaction permanently masks pixels and discards the source, fields and lin
   await button(page, "Read").click();
   await expect(page.locator(".pdf-blackout")).toHaveCount(0);
   await expect(page.locator(".pdf-copy")).toHaveCount(0);
+  await expect(button(page, "Save options")).toHaveClass(/has-changes/);
+  await openExport(page);
   await page.locator("#limit").fill("3 MB");
   await page.locator("#limit").press("Enter");
   const data = await download(page);
@@ -526,16 +564,18 @@ test("redacting one page leaves other pages, their text, links and forms intact"
 
 test("scroll through a document, jump by number, zoom and limit the mounted canvases", async ({ page }) => {
   await open(page, await readFile("public/samples/scan-pack.pdf"));
+  await expect(page.locator(".pdf-footer")).toHaveCount(0);
   const scroll = page.getByLabel("PDF pages");
   await expect(page.locator(".pdf-page canvas").first()).toBeVisible();
   await scroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
-  await expect(page.getByText("Page 9 of 9")).toBeVisible();
+  await expect(page.getByLabel("Go to page")).toHaveValue("9");
+  await expect(page.locator(".pdf-page-total")).toHaveText("/ 9");
   await expect(page.locator('[data-page="9"] canvas')).toBeVisible();
   expect(await page.locator(".pdf-page canvas").count()).toBeLessThan(6);
-  await page.getByText("Page 9 of 9").click();
+  await page.getByLabel("Go to page").click();
   await page.getByLabel("Go to page").fill("4");
   await page.getByLabel("Go to page").press("Enter");
-  await expect(page.getByText("Page 4 of 9")).toBeVisible();
+  await expect(page.getByLabel("Go to page")).toHaveValue("4");
   await button(page, "Zoom in").click();
   await expect(button(page, "Fit width")).toHaveText("125%");
   await expect(page.locator('[data-page="4"] canvas')).toBeVisible();
@@ -544,6 +584,7 @@ test("scroll through a document, jump by number, zoom and limit the mounted canv
 test("Lossless is explicit and Show original toggles between output and original", async ({ page }) => {
   await open(page, interactivePdf());
   await expect(button(page, "Show original")).toBeDisabled();
+  await openExport(page);
   await page.locator(".pdf-advanced summary").click();
   await button(page, "Lossless").click();
   const compress = button(page, "Compress");
@@ -576,12 +617,12 @@ test("pages thumbnail sidebar jumps between pages and toggles cleanly", async ({
 
   const page4Thumb = thumbs.getByRole("button", { name: "Page 4", exact: true });
   await page4Thumb.click();
-  await expect(page.getByText("Page 4 of 9")).toBeVisible();
+  await expect(page.getByLabel("Go to page")).toHaveValue("4");
   await expect(page4Thumb).toHaveAttribute("aria-current", "page");
   await expect(page.locator('.pdf-page[data-page="4"] canvas')).toBeVisible();
 
   await page4Thumb.press("End");
-  await expect(page.getByText("Page 9 of 9")).toBeVisible();
+  await expect(page.getByLabel("Go to page")).toHaveValue("9");
   await expect(thumbs.getByRole("button", { name: "Page 9", exact: true })).toHaveAttribute(
     "aria-current",
     "page",
@@ -595,49 +636,75 @@ test("pages thumbnail sidebar jumps between pages and toggles cleanly", async ({
   await expect(thumbs).toBeVisible();
 });
 
-test("fullscreen viewer mode hides top and sidebar controls while keeping footer controls anchored", async ({
-  page,
-}) => {
+test("fullscreen keeps unified toolbar on auto-hide trigger with editing and export intact", async ({ page }) => {
   await open(page, await readFile("public/samples/scan-pack.pdf"));
   await expect(page.locator("header")).toBeVisible();
-  await expect(page.locator(".inspector")).toBeVisible();
+  await expect(page.locator(".pdf-drawer")).toBeHidden();
   await expect(page.locator(".pdf-toolbar")).toBeVisible();
 
-  await page.locator(".pdf-footer").getByRole("button", { name: "Fullscreen", exact: true }).click();
+  await button(page, "Fullscreen").click();
   await expect(page.locator("header")).toHaveCount(0);
-  await expect(page.locator(".inspector")).toHaveCount(0);
-  await expect(page.locator(".pdf-toolbar")).toHaveCount(0);
-  await expect(page.locator(".pdf-hint")).toHaveCount(0);
   await expect(page.locator(".workspace")).toHaveClass(/pdf-viewer-only/);
-  await expect(page.locator(".pdf-footer")).toBeVisible();
+  await expect(page.locator(".pdf-chrome")).toBeVisible();
+  await expect(page.locator(".pdf-toolbar")).toBeVisible();
 
   const thumbs = page.getByLabel("Page thumbnails", { exact: true });
   await expect(thumbs).toBeVisible();
   await thumbs.getByRole("button", { name: "Page 3", exact: true }).click();
-  await expect(page.getByText("Page 3 of 9")).toBeVisible();
+  await expect(page.getByLabel("Go to page")).toHaveValue("3");
 
-  await page.locator(".pdf-footer").getByRole("button", { name: "Zoom in", exact: true }).click();
-  await expect(page.locator(".pdf-footer").getByRole("button", { name: "Fit width", exact: true })).toHaveText("125%");
+  await button(page, "Zoom in").click();
+  await expect(button(page, "Fit width")).toHaveText("125%");
 
-  await page.locator(".pdf-footer").getByRole("button", { name: "Pages", exact: true }).click();
+  // Move away from the toolbar and scroll: unified toolbar fades out.
+  await page.mouse.move(640, 400);
+  await page.getByLabel("PDF pages").evaluate((el) => {
+    el.scrollTop += 180;
+  });
+  await expect(page.locator(".pdf-chrome")).toHaveClass(/hidden/);
+  await expect(page.locator(".pdf-chrome")).toBeHidden();
+
+  // Moving the cursor to the top edge slides the unified toolbar back in.
+  await page.mouse.move(640, 6);
+  await expect(page.locator(".pdf-chrome")).not.toHaveClass(/hidden/);
+  await expect(page.locator(".pdf-toolbar")).toBeVisible();
+
+  // Editing tools and export drawer work directly inside fullscreen.
+  await button(page, "Redact").click();
+  await expect(button(page, "Redact")).toHaveAttribute("aria-pressed", "true");
+  await button(page, "Read").click();
+  await openExport(page);
+  await expect(button(page, "Download original")).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".pdf-drawer")).toBeHidden();
+  await expect(page.locator(".workspace")).toHaveClass(/pdf-viewer-only/);
+
+  await button(page, "Pages").click();
   await expect(thumbs).toBeHidden();
 
-  await page.locator(".pdf-footer").getByRole("button", { name: "Exit fullscreen", exact: true }).click();
+  await button(page, "Exit fullscreen").click();
   await expect(page.locator("header")).toBeVisible();
-  await expect(page.locator(".inspector")).toBeVisible();
   await expect(page.locator(".pdf-toolbar")).toBeVisible();
 
   await button(page, "Fullscreen").click();
   await expect(page.locator("header")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(page.locator("header")).toBeVisible();
-  await expect(page.locator(".inspector")).toBeVisible();
 
   await page.setViewportSize({ width: 320, height: 640 });
   await button(page, "Fullscreen").click();
   await button(page, "Pages").click();
   await expect(thumbs).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+
+  // A tap must not pin the toolbar as a mouse hover would.
+  await page.mouse.move(250, 410);
+  const toolbar = page.locator(".pdf-chrome");
+  await toolbar.dispatchEvent("pointerover", { pointerType: "touch" });
+  await toolbar.dispatchEvent("pointerout", { pointerType: "touch" });
+  await expect(toolbar).toBeHidden();
+  await page.keyboard.press("Tab");
+  await expect(toolbar).toBeVisible();
 });
 
 test("captures the current PDF page as a PNG snapshot and copies it to the clipboard", async ({
@@ -649,11 +716,11 @@ test("captures the current PDF page as a PNG snapshot and copies it to the clipb
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
 
   await open(page, await readFile("public/samples/scan-pack.pdf"));
-  const capture = page.locator(".pdf-footer-right").getByRole("button", { name: "Capture page screenshot" });
+  const capture = page.locator(".pdf-toolbar-right").getByRole("button", { name: "Capture page screenshot" });
   await expect(capture).toBeEnabled();
 
   await page.getByLabel("Page thumbnails", { exact: true }).getByRole("button", { name: "Page 4", exact: true }).click();
-  await expect(page.getByText("Page 4 of 9")).toBeVisible();
+  await expect(page.getByLabel("Go to page")).toHaveValue("4");
   await expect(page.locator('.pdf-page[data-page="4"] canvas')).toBeVisible();
 
   await capture.click();

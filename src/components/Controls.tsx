@@ -248,6 +248,7 @@ interface Props {
   preferences: Preferences;
   onChange: (next: Preferences) => void;
   onReset: () => void;
+  onClose?: () => void;
   doc?: Doc;
   batchMax?: number;
   video: boolean;
@@ -261,6 +262,7 @@ export function Controls({
   preferences,
   onChange,
   onReset,
+  onClose,
   doc,
   batchMax,
   video,
@@ -402,6 +404,19 @@ export function Controls({
           >
             <RotateCcw size={15} />
           </button>
+          {onClose && (
+            <button
+              className="icon"
+              title="Close save options"
+              aria-label="Close save options"
+              onClick={() => {
+                haptic.tap();
+                onClose();
+              }}
+            >
+              <X size={16} />
+            </button>
+          )}
         </div>
       </div>
       <button

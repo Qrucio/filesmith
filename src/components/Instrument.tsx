@@ -8,6 +8,7 @@ import {
   Download,
   LoaderCircle,
   Pencil,
+  X,
 } from "lucide-react";
 import { timecode } from "../lib/audio-edits";
 import { bytes, change, formatLabel } from "../lib/format";
@@ -311,9 +312,10 @@ interface Props {
   onSave: () => void;
   onCopy: () => Promise<boolean> | boolean | void;
   onRemove: () => void;
+  onClose?: () => void;
 }
 
-export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, onRemove }: Props) {
+export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, onRemove, onClose }: Props) {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number>(0);
 
@@ -336,23 +338,44 @@ export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, 
     <aside className="inspector">
       <div className="inspector-body">
         {doc.error && !doc.info ? (
-          <div className="actions">
-            <button
-              className="secondary"
-              onClick={() => {
-                haptic.tap();
-                onRemove();
-              }}
-            >
-              Remove file
-            </button>
-          </div>
+          <>
+            {onClose && (
+              <div className="controls">
+                <div className="line controls-heading">
+                  <h2>Output settings</h2>
+                  <button
+                    className="icon"
+                    title="Close save options"
+                    aria-label="Close save options"
+                    onClick={() => {
+                      haptic.tap();
+                      onClose();
+                    }}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="actions">
+              <button
+                className="secondary"
+                onClick={() => {
+                  haptic.tap();
+                  onRemove();
+                }}
+              >
+                Remove file
+              </button>
+            </div>
+          </>
         ) : (
           <Controls
             preferences={doc.preferences}
             doc={doc}
             onChange={onChange}
             onReset={() => onChange()}
+            onClose={onClose}
             video={doc.kind === "video"}
             audio={doc.kind === "audio"}
             images={doc.kind === "image"}

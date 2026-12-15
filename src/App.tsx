@@ -104,6 +104,7 @@ export default function App() {
   const text = useTextDrafts();
   const [focus, setFocus] = useState(false);
   const [pdfViewerOnly, setPdfViewerOnly] = useState(() => new URLSearchParams(location.search).get("viewer") === "1");
+  const [pdfExportForId, setPdfExportForId] = useState<string | null>(null);
   const [all, setAll] = useState(false);
   const [loupe, setLoupe] = useState(() => new URLSearchParams(location.search).get("loupe") === "1");
   const [diff, setDiff] = useState(false);
@@ -125,8 +126,11 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const batch = all && docs.length > 1;
+  const pdfExportOpen = !!active && active.kind === "pdf" && !batch && pdfExportForId === active.id;
+  const setPdfExportOpen = (open: boolean) => setPdfExportForId(open && active ? active.id : null);
   const pick = () => input.current?.click();
   const select = (id: string) => {
+    setPdfExportForId(null);
     setActiveId(id);
     setAll(false);
   };
@@ -142,6 +146,7 @@ export default function App() {
     const media = files.filter((file) => !isTextFile(file));
     if (media.length) {
       closeText();
+      setPdfExportForId(null);
       setAll(media.length + docs.length > 1);
       addFiles(media, prefs);
     }
@@ -455,7 +460,15 @@ export default function App() {
           onUpdate={update}
         />
       ) : (
-        <main className={active.kind === "pdf" && pdfViewerOnly ? "workspace pdf-viewer-only" : "workspace"}>
+        <main
+          className={
+            active.kind === "pdf"
+              ? pdfViewerOnly
+                ? "workspace pdf-workspace pdf-viewer-only"
+                : "workspace pdf-workspace"
+              : "workspace"
+          }
+        >
           {active.kind === "video" ? (
             <Suspense fallback={<div className="stage">Opening video…</div>}>
               <VideoEditor
@@ -480,7 +493,26 @@ export default function App() {
                 edits={active.pdfEdits ?? emptyEdits}
                 onEdit={(pdfEdits) => edit(active.id, { pdfEdits })}
                 viewerOnly={pdfViewerOnly}
-                onViewerOnlyChange={setPdfViewerOnly}
+                onViewerOnlyChange={(next) => {
+                  if (next) setPdfExportForId(null);
+                  setPdfViewerOnly(next);
+                }}
+                exportOpen={pdfExportOpen}
+                onExportOpenChange={setPdfExportOpen}
+                onRemove={() => remove(active.id)}
+                exportPanel={
+                  <Instrument
+                    key={active.id}
+                    doc={active}
+                    onSave={() => save(active)}
+                    onCopy={() => copy(active)}
+                    onChange={(prefs) => update(active.id, prefs)}
+                    onRename={(stem) => rename(active.id, stem)}
+                    multiple={docs.length > 1}
+                    onRemove={() => remove(active.id)}
+                    onClose={() => setPdfExportOpen(false)}
+                  />
+                }
                 onNotice={showNotice}
               />
             </Suspense>
@@ -493,7 +525,7 @@ export default function App() {
               diff={diff}
             />
           )}
-          {!(active.kind === "pdf" && pdfViewerOnly) && (
+          {active.kind !== "pdf" && (
             <Instrument
               key={active.id}
               doc={active}
@@ -527,7 +559,10 @@ export default function App() {
           }
           docs={docs}
           batch={batch}
-          onAll={() => setAll(true)}
+          onAll={() => {
+            setPdfExportForId(null);
+            setAll(true);
+          }}
           onSelect={select}
           onClose={remove}
           onRename={rename}

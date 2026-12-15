@@ -157,13 +157,17 @@ test("manual conversion, rename, metadata, preset reuse and clipboard", async ({
 
 test("multi-page PDF, pass-through, navigation, blocked export and recovery", async ({ page }) => {
   await page.getByText("scan-pack.pdf").click();
+  await expect(page.locator(".pdf-drawer")).toBeHidden();
+  await expect(button(page, "Save options")).toContainText("1.28 MB");
+  await button(page, "Save options").click();
+  await expect(page.locator(".pdf-drawer")).toHaveClass(/open/);
   await field(page, "Size limit", "2 MB");
   const untouched = await save(page, "Download original");
   expect(untouched.data.equals(await readFile(samples + "scan-pack.pdf"))).toBeTruthy();
   await field(page, "Size limit", "350 KB");
   await expect(button(page, "Download")).toBeEnabled();
   await button(page, "Next page").click();
-  await expect(page.getByText("Page 2 of 9")).toBeVisible();
+  await expect(page.getByLabel("Go to page")).toHaveValue("2");
   await expect(page.locator('.pdf-page[data-page="2"] canvas')).toBeVisible();
   const output = await save(page);
   expect(output.data.length).toBeLessThanOrEqual(350_000);
@@ -376,7 +380,8 @@ test("default PDF sample supports text editing, forms, redaction and smart compr
   await button(page, "Close file").click();
 
   await page.getByText("scan-pack.pdf").click();
-  await expect(button(page, "Download original")).toBeEnabled();
+  await expect(page.locator(".pdf-drawer")).toBeHidden();
+  await expect(button(page, "Save options")).toContainText("1.28 MB");
   await button(page, "Edit text").click();
   await expect(page.locator(".pdf-run").first()).toBeVisible();
   await expect(button(page, "Edit Form FS-104")).toBeVisible();
@@ -385,6 +390,8 @@ test("default PDF sample supports text editing, forms, redaction and smart compr
   await expect(page.getByLabel("Department")).toHaveValue("Field Survey");
   await expect(page.getByLabel("Certify accuracy")).toBeChecked();
   await page.getByLabel("Full name").fill("Taylor Brooks");
+  await expect(button(page, "Save options")).toHaveClass(/has-changes/);
+  await button(page, "Save options").click();
   await expect(button(page, "Download")).toBeEnabled();
   const out = await save(page);
   const task = getDocument({ data: new Uint8Array(out.data) });
