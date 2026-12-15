@@ -6,6 +6,8 @@ import { haptic } from "../lib/haptics";
 import type { PageMetrics } from "./PdfPage";
 
 interface Props {
+  active?: boolean;
+  onPreview?: (page: number, url: string) => void;
   pdf?: PDFDocumentProxy;
   count: number;
   current: number;
@@ -22,6 +24,8 @@ function positioned(r: PdfRect): CSSProperties {
 }
 
 export function PdfThumbs({
+  active = true,
+  onPreview,
   pdf,
   count,
   current,
@@ -36,6 +40,7 @@ export function PdfThumbs({
   const [visible, setVisible] = useState<Set<number>>(() => new Set([1, 2, 3, 4]));
   const [cache, setCache] = useState<{ pdf?: PDFDocumentProxy; urls: Record<number, string> }>({ urls: {} });
   const renderedRef = useRef<{ pdf?: PDFDocumentProxy; pages: Set<number> }>({ pages: new Set() });
+  const previewCenter = onPreview ? current : undefined;
   const currentRef = useRef(current);
   useEffect(() => {
     currentRef.current = current;
@@ -81,7 +86,13 @@ export function PdfThumbs({
     }
     if (!pdf) return;
 
-    const pending = Array.from(visible)
+    // The reader also uses these small images while a full page is painting.
+    // Warm nearby pages even when the thumbnail rail is collapsed.
+    const requested = new Set(active ? visible : []);
+    if (previewCenter !== undefined) {
+      for (let n = previewCenter - 5; n <= previewCenter + 5; n++) requested.add(n);
+    }
+    const pending = Array.from(requested)
       .filter((n) => n >= 1 && n <= count && !renderedRef.current.pages.has(n))
       .sort((a, b) => Math.abs(a - currentRef.current) - Math.abs(b - currentRef.current));
 
@@ -118,6 +129,7 @@ export function PdfThumbs({
           activeCanvas = undefined;
           activeTask = undefined;
           renderedRef.current.pages.add(n);
+          onPreview?.(n, url);
           setCache((prev) => ({
             pdf,
             urls: { ...(prev.pdf === pdf ? prev.urls : {}), [n]: url },
@@ -137,7 +149,7 @@ export function PdfThumbs({
       activeTask?.cancel();
       if (activeCanvas) activeCanvas.width = activeCanvas.height = 0;
     };
-  }, [pdf, visible, count, onMeasure]);
+  }, [pdf, visible, count, onMeasure, active, previewCenter, onPreview]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -181,6 +193,7 @@ export function PdfThumbs({
             type="button"
             className="pdf-thumb"
             data-thumb={n}
+            tabIndex={n === current ? 0 : -1}
             aria-label={`Page ${n}`}
             aria-current={n === current ? "page" : undefined}
             onClick={() => {

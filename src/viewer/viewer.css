@@ -1,0 +1,66 @@
+.reader, .reader-start { height: 100dvh; }
+.reader-start { display: grid; place-content: center; justify-items: center; gap: 16px; padding: 24px; text-align: center; }
+.reader-start h1 { font-size: 20px; font-weight: 500; }
+.reader-start p { max-width: 42ch; color: var(--bad); }
+.reader-open { position: relative; background: var(--accent); color: var(--bg); padding: 10px 20px; border-radius: 8px; font-weight: 600; }
+.reader-open input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.reader-open:focus-within { outline: 2px solid var(--ink); outline-offset: 3px; }
+.reader .pdf-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+.reader-document { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.reader-document > button { flex-shrink: 0; }
+.reader .brand { font-size: 18px; gap: 6px; }
+.reader .brand img { width: 22px; margin-top: 1px; }
+.reader-name { border-left: 1px solid var(--edge); padding-left: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 13px; }
+.reader .pdf-scroll { scrollbar-gutter: stable; overflow-anchor: none; }
+.reader .pdf-zoom a { display: grid; place-items: center; width: 32px; height: 32px; color: var(--ink); border-radius: 7px; }
+.reader .pdf-zoom a:hover { background: var(--hover); }
+.reader .pdf-zoom { justify-self: end; }
+.reader .pdf-scroll:focus, .reader .pdf-thumb:focus { outline: none; }
+.reader .pdf-thumb[aria-current="page"] .pdf-thumb-frame { box-shadow: 0 0 0 2px var(--accent); }
+.reader .pdf-thumb-label { min-width: 24px; padding-inline: 5px; border-radius: 4px; }
+.reader .pdf-thumb:focus-visible .pdf-thumb-label { background: var(--ink); color: var(--bg); }
+.reader .pdf-toolbar :is(button, a):focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+@container pdf-editor (max-width: 760px) {
+  .reader .pdf-toolbar { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .reader .brand span { display: none; }
+  .reader-document { gap: 8px; }
+  .reader-name { padding: 0; border: 0; }
+}
+@container pdf-editor (max-width: 520px) {
+  .reader .pdf-toolbar { display: flex; justify-content: space-between; }
+  .reader-name { display: none; }
+  .reader .pdf-toolbar-left { order: 0; }
+}
+@container pdf-editor (max-width: 410px) {
+  .reader .pdf-toolbar { display: grid; grid-template-columns: auto 1fr; }
+  .reader .pdf-toolbar-left { justify-self: end; }
+  .reader .brand span { display: inline; }
+  .reader .pdf-zoom { grid-column: 1 / -1; justify-self: center; }
+
+}
+
+/* Keep the scrolling surface full width so the rail never clips a moving page. */
+.reader .pdf-body { --rail: clamp(136px, 15cqi, 164px); }
+.reader .pdf-page { transform-origin: top left; }
+.reader-rail {
+  position: absolute; inset: 0 auto 0 0; z-index: 6; width: var(--rail);
+  transform: translateX(-100%); visibility: hidden;
+  transition: transform 180ms cubic-bezier(.2,0,0,1), visibility 0s linear 180ms;
+}
+.reader-rail .pdf-thumbs { width: 100%; height: 100%; }
+.has-thumbs .reader-rail { transform: none; visibility: visible; transition-delay: 0s; }
+@container pdf-editor (width > 600px) {
+  .reader .has-thumbs .pdf-scroll { padding-left: var(--rail); }
+}
+@container pdf-editor (width <= 600px) {
+  .reader .pdf-body { --rail: 148px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reader-rail { transition: none; }
+}
+
+/* Leave the preview underneath until PDF.js swaps in a finished, opaque canvas. */
+.reader .pdf-page { background: var(--stage); color: var(--muted); }
+.reader-preview { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; user-select: none; }
+.reader-preview ~ .spin { display: none; }
+.reader .pdf-page-message { position: relative; color: var(--ink); background: var(--panel); padding: 8px; }

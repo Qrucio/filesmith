@@ -11,7 +11,8 @@
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "test:e2e": "playwright test",
     "lighthouse": "npm run build && lhci autorun",
-    "lighthouse:live": "lhci collect --url=https://filesmith.dev --numberOfRuns=1 --settings.chromeFlags='--headless=new --no-sandbox' && lhci assert"
+    "lighthouse:live": "lhci collect --url=https://filesmith.dev --numberOfRuns=1 --settings.chromeFlags='--headless=new --no-sandbox' && lhci assert",
+    "build:viewer": "tsc -b && vite build --config extension/vite.config.mjs"
   },
   "dependencies": {
     "@fontsource/carlito": "^5.3.1",

@@ -32,3 +32,4 @@ dist-ssr
 .vercel
 .env*
 .lighthouseci/
+/dist-extension/

@@ -436,6 +436,7 @@ interface Props {
   pdf: PDFDocumentProxy;
   number: number;
   width: number;
+  rasterWidth?: number;
   mode: Mode;
   hideOverlays: boolean;
   edits: PdfEdit[];
@@ -453,6 +454,7 @@ export function PdfPage({
   pdf,
   number,
   width,
+  rasterWidth = width,
   mode,
   hideOverlays,
   edits,
@@ -504,14 +506,14 @@ export function PdfPage({
   }, [pdf, number, onMeasure]);
 
   useEffect(() => {
-    if (!page || !width || !layer.current) return;
+    if (!page || !rasterWidth || !layer.current) return;
     const target = layer.current;
     const view = page.getViewport({ scale: 1 });
     const scale = canvasScale(
       view.width,
       view.height,
       Math.min(
-        (width / view.width) * Math.max(1.5, devicePixelRatio),
+        (rasterWidth / view.width) * Math.max(1.5, devicePixelRatio),
         Math.sqrt(6000000 / (view.width * view.height)),
       ),
     );
@@ -535,7 +537,7 @@ export function PdfPage({
       task.cancel();
       if (!target.isConnected) canvas.width = canvas.height = 0;
     };
-  }, [pdf, page, width]);
+  }, [pdf, page, rasterWidth]);
 
   const needsFields =
     !hideOverlays && (mode === "Fill forms" || edits.some((e) => e.type === "field"));

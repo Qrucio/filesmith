@@ -83,3 +83,14 @@ Automatic inspects placement matrices across pages and nested forms, using the l
 PDF canvases are bounded to 16,777,216 pixels and 16,384 pixels per side. Automatic scales oversized images to fit. Rasterize checks every page and uses the highest whole-number DPI within these bounds and the selected resolution. The result shows the adjusted resolution. Page dimensions in points stay unchanged.
 
 The byte budget includes PDF structure. A retry reads the original samples again, and the automatic fit stops at 72 DPI or the highest safe native resolution if lower, with a minimum quality setting of 35%. PDF.js reopens the result, checks the page count and renders the first preview from the output. Further previews load on demand. Only Rasterize renders every page and rebuilds the PDF. Changing settings or removing a file cancels obsolete work. Memory use still depends on the source file and decoded image sizes.
+
+## FileSmith PDF Viewer extension
+
+Run `npm run build:viewer` to generate both unpacked extensions. The website build stays separate. The reader uses FileSmith’s PDF pages, thumbnail rail and page counter with fit, zoom and original download controls. Press **S** to show or hide page thumbnails. Click the extension’s toolbar icon to pick a local PDF.
+
+- **Chrome 151+** — Open `chrome://extensions`, enable Developer mode, select **Load unpacked** and choose `dist-extension/chrome`. Set Chrome’s PDF preference to open PDFs in Chrome if it currently downloads them. FileSmith handles PDF streams, including embedded documents, and requests the native viewer if opening fails.
+- **Firefox 140+** — Open `about:debugging#/runtime/this-firefox`, select **Load Temporary Add-on** and choose `dist-extension/firefox/manifest.json`. Allow site access for automatic opening. Temporary installs last until Firefox restarts. Permanent installation in standard Firefox requires a signed extension.
+
+Firefox checks response headers for top-level HTTP(S) GET requests and leaves attachments, embedded PDFs and POST requests alone. It fetches the PDF again from the source site. Single-use links and some authenticated documents can fail. The viewer URL uses a random identifier associated with the most recent PDF in that tab. Bookmark the original link instead. For protected documents, disable the extension and use the native viewer.
+
+After rebuilding, reload the extension in the browser. To test Chrome interception locally, run `npx playwright install chromium` and `npx playwright test tests/pdf-viewer.spec.ts --project=chromium --workers=2`.
