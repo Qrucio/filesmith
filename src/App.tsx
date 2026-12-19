@@ -14,6 +14,7 @@ import { copyImage, download } from "./lib/export";
 import { haptic } from "./lib/haptics";
 import { useSheetDrag } from "./lib/sheetDrag";
 import { SpeedInsights } from "@vercel/speed-insights/react";
+import { Analytics } from "@vercel/analytics/react";
 import type { Doc, Preferences } from "./lib/types";
 
 const hosted = location.hostname !== "127.0.0.1" && location.hostname !== "localhost";
@@ -619,6 +620,7 @@ export default function App() {
       )}
       {help && <ShortcutDialog writing={text.open} onClose={() => setHelp(false)} />}
       {hosted && <SpeedInsights />}
+      {hosted && <Analytics />}
     </>
   );
 }
