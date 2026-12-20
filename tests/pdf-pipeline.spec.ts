@@ -5,6 +5,7 @@ import { createQpdfImageStreams } from "@lipoe/browser-qpdf";
 import { readFile } from "node:fs/promises";
 import { getDocument, OPS } from "pdfjs-dist/legacy/build/pdf.mjs";
 import {
+  scanBatch,
   repeatedGlyphs,
   repeatedPhoto,
   largeScan,
@@ -461,6 +462,8 @@ test("edit a PDF text run and undo or redo the replacement", async ({ page }) =>
 
 test("redaction permanently masks pixels and discards the source, fields and links", async ({ page }) => {
   await open(page, interactivePdf());
+  await expect(page.locator('[data-page="1"] canvas')).toBeAttached();
+  await expect(page.locator('[data-page="1"] .pdf-page-preview')).toHaveCount(0);
   await button(page, "Redact").click();
   const mask = page.getByLabel("Redact page 1", { exact: true });
   await expect(mask).toBeVisible();
@@ -470,6 +473,7 @@ test("redaction permanently masks pixels and discards the source, fields and lin
   await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.15, { steps: 5 });
   await page.mouse.up();
   await expect(page.locator(".pdf-blackout")).toHaveCount(1);
+  await expect(page.locator(".pdf-page-preview")).toHaveCount(0);
   // Returning to Read mode shows the flattened redacted output by default with no selectable text.
   await button(page, "Read").click();
   await expect(page.locator(".pdf-blackout")).toHaveCount(0);
@@ -566,12 +570,18 @@ test("scroll through a document, jump by number, zoom and limit the mounted canv
   await open(page, await readFile("public/samples/scan-pack.pdf"));
   await expect(page.locator(".pdf-footer")).toHaveCount(0);
   const scroll = page.getByLabel("PDF pages");
-  await expect(page.locator(".pdf-page canvas").first()).toBeVisible();
+  const first = page.locator('[data-page="1"] canvas');
+  await expect(first).toBeVisible();
+  const painted = await first.elementHandle();
   await scroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
   await expect(page.getByLabel("Go to page")).toHaveValue("9");
   await expect(page.locator(".pdf-page-total")).toHaveText("/ 9");
   await expect(page.locator('[data-page="9"] canvas')).toBeVisible();
   expect(await page.locator(".pdf-page canvas").count()).toBeLessThan(6);
+  await expect(first).toHaveCount(0);
+  await scroll.evaluate((el) => (el.scrollTop = 0));
+  await expect(first).toBeVisible();
+  expect(await painted!.evaluate((canvas) => canvas.isConnected)).toBe(true);
   await page.getByLabel("Go to page").click();
   await page.getByLabel("Go to page").fill("4");
   await page.getByLabel("Go to page").press("Enter");
@@ -609,7 +619,20 @@ test("pages thumbnail sidebar jumps between pages and toggles cleanly", async ({
   await expect(thumbs).toBeVisible();
   await expect(button(page, "Pages")).toHaveAttribute("aria-pressed", "true");
   await expect(thumbs.locator(".pdf-thumb")).toHaveCount(9);
-  await expect(thumbs.locator(".pdf-thumb-frame img").first()).toBeVisible();
+  // Even the last page should be ready before scrolling the rail.
+  await expect(thumbs.locator(".pdf-thumb-frame img")).toHaveCount(9);
+  // Page 1 renders straight to a sharp canvas without a blurry preview; page 2
+  // keeps a reading preview and starts its sharp canvas before scrolling.
+  await expect(page.locator('[data-page="1"] .pdf-page-preview')).toHaveCount(0);
+  await expect(page.locator('[data-page="1"] canvas')).toBeAttached();
+  const second = page.locator('[data-page="2"]');
+  const previewImage = second.locator(".pdf-page-preview");
+  await expect.poll(() => previewImage.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(440);
+  await expect(second.locator("canvas")).toBeAttached();
+  const last = thumbs.locator('[data-thumb="9"] img');
+  await expect.poll(() => last.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  const preview = await last.getAttribute("src");
+  await expect(page.locator('[data-page="9"] canvas')).toHaveCount(0);
   await expect(thumbs.getByRole("button", { name: "Page 1", exact: true })).toHaveAttribute(
     "aria-current",
     "page",
@@ -622,6 +645,7 @@ test("pages thumbnail sidebar jumps between pages and toggles cleanly", async ({
   await expect(page.locator('.pdf-page[data-page="4"] canvas')).toBeVisible();
 
   await page4Thumb.press("End");
+  await expect(page.locator('[data-page="9"] .pdf-page-preview')).toHaveAttribute("src", preview!);
   await expect(page.getByLabel("Go to page")).toHaveValue("9");
   await expect(thumbs.getByRole("button", { name: "Page 9", exact: true })).toHaveAttribute(
     "aria-current",
@@ -634,6 +658,7 @@ test("pages thumbnail sidebar jumps between pages and toggles cleanly", async ({
 
   await button(page, "Pages").click();
   await expect(thumbs).toBeVisible();
+  await expect(last).toHaveAttribute("src", preview!);
 });
 
 test("fullscreen keeps unified toolbar on auto-hide trigger with editing and export intact", async ({ page }) => {
@@ -770,4 +795,28 @@ test("captures the current PDF page as a PNG snapshot and copies it to the clipb
   const h = redactedMeta.height!;
   expect(pixels[Math.floor(h * 0.1) * w + Math.floor(w * 0.2)]).toBeLessThan(15);
   expect(pixels[Math.floor(h * 0.02) * w + Math.floor(w * 0.2)]).toBeGreaterThan(235);
+});
+
+test("Automatic accepts a new batch scan only after inspection clears it", async ({ page }) => {
+  await page.goto("/");
+  const input = page.locator('input[type="file"]');
+  const pdf = (name: string, buffer: Buffer) => ({ name, mimeType: "application/pdf", buffer });
+  await input.setInputFiles([pdf("one.pdf", interactivePdf()), pdf("two.pdf", interactivePdf())]);
+  await button(page, "Compress").click();
+  await expect(page.getByText("2 of 2 ready")).toBeVisible();
+  await input.setInputFiles([pdf("scan.pdf", scanBatch()), pdf("signed.pdf", scanBatch(true))]);
+  await expect(page.locator(".file-info").filter({ hasText: "signed.pdf" })).toContainText(/signature/i);
+  await expect(page.getByText("3 of 4 ready")).toBeVisible();
+  const [zip] = await Promise.all([page.waitForEvent("download"), button(page, "Download ZIP (3)").click()]);
+  const entries = unzipSync(await readFile(await zip.path()));
+  expect(Object.keys(entries).some((name) => name.startsWith("signed."))).toBe(false);
+  const task = getDocument({ data: entries["scan.optimized.pdf"] });
+  try {
+    const output = await task.promise;
+    expect(output.numPages).toBe(8);
+    const ops = await (await output.getPage(8)).getOperatorList();
+    expect(ops.argsArray[ops.fnArray.indexOf(OPS.paintImageXObject)][1]).toBe(1500);
+  } finally {
+    await task.destroy();
+  }
 });

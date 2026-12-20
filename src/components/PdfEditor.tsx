@@ -1,5 +1,5 @@
 import { PageNumber } from "./PageNumber";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
   Camera,
@@ -28,10 +28,11 @@ import type { Doc } from "../lib/types";
 import { copyPng } from "../lib/export";
 import { bytes } from "../lib/format";
 import { renderPagePng, type PdfEdit } from "../lib/pdf-edits";
-import { withPdf } from "../lib/pdf";
+import { withPdf } from "../lib/open-pdf";
 import { haptic } from "../lib/haptics";
 import { useSheetDrag } from "../lib/sheetDrag";
 import { PdfPage, type ActiveText, type Draft, type Mode, type PageMetrics, type TextEdit } from "./PdfPage";
+import { usePagePreviews } from "./usePagePreviews";
 import { PdfThumbs } from "./PdfThumbs";
 import "../styles/pdf-editor.css";
 
@@ -218,6 +219,8 @@ function TextDialog({
 
 export default function PdfEditor(props: Props) {
   const { doc, exportOpen, onExportOpenChange, exportPanel, onRemove } = props;
+  // Open the selected document while inspection prepares its first thumbnail.
+  const view = useDocumentSource(props);
   if (!doc.info?.pages) {
     if (!doc.error) {
       return (
@@ -266,7 +269,7 @@ export default function PdfEditor(props: Props) {
       </section>
     );
   }
-  return <DocumentView {...props} count={doc.info.pages} ratio={doc.info.height / doc.info.width} />;
+  return <DocumentView {...props} view={view} count={doc.info.pages} ratio={doc.info.height / doc.info.width} />;
 }
 
 function usePdfSlot(blob?: Blob) {
@@ -279,6 +282,8 @@ function usePdfSlot(blob?: Blob) {
       blob,
       signal,
       async (pdf) => {
+        // PDF.js shares this request with the first mounted page.
+        void pdf.getPage(1).catch(() => {});
         setOpened({ blob, pdf });
         await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
       },
@@ -316,7 +321,30 @@ function resolveInlineTextEdit(currentText: ActiveText, metrics: Record<number, 
   };
 }
 
+function useDocumentSource({ doc, edits }: Props) {
+  const [mode, setMode] = useState<Mode>("Read");
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [lastOutput, setLastOutput] = useState<Blob>();
+  const outputBlob = doc.result?.blob && doc.result.blob !== doc.file ? doc.result.blob : undefined;
+  if ((edits.length > 0 || doc.result?.original) && lastOutput) setLastOutput(undefined);
+  else if (edits.length === 0 && outputBlob && lastOutput !== outputBlob) setLastOutput(outputBlob);
+
+  const hasOutput = !!outputBlob || !!lastOutput || edits.length > 0;
+  const viewingOriginal = showOriginal && hasOutput;
+  const isRead = mode === "Read";
+  const bakedBlob = isRead && !viewingOriginal ? (outputBlob ?? (edits.length === 0 ? lastOutput : undefined)) : undefined;
+  const activeBlob = viewingOriginal ? doc.file : (bakedBlob ?? doc.file);
+  const isBakedOutput = !!bakedBlob;
+  const source = usePdfSlot(doc.error && !doc.info ? undefined : activeBlob);
+  // Display only a preview made from this exact revision. Never flash
+  // unedited content behind a redaction while an edited page loads.
+  const firstPreview = activeBlob === outputBlob ? doc.result?.thumb
+    : activeBlob === doc.file && !edits.length ? doc.info?.thumb : undefined;
+  return { mode, setMode, setShowOriginal, hasOutput, viewingOriginal, activeBlob, isBakedOutput, source, firstPreview };
+}
+
 function DocumentView({
+  view,
   doc,
   count,
   ratio,
@@ -328,9 +356,7 @@ function DocumentView({
   onExportOpenChange,
   exportPanel,
   onNotice,
-}: Props & { count: number; ratio: number }) {
-  const [mode, setMode] = useState<Mode>("Read");
-  const [showOriginal, setShowOriginal] = useState(false);
+}: Props & { view: ReturnType<typeof useDocumentSource>; count: number; ratio: number }) {
   const [showPages, setShowPages] = useState(() => count > 1 && matchMedia("(min-width: 761px)").matches);
   const [draft, setDraft] = useState<Draft>();
   const [activeText, setActiveText] = useState<ActiveText>();
@@ -339,7 +365,6 @@ function DocumentView({
   const [current, setCurrent] = useState(1);
   const [visible, setVisible] = useState(() => new Set([1]));
   const [metrics, setMetrics] = useState<Record<number, PageMetrics>>({});
-  const [lastOutput, setLastOutput] = useState<Blob>();
   const [past, setPast] = useState<PdfEdit[][]>([]);
   const [future, setFuture] = useState<PdfEdit[][]>([]);
   const [capturing, setCapturing] = useState(false);
@@ -361,20 +386,14 @@ function DocumentView({
   }, [current]);
   const lastArea = useRef(0);
   const lastField = useRef<{ name: string; time: number } | undefined>(undefined);
-  const outputBlob = doc.result?.blob && doc.result.blob !== doc.file ? doc.result.blob : undefined;
-  if ((edits.length > 0 || doc.result?.original) && lastOutput) setLastOutput(undefined);
-  else if (edits.length === 0 && outputBlob && lastOutput !== outputBlob) setLastOutput(outputBlob);
-
-  const hasOutput = !!outputBlob || !!lastOutput || edits.length > 0;
-  const effectiveMode: Mode = mode;
-  const viewingOriginal = showOriginal && hasOutput;
-  const isRead = effectiveMode === "Read";
-  const bakedBlob = isRead && !viewingOriginal ? (outputBlob ?? (edits.length === 0 ? lastOutput : undefined)) : undefined;
-  const activeBlob = viewingOriginal ? doc.file : (bakedBlob ?? doc.file);
-  const isBakedOutput = !!bakedBlob;
-  const source = usePdfSlot(activeBlob);
+  const { mode, setMode, setShowOriginal, hasOutput, viewingOriginal, activeBlob, isBakedOutput, source, firstPreview } = view;
   const available = Math.max(1, area - (area < 500 ? 24 : 56));
   const width = Math.max(1, Math.round(available * zoom));
+  // Keep the same layout nodes for offscreen pages during edits and scrolling.
+  const placeholders = useMemo(() => Array.from({ length: count }, (_, i) => (
+    <div className="pdf-page" key={i + 1} data-page={i + 1} aria-label={"Page " + (i + 1)}
+      style={{ height: Math.max(1, Math.round(width * (metrics[i + 1]?.ratio ?? ratio))) }} />
+  )), [count, width, metrics, ratio]);
   const restricted = !!doc.info?.pdfRestriction;
   const hasRedactions = edits.some((e) => e.type === "redact");
   const hasEdits = edits.length > 0;
@@ -396,8 +415,8 @@ function DocumentView({
     ? hasRedactions
       ? "Showing the original unredacted PDF."
       : "Showing the original PDF."
-    : effectiveMode !== "Read"
-      ? hints[effectiveMode]
+    : mode !== "Read"
+      ? hints[mode]
       : doc.error
         ? doc.error
         : hasRedactions
@@ -607,6 +626,9 @@ function DocumentView({
         : { ...old, [n]: value },
     );
   }, []);
+  const { previews, setRail } = usePagePreviews(
+    activeBlob, count, current, showPages && !doc.progress, onMeasure, firstPreview,
+  );
   useLayoutEffect(() => {
     const el = scroll.current!;
     const resize = new ResizeObserver(() => {
@@ -842,7 +864,7 @@ function DocumentView({
                 key={name}
                 aria-label={name}
                 title={name}
-                aria-pressed={!viewingOriginal && effectiveMode === name}
+                aria-pressed={!viewingOriginal && mode === name}
                 disabled={restricted && name !== "Read"}
                 onClick={() => {
                   if (mode !== name || viewingOriginal) haptic.tap();
@@ -933,8 +955,8 @@ function DocumentView({
           </div>
         </div>
         <p
-          className={effectiveMode === "Redact" || hasRedactions || doc.error ? "pdf-hint sensitive" : "pdf-hint"}
-          role={doc.error && effectiveMode === "Read" && !viewingOriginal && !exportOpen ? "alert" : undefined}
+          className={mode === "Redact" || hasRedactions || doc.error ? "pdf-hint sensitive" : "pdf-hint"}
+          role={doc.error && mode === "Read" && !viewingOriginal && !exportOpen ? "alert" : undefined}
         >
           {notice}
         </p>
@@ -944,7 +966,8 @@ function DocumentView({
           <>
             <div className="pdf-thumbs-backdrop" aria-hidden="true" onClick={() => setShowPages(false)} />
             <PdfThumbs
-              pdf={source?.pdf}
+              previews={previews}
+              setVisible={setRail}
               count={count}
               current={current}
               ratio={ratio}
@@ -952,7 +975,6 @@ function DocumentView({
               edits={edits}
               showUnbakedEdits={!isBakedOutput && !viewingOriginal}
               onSelect={jump}
-              onMeasure={onMeasure}
             />
           </>
         )}
@@ -961,7 +983,7 @@ function DocumentView({
           ref={scroll}
           onScroll={handleScroll}
           onClick={(e) => {
-            if (!viewerOnly || chromeVisible || effectiveMode !== "Read") return;
+            if (!viewerOnly || chromeVisible || mode !== "Read") return;
             if (e.target instanceof Element && e.target.closest("button, a, input, textarea, select, [role=button]"))
               return;
             if (window.getSelection()?.toString()) return;
@@ -982,8 +1004,12 @@ function DocumentView({
           }}
         >
           <div className="pdf-stack" ref={stack} style={{ width }}>
-            {Array.from({ length: count }, (_, i) => {
+            {placeholders.map((placeholder, i) => {
               const n = i + 1;
+              // Start the next sheet before it crosses the observer margin on tall pages.
+              if (!area || (!visible.has(n) && n !== current && n !== current + 1 && activeText?.page !== n)) return placeholder;
+              // Never stretch a low-resolution preview over page 1 when opening a PDF.
+              const preview = n > 1 && (isBakedOutput || !hasEdits) ? previews[n] : undefined;
               return (
                 <div
                   className="pdf-page"
@@ -992,35 +1018,36 @@ function DocumentView({
                   aria-label={"Page " + n}
                   style={{ height: Math.max(1, Math.round(width * (metrics[n]?.ratio ?? ratio))) }}
                 >
-                  {(visible.has(n) || activeText?.page === n) &&
-                    area > 0 &&
-                    (source?.pdf ? (
-                      <PdfPage
-                        key={n}
-                        pdf={source.pdf}
-                        number={n}
-                        width={width}
-                        mode={viewingOriginal ? "Read" : effectiveMode}
-                        hideOverlays={isBakedOutput || viewingOriginal}
-                        edits={edits}
-                        activeText={activeText}
-                        onStartInline={(next) => {
-                          setShowOriginal(false);
-                          setMode("Add text");
-                          setActiveText(next);
-                        }}
-                        onChangeInline={setActiveText}
-                        onCommitInline={() => finishInline()}
-                        onRemoveInline={removeInline}
-                        onMeasure={onMeasure}
-                        commit={commit}
-                        open={setDraft}
-                      />
-                    ) : source || doc.error ? (
-                      <span className="pdf-page-message">Preview unavailable</span>
-                    ) : (
-                      <LoaderCircle className="spin" />
-                    ))}
+                  {preview && !doc.error && (!source || source.pdf) && (
+                    <img className="pdf-page-preview" src={preview} alt="" draggable={false} />
+                  )}
+                  {source?.pdf ? (
+                    <PdfPage
+                      key={n}
+                      pdf={source.pdf}
+                      number={n}
+                      width={width}
+                      mode={viewingOriginal ? "Read" : mode}
+                      hideOverlays={isBakedOutput || viewingOriginal}
+                      edits={edits}
+                      activeText={activeText}
+                      onStartInline={(next) => {
+                        setShowOriginal(false);
+                        setMode("Add text");
+                        setActiveText(next);
+                      }}
+                      onChangeInline={setActiveText}
+                      onCommitInline={() => finishInline()}
+                      onRemoveInline={removeInline}
+                      onMeasure={onMeasure}
+                      commit={commit}
+                      open={setDraft}
+                    />
+                  ) : source || doc.error ? (
+                    <span className="pdf-page-message">Preview unavailable</span>
+                  ) : (
+                    <LoaderCircle className="spin" />
+                  )}
                 </div>
               );
             })}

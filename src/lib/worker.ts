@@ -7,11 +7,14 @@ export function runWorker<T>(
   signal?: AbortSignal,
   progress?: (label: string) => void,
   transfer: Transferable[] = [],
+  recycle?: (worker: Worker) => void,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
-    const dispose = () => {
+    const dispose = (success = false) => {
       signal?.removeEventListener("abort", abort);
-      worker.terminate();
+      worker.onmessage = worker.onerror = worker.onmessageerror = null;
+      if (success && recycle) recycle(worker);
+      else worker.terminate();
     };
     const abort = () => {
       dispose();
@@ -21,7 +24,7 @@ export function runWorker<T>(
     signal?.addEventListener("abort", abort, { once: true });
     worker.onmessage = ({ data }) => {
       if (data.progress) return progress?.(data.progress);
-      dispose();
+      dispose(!data.error);
       if (data.error) reject(new Error(data.error));
       else resolve(data.result);
     };

@@ -1,14 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
-import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
-import { canvasScale } from "../lib/canvas-limits";
+import { useEffect, useLayoutEffect, useRef, type Dispatch, type SetStateAction, type CSSProperties, type KeyboardEvent } from "react";
 import type { PdfEdit, PdfRect } from "../lib/pdf-edits";
 import { haptic } from "../lib/haptics";
 import type { PageMetrics } from "./PdfPage";
 
 interface Props {
-  active?: boolean;
-  onPreview?: (page: number, url: string) => void;
-  pdf?: PDFDocumentProxy;
+  previews: Record<number, string>;
+  setVisible: Dispatch<SetStateAction<Set<number>>>;
   count: number;
   current: number;
   ratio: number;
@@ -16,7 +13,6 @@ interface Props {
   edits: PdfEdit[];
   showUnbakedEdits: boolean;
   onSelect: (page: number) => void;
-  onMeasure: (n: number, metrics: PageMetrics) => void;
 }
 
 function positioned(r: PdfRect): CSSProperties {
@@ -24,9 +20,8 @@ function positioned(r: PdfRect): CSSProperties {
 }
 
 export function PdfThumbs({
-  active = true,
-  onPreview,
-  pdf,
+  previews,
+  setVisible,
   count,
   current,
   ratio,
@@ -34,20 +29,8 @@ export function PdfThumbs({
   edits,
   showUnbakedEdits,
   onSelect,
-  onMeasure,
 }: Props) {
   const containerRef = useRef<HTMLElement>(null);
-  const [visible, setVisible] = useState<Set<number>>(() => new Set([1, 2, 3, 4]));
-  const [cache, setCache] = useState<{ pdf?: PDFDocumentProxy; urls: Record<number, string> }>({ urls: {} });
-  const renderedRef = useRef<{ pdf?: PDFDocumentProxy; pages: Set<number> }>({ pages: new Set() });
-  const previewCenter = onPreview ? current : undefined;
-  const currentRef = useRef(current);
-  useEffect(() => {
-    currentRef.current = current;
-  }, [current]);
-
-  const urls = cache.pdf === pdf ? cache.urls : {};
-
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -78,78 +61,7 @@ export function PdfThumbs({
       observer.observe(child);
     }
     return () => observer.disconnect();
-  }, [count]);
-
-  useEffect(() => {
-    if (renderedRef.current.pdf !== pdf) {
-      renderedRef.current = { pdf, pages: new Set() };
-    }
-    if (!pdf) return;
-
-    // The reader also uses these small images while a full page is painting.
-    // Warm nearby pages even when the thumbnail rail is collapsed.
-    const requested = new Set(active ? visible : []);
-    if (previewCenter !== undefined) {
-      for (let n = previewCenter - 5; n <= previewCenter + 5; n++) requested.add(n);
-    }
-    const pending = Array.from(requested)
-      .filter((n) => n >= 1 && n <= count && !renderedRef.current.pages.has(n))
-      .sort((a, b) => Math.abs(a - currentRef.current) - Math.abs(b - currentRef.current));
-
-    if (!pending.length) return;
-
-    let disposed = false;
-    let activeTask: ReturnType<PDFPageProxy["render"]> | undefined;
-    let activeCanvas: HTMLCanvasElement | undefined;
-
-    (async () => {
-      for (const n of pending) {
-        if (disposed) break;
-        try {
-          const page = await pdf.getPage(n);
-          if (disposed) break;
-          const view = page.getViewport({ scale: 1 });
-          onMeasure(n, { ratio: view.height / view.width, width: view.width, height: view.height });
-          const targetWidth = Math.round(112 * Math.min(2, window.devicePixelRatio || 1));
-          const scale = canvasScale(view.width, view.height, targetWidth / view.width);
-          const viewport = page.getViewport({ scale });
-          const canvas = document.createElement("canvas");
-          canvas.width = Math.max(1, Math.round(viewport.width));
-          canvas.height = Math.max(1, Math.round(viewport.height));
-          activeCanvas = canvas;
-          const task = page.render({ canvas, viewport, background: "#fff" });
-          activeTask = task;
-          await task.promise;
-          if (disposed) {
-            canvas.width = canvas.height = 0;
-            break;
-          }
-          const url = canvas.toDataURL("image/jpeg", 0.85);
-          canvas.width = canvas.height = 0;
-          activeCanvas = undefined;
-          activeTask = undefined;
-          renderedRef.current.pages.add(n);
-          onPreview?.(n, url);
-          setCache((prev) => ({
-            pdf,
-            urls: { ...(prev.pdf === pdf ? prev.urls : {}), [n]: url },
-          }));
-        } catch {
-          if (activeCanvas) {
-            activeCanvas.width = activeCanvas.height = 0;
-            activeCanvas = undefined;
-          }
-          if (disposed) break;
-        }
-      }
-    })();
-
-    return () => {
-      disposed = true;
-      activeTask?.cancel();
-      if (activeCanvas) activeCanvas.width = activeCanvas.height = 0;
-    };
-  }, [pdf, visible, count, onMeasure, active, previewCenter, onPreview]);
+  }, [count, setVisible]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -184,6 +96,7 @@ export function PdfThumbs({
     <nav className="pdf-thumbs" ref={containerRef} aria-label="Page thumbnails" onKeyDown={onKeyDown}>
       {Array.from({ length: count }, (_, i) => {
         const n = i + 1;
+        const url = previews[n];
         const pageRatio = metrics[n]?.ratio ?? ratio;
         const pageWidth = metrics[n]?.width ?? 612;
         const pageEdits = showUnbakedEdits ? edits.filter((e) => e.page === n && e.type !== "field") : [];
@@ -202,8 +115,8 @@ export function PdfThumbs({
             }}
           >
             <span className="pdf-thumb-frame" style={{ aspectRatio: String(1 / pageRatio) }}>
-              {urls[n] ? (
-                <img src={urls[n]} alt="" draggable={false} />
+              {url ? (
+                <img src={url} alt="" draggable={false} />
               ) : (
                 <span className="pdf-thumb-placeholder" aria-hidden="true" />
               )}

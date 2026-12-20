@@ -112,7 +112,12 @@ export function sourceLabel(doc: Doc) {
   return formatLabel(format || "image");
 }
 
-export async function inspect(file: File, signal: AbortSignal) {
+export async function inspect(
+  file: File,
+  signal: AbortSignal,
+  prefs?: Preferences,
+  progress?: (label: string) => void,
+): Promise<{ file: File; kind: Doc["kind"]; info: Info; finishPdf?: () => Promise<Result> }> {
   if (!file.size) throw new Error("This file is empty. Choose a different file.");
   const format = await identify(file, signal);
   if (typeof format === "object") {
@@ -127,8 +132,14 @@ export async function inspect(file: File, signal: AbortSignal) {
   const type = format === "pdf" ? "application/pdf" : mimeFor(format);
   if (file.type !== type) file = new File([file], file.name, { type, lastModified: file.lastModified });
   if (format === "pdf") {
-    const { inspectPdf } = await import("./pdf");
+    const { inspectPdf, prepareAutomatic } = await import("./pdf");
     signal.throwIfAborted();
+    if (prefs && progress && file.size >= 4 * 1024 * 1024 && file.size <= 32 * 1024 * 1024) {
+      const settings = settingsFor(prefs, undefined, true);
+      if (settings.pdfMode === "smart" && !settings.ceiling) {
+        return { file, kind: "pdf" as const, ...await prepareAutomatic(file, settings, signal, progress) };
+      }
+    }
     return { file, kind: "pdf" as const, info: await inspectPdf(file, signal) };
   }
   return { file, kind: "image" as const, info: await inspectImage(file, format, signal) };

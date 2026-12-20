@@ -120,3 +120,35 @@ test("a dense first page can recover quality even at 72 DPI, retaining the good 
     assert.ok(output.blob.size <= params.ceiling);
   }
 });
+
+test("without a target the first page joins the bounded render queue", async () => {
+  const started = [];
+  const progress = [];
+  const first = Promise.withResolvers();
+  const job = fitPdf(4, settings, signal, async (index) => {
+    started.push(index);
+    if (index === 1) await first.promise;
+    return pageWithBytes(index * 10);
+  }, (done) => progress.push(done), 2);
+  assert.deepEqual(started, [1, 2]);
+  first.resolve();
+  const result = await job;
+  assert.deepEqual(started, [1, 2, 3, 4]);
+  assert.deepEqual(progress, [1, 2, 3, 4]);
+  assert.equal(result.first.jpeg.size, 10);
+});
+
+test("a failed render cancels sibling pages and preserves the original error", async () => {
+  const started = [];
+  let cancelled = false;
+  const failure = new Error("failed page");
+  await assert.rejects(fitPdf(6, settings, signal, async (index, _dpi, _quality, run) => {
+    started.push(index);
+    if (index === 2) throw failure;
+    await new Promise((resolve) => run.addEventListener("abort", resolve, { once: true }));
+    cancelled = true;
+    run.throwIfAborted();
+  }, undefined, 2), (error) => error === failure);
+  assert.deepEqual(started, [1, 2]);
+  assert.equal(cancelled, true);
+});

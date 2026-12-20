@@ -83,6 +83,7 @@ test("Chrome opens a PDF stream in the standalone reader", async ({ browserName,
     await viewer.getByLabel("Fit width").click();
     await expect(viewer.getByLabel("Go to page")).toHaveValue("2");
     // A page outside the full-size render window still has a decoded preview.
+    await expect(viewer.locator('[data-page="1"] .reader-preview')).toHaveCount(0);
     await pages.click();
     await expect(rail).toBeHidden();
     const preview = viewer.locator('[data-page="2"] .reader-preview');

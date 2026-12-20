@@ -1,3 +1,4 @@
+import { pdfResources } from "./pdf-resources";
 import { withPdf } from "./open-pdf";
 export { withPdf };
 import type * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
@@ -6,7 +7,8 @@ import { runWorker } from "./worker";
 import type { Settings, Result } from "./types";
 import { fitPdf, type RenderedPage } from "./pdf-fit";
 
-const PREVIEW_EDGE = 288;
+// The inspection thumbnail doubles as the first screen while the full page paints.
+const PREVIEW_EDGE = 672;
 export interface PdfInfo {
   pages: number;
   pdfRestriction?: string;
@@ -87,12 +89,11 @@ export function inspectPdf(file: File, signal = new AbortController().signal): P
   return withPdf(
     file,
     signal,
-    async (pdf) => ({
-      pages: pdf.numPages,
-      pdfRestriction: await restriction(pdf),
-      ...(await preview(pdf, 1, signal)),
-    }),
-    "preview",
+    async (pdf) => {
+      const [pdfRestriction, first] = await Promise.all([restriction(pdf), preview(pdf, 1, signal)]);
+      return { pages: pdf.numPages, pdfRestriction, ...first };
+    },
+    "inspect",
   );
 }
 
@@ -116,12 +117,137 @@ const rasterTooLarge = Symbol("rasterTooLarge");
 
 type PdfResult = Omit<Result, "width" | "height">;
 
+// Keep at most one idle WASM heap between setting changes. Each running
+// job still owns its worker exclusively and abort terminates it immediately.
+let idle: { worker: Worker; timer: number } | undefined;
+const fileIds = new WeakMap<File, number>();
+let nextFileId = 0;
+
+function takeWorker() {
+  if (!idle) return new Worker(new URL("./pdf.worker.ts", import.meta.url), { type: "module" });
+  const { worker, timer } = idle;
+  window.clearTimeout(timer);
+  idle = undefined;
+  return worker;
+}
+
+function recycle(worker: Worker) {
+  if (idle) return worker.terminate();
+  const timer = window.setTimeout(() => {
+    worker.terminate();
+    idle = undefined;
+  }, 15000);
+  idle = { worker, timer };
+}
+
+function optimize(
+  file: File,
+  pages: number | MessagePort,
+  settings: Settings,
+  signal: AbortSignal,
+  progress: (label: string) => void,
+) {
+  // File identity survives setting changes but never crosses edited copies.
+  const fileId = fileIds.get(file) ?? ++nextFileId;
+  fileIds.set(file, fileId);
+  return runWorker<PdfResult>(
+    takeWorker(),
+    { file, fileId, pages, settings },
+    "The PDF processor stopped. Try a smaller document or reload the app.",
+    signal,
+    progress,
+    typeof pages === "number" ? [] : [pages],
+    file.size <= 32 * 1024 * 1024 ? recycle : undefined,
+  );
+}
+
+// Start both parsers on the same immutable input. Until inspection succeeds,
+// the speculative worker is disposable and its output cannot enter the cache.
+export async function prepareAutomatic(
+  file: File,
+  settings: Settings,
+  signal: AbortSignal,
+  progress: (label: string) => void,
+) {
+  signal.throwIfAborted();
+  const controller = new AbortController();
+  const { port1, port2 } = new MessageChannel();
+  const pending = optimize(file, port2, settings, AbortSignal.any([signal, controller.signal]), progress);
+  // The worker can fail before PDF.js has identified a protected file.
+  // Its original rejection is still propagated when finishPdf awaits it.
+  pending.catch(() => {});
+  try {
+    const info = await inspectPdf(file, signal);
+    if (info.pdfRestriction) controller.abort();
+    else port1.postMessage(info.pages);
+    const finishPdf = async (): Promise<Result> => {
+      if (info.pdfRestriction) throw new Error(info.pdfRestriction);
+      const pdf = await measurePdf(file, info.pages, settings, signal, progress, pending);
+      return { ...pdf, width: info.width, height: info.height };
+    };
+    return { info, finishPdf };
+  } catch (error) {
+    controller.abort();
+    throw error;
+  } finally {
+    port1.close();
+  }
+}
+
+// Cache only completed, verified conversions for the most recent File.
+// File identity distinguishes edited copies even with identical names and sizes.
+let recentFile = new WeakMap<File, Map<string, PdfResult>>();
+
 export async function measurePdf(
   file: File,
   pages: number,
   settings: Settings,
   signal: AbortSignal,
   progress: (label: string) => void,
+  pending?: ReturnType<typeof optimize>,
+): Promise<PdfResult> {
+  signal.throwIfAborted();
+  const { pdfMode, dpi, quality, ceiling } = settings;
+  const prefix = [pages, pdfMode, dpi, quality].join("/") + "/";
+  const key = prefix + (ceiling ?? "");
+  let recent = recentFile.get(file);
+  if (!recent) {
+    recent = new Map();
+    recentFile = new WeakMap([[file, recent]]);
+  }
+  const hit = recent.get(key);
+  if (hit) return { ...hit };
+  // Rasterize only reduces quality to meet a limit. An unrestricted render
+  // that fits is already the highest-quality result for these settings.
+  if (pdfMode === "raster" && ceiling) {
+    const full = recent.get(prefix);
+    if (full?.pdfMode === "raster" && full.blob.size <= ceiling) return { ...full };
+  }
+  const result = await processPdf(file, pages, settings, signal, progress, pending);
+  signal.throwIfAborted();
+  if (recentFile.get(file) === recent && !result.blockedReason && !result.original && result.thumb) {
+    const limit = 32 * 1024 * 1024;
+    if (result.blob.size <= limit) {
+      recent.set(key, { ...result });
+      let bytes = 0;
+      for (const entry of recent.values()) bytes += entry.blob.size;
+      for (const [id, entry] of recent) {
+        if (recent.size <= 4 && bytes <= limit) break;
+        recent.delete(id);
+        bytes -= entry.blob.size;
+      }
+    }
+  }
+  return result;
+}
+
+async function processPdf(
+  file: File,
+  pages: number,
+  settings: Settings,
+  signal: AbortSignal,
+  progress: (label: string) => void,
+  pending?: ReturnType<typeof optimize>,
 ): Promise<PdfResult> {
   let result: PdfResult;
   if (settings.pdfMode === "raster") {
@@ -131,19 +257,33 @@ export async function measurePdf(
       async (pdf) => {
         progress("Checking page sizes…");
         let safeDpi = settings.dpi;
-        for (let index = 1; index <= pdf.numPages; index++) {
+        let maxArea = 0;
+        // Pipeline page metadata requests without queuing the entire document.
+        for (let index = 1; index <= pdf.numPages; index += 16) {
           signal.throwIfAborted();
-          const page = await pdf.getPage(index);
-          const { width, height } = page.getViewport({ scale: 1 });
-          safeDpi = rasterDpi(width, height, safeDpi);
+          const count = Math.min(16, pdf.numPages - index + 1);
+          const batch = await Promise.all(Array.from({ length: count }, (_, i) => pdf.getPage(index + i)));
+          for (const page of batch) {
+            const { width, height } = page.getViewport({ scale: 1 });
+            maxArea = Math.max(maxArea, width * height);
+            safeDpi = rasterDpi(width, height, safeDpi);
+          }
         }
+        // Keep concurrent canvases within a bounded memory budget while
+        // overlapping PDF.js page decoding and JPEG encoding.
+        const { renderers, pixelBytes } = pdfResources(navigator);
+        const pageBytes = maxArea * (safeDpi / 72) ** 2 * 4;
+        const concurrency = Math.max(
+          1,
+          Math.min(renderers, Math.floor(pixelBytes / Math.max(1, pageBytes))),
+        );
         let renderedBytes = 0;
         const { blob, dpi, quality, blockedReason } = await fitPdf(
           pdf.numPages,
           { ...settings, dpi: safeDpi },
           signal,
-          async (index, dpi, quality) => {
-            const page = await encodePage(await pdf.getPage(index), dpi, quality, signal);
+          async (index, dpi, quality, runSignal) => {
+            const page = await encodePage(await pdf.getPage(index), dpi, quality, runSignal);
             renderedBytes += page.jpeg.size;
             // With no requested byte target the settings stay fixed. Stop
             // rendering once even the JPEGs alone exceed the original.
@@ -151,6 +291,7 @@ export async function measurePdf(
             return page;
           },
           (page, total) => progress(`Rendering page ${page} of ${total}…`),
+          concurrency,
         );
         if (blockedReason) {
           if (file.size <= (settings.ceiling ?? 0)) throw rasterTooLarge;
@@ -164,19 +305,13 @@ export async function measurePdf(
       return undefined;
     });
     if (!raster || raster.blob.size >= file.size) {
-      const preserved = await measurePdf(file, pages, { ...settings, pdfMode: "lossless" }, signal, progress);
+      const preserved = await processPdf(file, pages, { ...settings, pdfMode: "lossless" }, signal, progress);
       return { ...preserved, pdfNote: "Rasterizing would increase the file size." };
     }
     result = raster;
   } else {
-    progress("Optimizing PDF structure…");
-    result = await runWorker<PdfResult>(
-      new Worker(new URL("./pdf.worker.ts", import.meta.url), { type: "module" }),
-      { file, pages, settings },
-      "The PDF processor stopped. Try a smaller document or reload the app.",
-      signal,
-      progress,
-    );
+    if (!pending) progress("Optimizing PDF structure…");
+    result = await (pending ?? optimize(file, pages, settings, signal, progress));
     if (result.blob.size >= file.size && (!settings.ceiling || file.size <= settings.ceiling)) {
       return {
         blob: file,

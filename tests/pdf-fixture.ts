@@ -235,3 +235,30 @@ export function partialRedactionPdf() {
     ),
   ]);
 }
+
+// Separate JPEG objects with per-page comments, large enough to exercise
+// concurrent inspection and image encoding without storing a large fixture.
+export function scanBatch(signed = false) {
+  const pages = Array.from({ length: 8 }, (_, i) => 3 + 3 * i);
+  const form = signed ? "/AcroForm << /Fields [] /SigFlags 3 >>" : "";
+  const objects = [
+    `<< /Type /Catalog /Pages 2 0 R ${form} >>`,
+    `<< /Type /Pages /Count 8 /Kids [${pages.map((id) => id + " 0 R").join(" ")}] >>`,
+  ];
+  for (const id of pages) {
+    const jpeg = Buffer.concat([
+      photo.subarray(0, 2),
+      Buffer.from([0xff, 0xfe, 0, id + 2]),
+      Buffer.alloc(id, 65),
+      photo.subarray(2),
+    ]);
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 720 480] /Contents ${id + 1} 0 R
+        /Resources << /XObject << /Photo ${id + 2} 0 R >> >> >>`,
+      stream("q 720 0 0 480 0 0 cm /Photo Do Q"),
+      stream(jpeg.toString("latin1"),
+        "/Type /XObject /Subtype /Image /Width 3200 /Height 2133 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"),
+    );
+  }
+  return assemble(objects);
+}

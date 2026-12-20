@@ -41,10 +41,17 @@ jobs:
       - run: npm ci
       - name: Install Playwright (${{ matrix.project }})
         run: npx playwright install --with-deps ${{ matrix.project }}
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install ffmpeg and Poppler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg poppler-utils
       - name: Run Playwright (${{ matrix.project }})
         run: npx playwright test --project=${{ matrix.project }}
+      - name: Upload PDF timing and memory samples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdf-metrics-${{ matrix.project }}
+          path: test-results/**/pdf-metrics.json
+          retention-days: 14
       - name: Upload Playwright artifacts
         if: failure()
         uses: actions/upload-artifact@v4

@@ -8,11 +8,21 @@ const assetDir = import.meta.env.DEV
   : (import.meta.env.VITE_PDFJS_ASSET_DIR || "pdfjs/");
 const assets = new URL(import.meta.env.BASE_URL + assetDir, document.baseURI).href;
 
+// PDF.js remembers its image size limit per worker. Keep thumbnail
+// decoding isolated so it never reduces editor or export resolution.
+let thumbnailWorker: pdfjs.PDFWorker | undefined;
+let sharedWorker: pdfjs.PDFWorker | undefined;
+function pdfWorker(thumbnail: boolean) {
+  if (thumbnail) return thumbnailWorker ??= new pdfjs.PDFWorker();
+  if (!sharedWorker || sharedWorker.destroyed) sharedWorker = new pdfjs.PDFWorker();
+  return sharedWorker;
+}
+
 export async function withPdf<T>(
   file: Blob,
   signal: AbortSignal,
   read: (pdf: pdfjs.PDFDocumentProxy) => Promise<T>,
-  phase: "preview" | "render" | "verify",
+  phase: "inspect" | "preview" | "render" | "verify",
 ): Promise<T> {
   signal.throwIfAborted();
   // For previews, let PDF.js fetch just the sections needed for this page.
@@ -41,7 +51,10 @@ export async function withPdf<T>(
         .catch(fail);
     };
   }
+  const thumbnail = phase === "inspect" || phase === "verify";
   const task = pdfjs.getDocument({
+    worker: pdfWorker(thumbnail),
+    canvasMaxAreaInBytes: thumbnail ? 2 * 1024 * 1024 : -1,
     data,
     range,
     rangeChunkSize,
@@ -49,7 +62,7 @@ export async function withPdf<T>(
     disableAutoFetch: partial,
     wasmUrl: assets + "wasm/",
     iccUrl: assets + "iccs/",
-    stopAtErrors: phase !== "preview",
+    stopAtErrors: phase !== "preview" && phase !== "inspect",
     cMapUrl: assets + "cmaps/",
     cMapPacked: true,
     standardFontDataUrl: assets + "standard_fonts/",

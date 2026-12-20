@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Download, Minus, PanelLeft, Plus } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { PageNumber } from "../components/PageNumber";
 import { PdfPage, type PageMetrics } from "../components/PdfPage";
+import { usePagePreviews } from "../components/usePagePreviews";
 import { PdfThumbs } from "../components/PdfThumbs";
 
+// Thumbnail arrivals and scroll counters should not rebuild selectable text.
+const ReaderPage = memo(PdfPage);
 const noop = () => {};
 const readOnly = {
-  onStartInline: noop, onChangeInline: noop, onCommitInline: noop, onRemoveInline: noop, commit: noop, open: noop,
+  edits: [], onStartInline: noop, onChangeInline: noop, onCommitInline: noop, onRemoveInline: noop, commit: noop, open: noop,
 };
 
 export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: number; file: File }) {
@@ -16,10 +19,6 @@ export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: num
   const toolbar = useRef<HTMLButtonElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const [pages, setPages] = useState(count > 1 && innerWidth > 760);
-  const [previews, setPreviews] = useState<Record<number, string>>({});
-  const cachePreview = useCallback((n: number, url: string) => {
-    setPreviews((old) => ({ ...old, [n]: url }));
-  }, []);
   const previous = useRef(new Map<HTMLElement, DOMRect>());
   const togglePages = useCallback(() => {
     const el = scroll.current!;
@@ -56,6 +55,8 @@ export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: num
   const measure = useCallback((n: number, next: PageMetrics) => {
     setMetrics((old) => old[n] ? old : { ...old, [n]: next });
   }, []);
+
+  const { previews, setRail } = usePagePreviews(file, count, current, pages, measure);
 
   useEffect(() => {
     const href = URL.createObjectURL(file);
@@ -193,8 +194,8 @@ export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: num
       <div className={pages ? "pdf-body has-thumbs" : "pdf-body"}>
         {pages && <div className="pdf-thumbs-backdrop" onClick={() => setPages(false)} />}
         <div className="reader-rail" inert={!pages}>
-          <PdfThumbs active={pages} onPreview={cachePreview} pdf={pdf} count={count} current={current} ratio={ratio} metrics={metrics}
-            edits={[]} showUnbakedEdits={false} onSelect={jump} onMeasure={measure} />
+          <PdfThumbs previews={previews} setVisible={setRail} count={count} current={current} ratio={ratio} metrics={metrics}
+            edits={[]} showUnbakedEdits={false} onSelect={jump} />
         </div>
         <div className="pdf-scroll" ref={scroll} tabIndex={-1} aria-label="PDF pages" onScroll={trackScroll}
           onKeyDown={(event) => {
@@ -206,9 +207,9 @@ export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: num
           <div className="pdf-stack" style={{ width }}>
             {heights.map((height, i) => (
               <div className="pdf-page" key={i} data-page={i + 1} aria-label={"Page " + (i + 1)} style={{ height }}>
-                {previews[i + 1] && <img className="reader-preview" src={previews[i + 1]} alt="" draggable={false} />}
-                {size.w > 0 && visible.has(i + 1) && <PdfPage pdf={pdf} number={i + 1} width={width} rasterWidth={rasterWidth} mode="Read"
-                  hideOverlays edits={[]} onMeasure={measure} {...readOnly} />}
+                {i > 0 && previews[i + 1] && <img className="reader-preview" src={previews[i + 1]} alt="" draggable={false} />}
+                {size.w > 0 && (visible.has(i + 1) || i + 1 === current || i === current) && <ReaderPage pdf={pdf} number={i + 1} width={width} rasterWidth={rasterWidth} mode="Read"
+                  hideOverlays onMeasure={measure} {...readOnly} />}
               </div>
             ))}
           </div>

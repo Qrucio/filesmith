@@ -62,7 +62,18 @@ async function getFields(page: PDFPageProxy, view: View) {
   return fields;
 }
 
-async function getRuns(page: PDFPageProxy, view: View) {
+// Remounting a nearby page after a scroll should not re-extract its text.
+// Keep the cache tied to this document and bound dense pages separately.
+const textCache = new WeakMap<PDFDocumentProxy, Map<number, TextEdit[]>>();
+
+async function getRuns(pdf: PDFDocumentProxy, page: PDFPageProxy, view: View) {
+  let cache = textCache.get(pdf);
+  if (!cache) {
+    cache = new Map();
+    textCache.set(pdf, cache);
+  }
+  const cached = cache.get(page.pageNumber);
+  if (cached) return cached;
   const { items, styles } = await page.getTextContent();
   const runs: TextEdit[] = [];
   for (const item of items) {
@@ -89,6 +100,10 @@ async function getRuns(page: PDFPageProxy, view: View) {
       color: "#111111",
       size: Math.round(size * 10) / 10,
     });
+  }
+  if (runs.length <= 1500) {
+    if (cache.size >= 16) cache.delete(cache.keys().next().value!);
+    cache.set(page.pageNumber, runs);
   }
   return runs;
 }
@@ -450,6 +465,30 @@ interface Props {
   onMeasure: (n: number, metrics: PageMetrics) => void;
 }
 
+// Retain only finished, detached page paintings. The document proxy scopes
+// them to a single revision, including when switching to redacted output.
+const paintings = new WeakMap<PDFDocumentProxy, Map<number, HTMLCanvasElement>>();
+
+function rememberPaint(pdf: PDFDocumentProxy, number: number, canvas: HTMLCanvasElement) {
+  canvas.remove();
+  let cache = paintings.get(pdf);
+  if (!cache) {
+    cache = new Map();
+    paintings.set(pdf, cache);
+  }
+  cache.delete(number);
+  cache.set(number, canvas);
+  let pixels = 0;
+  for (const item of cache.values()) pixels += item.width * item.height;
+  const limit = innerWidth <= 760 ? 4_000_000 : 12_000_000;
+  for (const [key, item] of cache) {
+    if (cache.size <= 4 && pixels <= limit) break;
+    cache.delete(key);
+    pixels -= item.width * item.height;
+    item.width = item.height = 0;
+  }
+}
+
 export function PdfPage({
   pdf,
   number,
@@ -518,12 +557,21 @@ export function PdfPage({
       ),
     );
     const viewport = page.getViewport({ scale });
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(viewport.width));
-    canvas.height = Math.max(1, Math.round(viewport.height));
+    const w = Math.max(1, Math.round(viewport.width));
+    const h = Math.max(1, Math.round(viewport.height));
+    const cache = paintings.get(pdf);
+    const cached = cache?.get(number);
+    cache?.delete(number);
+    const reuse = cached && cached.width === w && cached.height === h;
+    const canvas = reuse ? cached : document.createElement("canvas");
+    let task: ReturnType<PDFPageProxy["render"]> | undefined;
+    if (!reuse) {
+      canvas.width = w;
+      canvas.height = h;
+      task = page.render({ canvas, viewport, background: "#fff" });
+    }
     let disposed = false;
-    const task = page.render({ canvas, viewport, background: "#fff" });
-    task.promise
+    (task?.promise ?? Promise.resolve())
       .then(() => {
         if (disposed) return;
         target.replaceChildren(canvas);
@@ -534,10 +582,13 @@ export function PdfPage({
       });
     return () => {
       disposed = true;
-      task.cancel();
-      if (!target.isConnected) canvas.width = canvas.height = 0;
+      if (!target.isConnected && canvas.parentNode === target) rememberPaint(pdf, number, canvas);
+      else {
+        task?.cancel();
+        if (!target.isConnected) canvas.width = canvas.height = 0;
+      }
     };
-  }, [pdf, page, rasterWidth]);
+  }, [pdf, page, number, rasterWidth]);
 
   const needsFields =
     !hideOverlays && (mode === "Fill forms" || edits.some((e) => e.type === "field"));
@@ -559,7 +610,7 @@ export function PdfPage({
   useEffect(() => {
     if (!page || !loaded || (mode !== "Edit text" && mode !== "Read") || runs) return;
     let disposed = false;
-    getRuns(page, page.getViewport({ scale: 1 }))
+    getRuns(pdf, page, page.getViewport({ scale: 1 }))
       .then((list) => {
         if (!disposed) setRunsState({ page, list });
       })
@@ -569,7 +620,7 @@ export function PdfPage({
     return () => {
       disposed = true;
     };
-  }, [page, loaded, mode, runs]);
+  }, [pdf, page, loaded, mode, runs]);
 
   if (error) return <span className="pdf-page-message">Couldn’t display page {number}.</span>;
   const view = page?.getViewport({ scale: 1 });

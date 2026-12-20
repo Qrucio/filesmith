@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Timeline } from "../lib/audio-edits";
 import { convert, inspect, unchangedImage } from "../lib/conversion";
 import type { Doc, Preferences } from "../lib/types";
+import { pdfResources } from "../lib/pdf-resources";
 
+const { constrained } = pdfResources(navigator);
 const concurrency = navigator.hardwareConcurrency >= 6 ? 2 : 1;
 let seq = 0;
 
@@ -78,6 +80,7 @@ export function useWorkbench() {
     // A large bitmap and its codec buffers can occupy hundreds of MB.
     // Keep only one such job resident, including the initial decode.
     const large = (doc: Doc) =>
+      (doc.kind === "pdf" && constrained) ||
       doc.kind === "video" ||
       doc.kind === "audio" ||
       doc.file.size >= 32 * 1024 * 1024 ||
@@ -96,14 +99,16 @@ export function useWorkbench() {
       const timer = window.setTimeout(
         async () => {
           try {
+            const report = (progress: string) => patch({ progress });
             const input = doc.info
               ? { file: doc.file, kind: doc.kind, info: doc.info }
-              : await inspect(doc.file, signal);
+              : await inspect(doc.file, signal, doc.pdfEdits?.length ? undefined : doc.preferences, report);
             signal.throwIfAborted();
-            patch({ ...input, progress: input.kind === "image" ? "Reading pixels…" : "Optimizing…" });
-            const result = await convert({ ...doc, ...input }, input.info, signal, (progress) =>
-              patch({ progress }),
-            );
+            const { file, kind, info } = input;
+            patch({ file, kind, info, progress: kind === "image" ? "Reading pixels…" : "Optimizing…" });
+            const result = input.finishPdf
+              ? await input.finishPdf()
+              : await convert({ ...doc, file, kind, info }, info, signal, report);
             patch({ result, progress: undefined });
           } catch (error) {
             patch({

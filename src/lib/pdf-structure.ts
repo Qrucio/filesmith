@@ -21,7 +21,10 @@ const fontStreams = ["FontFile", "FontFile2", "FontFile3", "CIDSet", "ToUnicode"
 
 function fingerprint(bytes: Uint8Array) {
   let hash = 2166136261;
-  for (let i = 0; i < bytes.length; i++) hash = Math.imul(hash ^ bytes[i], 16777619);
+  // Most photos have unique lengths. Sample large streams for the lookup
+  // only, then compare every byte of any match before sharing resources.
+  const stride = Math.max(1, Math.floor(bytes.length / 1024));
+  for (let i = 0; i < bytes.length; i += stride) hash = Math.imul(hash ^ bytes[i], 16777619);
   return hash;
 }
 
