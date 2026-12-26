@@ -2,7 +2,7 @@ import { deflateSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 
 // Keep the exact JPEG and uncompressed drawing commands available for byte-level assertions.
-export const photo = readFileSync("public/samples/photo-1018.jpg");
+export const photo = readFileSync("tests/fixtures/photo-1018.jpg");
 export const title = "Alpine field notes";
 export const link = "https://example.org/trail";
 

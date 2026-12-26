@@ -4,7 +4,7 @@ import { unzipSync } from "fflate";
 import sharp from "sharp";
 import { bytes } from "../src/lib/format";
 
-const photo = () => sharp("public/samples/photo-1018.jpg").resize(1024);
+const photo = () => sharp("tests/fixtures/photo-1018.jpg").resize(1024);
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 async function save(page: Page, name = "Download") {
   const [file] = await Promise.all([page.waitForEvent("download"), button(page, name).click()]);
@@ -378,7 +378,7 @@ test("Auto keeps an in-budget transparent WebP and explicit PNG still converts i
 const compactWebP = async () => ({
   name: "ridge.webp",
   mimeType: "image/webp",
-  buffer: await sharp("public/samples/photo-1018.jpg").resize(1200).webp({ quality: 40 }).toBuffer(),
+  buffer: await sharp("tests/fixtures/photo-1018.jpg").resize(1200).webp({ quality: 40 }).toBuffer(),
 });
 
 test("Auto rejects a bigger WebP conversion and keeps PNG one click away", async ({ page }) => {

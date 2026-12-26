@@ -176,7 +176,7 @@ test("splitting and moving a clip changes the exported order without dropping au
 });
 
 test("audio edits survive tab changes and mixed batch ZIP export", async ({ page }) => {
-  const photo = await sharp("public/samples/photo-1018.jpg").resize(200).jpeg().toBuffer();
+  const photo = await sharp("tests/fixtures/photo-1018.jpg").resize(200).jpeg().toBuffer();
   await page
     .locator("input[type=file]")
     .setInputFiles([recording(), { name: "photo.jpg", mimeType: "image/jpeg", buffer: photo }]);
