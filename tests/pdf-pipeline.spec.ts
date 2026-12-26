@@ -662,7 +662,6 @@ test("pages thumbnail sidebar jumps between pages and toggles cleanly", async ({
 });
 
 test("fullscreen keeps unified toolbar on auto-hide trigger with editing and export intact", async ({ page }) => {
-  if (process.env.CI && test.info().project.name === "webkit") test.slow();
   await open(page, await readFile("public/samples/scan-pack.pdf"));
   await expect(page.locator("header")).toBeVisible();
   await expect(page.locator(".pdf-drawer")).toBeHidden();
@@ -693,6 +692,14 @@ test("fullscreen keeps unified toolbar on auto-hide trigger with editing and exp
   // Moving the cursor to the top edge slides the unified toolbar back in.
   await page.mouse.move(640, 6);
   await expect(page.locator(".pdf-chrome")).not.toHaveClass(/hidden/);
+  // Scrolling while the pointer remains at the trigger must not dismiss the toolbar.
+  await page.getByLabel("PDF pages").evaluate(async (el) => {
+    const scrolled = new Promise<void>((resolve) => {
+      el.addEventListener("scroll", () => requestAnimationFrame(() => resolve()), { once: true });
+    });
+    el.scrollTop += el.scrollTop > 0 ? -1 : 1;
+    await scrolled;
+  });
   await expect(page.locator(".pdf-toolbar")).toBeVisible();
 
   // Editing tools and export drawer work directly inside fullscreen.

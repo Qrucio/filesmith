@@ -2,9 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Timeline } from "../lib/audio-edits";
 import { convert, inspect, unchangedImage } from "../lib/conversion";
 import type { Doc, Preferences } from "../lib/types";
-import { pdfResources } from "../lib/pdf-resources";
 
-const { constrained } = pdfResources(navigator);
 const concurrency = navigator.hardwareConcurrency >= 6 ? 2 : 1;
 let seq = 0;
 
@@ -57,7 +55,9 @@ export function useWorkbench() {
   const previousRenders = useRef<string[]>([]);
   useEffect(() => {
     const names = docs.flatMap((d) => d.result?.video?.temporary ?? []);
-    for (const name of previousRenders.current) {
+    const prev = previousRenders.current;
+    if (names.length === prev.length && names.every((name, i) => name === prev[i])) return;
+    for (const name of prev) {
       // Give downloads that have just started time to acquire the file.
       if (!names.includes(name))
         window.setTimeout(() => void import("../lib/video").then((m) => m.removeTemporary(name)), 30000);
@@ -79,11 +79,14 @@ export function useWorkbench() {
     if (preferred > 0) pending.unshift(...pending.splice(preferred, 1));
     // A large bitmap and its codec buffers can occupy hundreds of MB.
     // Keep only one such job resident, including the initial decode.
+    // PDF pipelines already parallelize encoding internally via EncodePool,
+    // so running two concurrently can spawn 18-20 WASM workers at once.
     const large = (doc: Doc) =>
-      (doc.kind === "pdf" && constrained) ||
+      doc.kind === "pdf" ||
       doc.kind === "video" ||
       doc.kind === "audio" ||
       doc.file.size >= 32 * 1024 * 1024 ||
+      (doc.kind === "image" && !doc.info && doc.file.size >= 4 * 1024 * 1024) ||
       (doc.info && doc.info.width * doc.info.height > 16_777_216);
     for (const doc of pending.slice(0, concurrency - running.size)) {
       if (running.size && (large(doc) || docs.some((d) => running.has(d.id) && large(d)))) break;
@@ -98,6 +101,7 @@ export function useWorkbench() {
       };
       const timer = window.setTimeout(
         async () => {
+          signal.removeEventListener("abort", cancelTimer);
           try {
             const report = (progress: string) => patch({ progress });
             const input = doc.info
@@ -124,7 +128,8 @@ export function useWorkbench() {
         },
         Math.max(0, (doc.readyAt ?? 0) - performance.now()),
       );
-      signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
+      const cancelTimer = () => window.clearTimeout(timer);
+      signal.addEventListener("abort", cancelTimer, { once: true });
     }
   }, [docs, activeId]);
 

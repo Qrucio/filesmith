@@ -23,16 +23,6 @@ export class EncodePool {
 
   constructor(size: number) {
     this.size = size;
-    try {
-      for (let i = 0; i < size; i++) {
-        const worker = this.spawn();
-        this.workers.push(worker);
-        this.idle.push(worker);
-      }
-    } catch (error) {
-      this.close();
-      throw error;
-    }
   }
 
   private spawn() {
@@ -66,7 +56,18 @@ export class EncodePool {
 
   private next() {
     if (this.closed) return;
-    while (this.idle.length && this.queue.length) {
+    while (this.queue.length) {
+      if (!this.idle.length) {
+        if (this.workers.length >= this.size) return;
+        try {
+          const worker = this.spawn();
+          this.workers.push(worker);
+          this.idle.push(worker);
+        } catch {
+          this.close();
+          return;
+        }
+      }
       const worker = this.idle.pop()!;
       const job = this.queue.shift()!;
       const id = this.nextId++;
@@ -78,7 +79,6 @@ export class EncodePool {
         this.active.delete(worker);
         this.idle.push(worker);
         job.reject(error instanceof Error ? error : new Error(String(error)));
-        this.next();
       }
     }
   }

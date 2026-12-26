@@ -371,6 +371,7 @@ function DocumentView({
   const [capturing, setCapturing] = useState(false);
   const [copiedPage, setCopiedPage] = useState<number>();
   const [chromeVisible, setChromeVisible] = useState(true);
+  const [atTopEdge, setAtTopEdge] = useState(false);
   const [hoveringChrome, setHoveringChrome] = useState(false);
   const [focusInChrome, setFocusInChrome] = useState(false);
   const [chromeBump, setChromeBump] = useState(0);
@@ -424,7 +425,7 @@ function DocumentView({
           ? "Redacted pages are image-only; underlying text, links and forms on those pages are removed."
           : "";
 
-  const chromePinned = exportOpen || !!draft || !!activeText || hoveringChrome || focusInChrome;
+  const chromePinned = exportOpen || !!draft || !!activeText || atTopEdge || hoveringChrome || focusInChrome;
   const chromeShown = !viewerOnly || chromeVisible || chromePinned;
 
   const revealChrome = useCallback(() => {
@@ -505,6 +506,7 @@ function DocumentView({
     haptic.tap();
     finishInline();
     setDraft(undefined);
+    setAtTopEdge(false);
     setHoveringChrome(false);
     setFocusInChrome(false);
     revealChrome();
@@ -512,6 +514,7 @@ function DocumentView({
   }
   function exitViewerOnly() {
     haptic.tap();
+    setAtTopEdge(false);
     setHoveringChrome(false);
     setFocusInChrome(false);
     onViewerOnlyChange(false);
@@ -837,7 +840,13 @@ function DocumentView({
       onPointerMove={(e) => {
         if (!viewerOnly || e.pointerType !== "mouse") return;
         const rect = e.currentTarget.getBoundingClientRect();
-        if (e.clientY - rect.top <= 28) revealChrome();
+        // A delayed scroll can arrive before the revealed toolbar receives pointerenter.
+        const nearTop = e.clientY - rect.top <= 28;
+        setAtTopEdge(nearTop);
+        if (nearTop) setChromeVisible(true);
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === "mouse") setAtTopEdge(false);
       }}
     >
       {viewerOnly && (
