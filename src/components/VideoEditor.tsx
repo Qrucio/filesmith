@@ -86,7 +86,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
       controller.abort();
       urls.forEach((url) => URL.revokeObjectURL(url));
     };
-  }, [doc.file, info]);
+  }, [doc.file, info.issue]);
 
   function seek(time: number) {
     const value = Math.min(total, Math.max(0, time));
@@ -131,7 +131,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
       el.pause();
       URL.revokeObjectURL(url);
     };
-  }, [media, original]);
+  }, [media]);
   const syncTimeline = useEffectEvent(() => {
     if (sourceReady.current && monitor.current!.readyState >= 1) seek(position.current);
   });
@@ -209,26 +209,26 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
     edit(reordered, cursor + direction * (adjacent.end - adjacent.start));
   }
 
-  useEffect(() => {
-    function key(e: KeyboardEvent) {
-      if (
-        e.defaultPrevented ||
-        document.querySelector("dialog[open]") ||
-        (e.target instanceof HTMLElement &&
-          e.target.closest("select,textarea,[contenteditable],input:not(.video-seek)"))
-      )
-        return;
-      if (e.key === " ") {
-        e.preventDefault();
-        if (!e.repeat) play();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !original) {
-        e.preventDefault();
-        edit(e.shiftKey ? "redo" : "undo");
-      }
+  const handleKey = useEffectEvent((e: KeyboardEvent) => {
+    if (
+      e.defaultPrevented ||
+      document.querySelector("dialog[open]") ||
+      (e.target instanceof HTMLElement &&
+        e.target.closest("select,textarea,[contenteditable],input:not(.video-seek)"))
+    )
+      return;
+    if (e.key === " ") {
+      e.preventDefault();
+      if (!e.repeat) play();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !original) {
+      e.preventDefault();
+      edit(e.shiftKey ? "redo" : "undo");
     }
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
   });
+  useEffect(() => {
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, []);
 
   const from = Math.min(mark ?? cursor, cursor);
   const to = Math.max(mark ?? cursor, cursor);

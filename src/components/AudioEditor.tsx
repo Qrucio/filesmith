@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import {
   ArrowLeft,
   ArrowLeftToLine,
@@ -86,7 +86,7 @@ function TimeField({
   );
 }
 
-function Wave({ audio, clips, zoom }: { audio: AudioInfo; clips: Clip[]; zoom: number }) {
+const Wave = memo(function Wave({ audio, clips, zoom }: { audio: AudioInfo; clips: Clip[]; zoom: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const el = canvas.current!;
@@ -126,7 +126,7 @@ function Wave({ audio, clips, zoom }: { audio: AudioInfo; clips: Clip[]; zoom: n
     return () => observer.disconnect();
   }, [clips, audio, zoom]);
   return <canvas ref={canvas} aria-hidden="true" />;
-}
+});
 
 function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
   const [previewOriginal, setPreviewOriginal] = useState(false);
@@ -150,6 +150,9 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
   const playback = useRef<ReturnType<typeof schedule> | null>(null);
   const generation = useRef(0);
   const raf = useRef(0);
+  const loopCache = useRef<{ key: string; buffer: AudioBuffer } | null>(null);
+
+  const { mono, gainDb, fadeIn, fadeOut, sampleRate: prefSampleRate } = doc.preferences;
 
   const scroll = useRef<HTMLDivElement>(null);
   const dragSnap = useRef<number | null>(null);
@@ -170,7 +173,10 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
     },
     [stop],
   );
-  useEffect(() => () => stop(), [clips, doc.preferences, stop]);
+  useEffect(() => () => stop(), [clips, mono, gainDb, fadeIn, fadeOut, prefSampleRate, stop]);
+  useEffect(() => {
+    loopCache.current = null;
+  }, [doc.file, clips, mono, gainDb, fadeIn, fadeOut, rate]);
 
   async function play(startAt?: number, loopState = loop) {
     if (playing && startAt === undefined) {
@@ -194,10 +200,16 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
       if (loopState || direct) {
         // Browser looping is sample-clock driven and continues in background tabs.
         if (!direct) {
-          const mix = new OfflineAudioContext(doc.preferences.mono ? 1 : audio.channels, total, rate);
-          schedule(mix, buffer, clips, doc.preferences);
-          buffer = await mix.startRendering();
-          if (generation.current !== ticket) return;
+          const cacheKey = JSON.stringify([clips, mono ?? false, gainDb ?? 0, fadeIn ?? 0, fadeOut ?? 0, rate]);
+          if (loopCache.current?.key === cacheKey) {
+            buffer = loopCache.current.buffer;
+          } else {
+            const mix = new OfflineAudioContext(mono ? 1 : audio.channels, total, rate);
+            schedule(mix, buffer, clips, doc.preferences);
+            buffer = await mix.startRendering();
+            if (generation.current !== ticket) return;
+            loopCache.current = { key: cacheKey, buffer };
+          }
         }
         const source = ctx.createBufferSource();
         source.buffer = buffer;
@@ -216,7 +228,8 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
           },
         };
       } else playback.current = schedule(ctx, buffer, clips, doc.preferences, at, to);
-      const tick = () => {
+      let lastTick = -Infinity;
+      const tick = (frameTime: number) => {
         if (!playback.current || generation.current !== ticket) return;
         const now = at + Math.round((ctx.currentTime - playback.current.start) * rate);
         if (now >= to && !loopState) {
@@ -224,10 +237,13 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
           setCursor(from);
           return;
         }
-        setCursor(from + ((now - from) % (to - from)));
+        if (frameTime - lastTick >= 32) {
+          setCursor(from + ((now - from) % (to - from)));
+          lastTick = frameTime;
+        }
         raf.current = requestAnimationFrame(tick);
       };
-      tick();
+      tick(performance.now());
     } catch {
       if (generation.current === ticket) {
         stop();
@@ -401,47 +417,50 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
     const x = (cursor / total) * el.scrollWidth;
     if (x < el.scrollLeft || x > el.scrollLeft + el.clientWidth) el.scrollLeft = x - el.clientWidth * 0.25;
   }, [zoom, cursor, total]);
-  useEffect(() => {
+  const handleGlobalKey = useEffectEvent((e: KeyboardEvent) => {
     const typing = (target: EventTarget | null) =>
       target instanceof HTMLElement &&
       !!target.closest("input:not([type=range],[type=checkbox],[type=radio]),select,textarea,[contenteditable]");
-    function key(e: KeyboardEvent) {
-      if (document.querySelector("dialog[open]") || e.defaultPrevented || e.altKey || typing(e.target)) return;
-      if (e.ctrlKey || e.metaKey) {
-        if (e.key.toLowerCase() === "z") {
-          e.preventDefault();
-          commit(e.shiftKey ? "redo" : "undo");
-        }
-        return;
-      }
-      if (e.key === " ") {
+    if (document.querySelector("dialog[open]") || e.defaultPrevented || e.altKey || typing(e.target)) return;
+    if (e.ctrlKey || e.metaKey) {
+      if (e.key.toLowerCase() === "z") {
         e.preventDefault();
-        if (!e.repeat) void play();
-        return;
+        commit(e.shiftKey ? "redo" : "undo");
       }
-      if (e.key === "Delete" || e.key === "Backspace") {
-        e.preventDefault();
-        if (!e.repeat) cut();
-      }
-      if (!e.repeat) {
-        const lower = e.key.toLowerCase();
-        if (lower === "s") split();
-        if (lower === "q") trimStart();
-        if (lower === "w") trimEnd();
-        if (lower === "i") markIn();
-        if (lower === "o") markOut();
-      }
+      return;
     }
-    function keyup(e: KeyboardEvent) {
-      if (e.key === " " && !document.querySelector("dialog[open]") && !typing(e.target)) e.preventDefault();
+    if (e.key === " ") {
+      e.preventDefault();
+      if (!e.repeat) void play();
+      return;
     }
-    window.addEventListener("keydown", key, true);
-    window.addEventListener("keyup", keyup, true);
-    return () => {
-      window.removeEventListener("keydown", key, true);
-      window.removeEventListener("keyup", keyup, true);
-    };
+    if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault();
+      if (!e.repeat) cut();
+    }
+    if (!e.repeat) {
+      const lower = e.key.toLowerCase();
+      if (lower === "s") split();
+      if (lower === "q") trimStart();
+      if (lower === "w") trimEnd();
+      if (lower === "i") markIn();
+      if (lower === "o") markOut();
+    }
   });
+  const handleGlobalKeyUp = useEffectEvent((e: KeyboardEvent) => {
+    const typing = (target: EventTarget | null) =>
+      target instanceof HTMLElement &&
+      !!target.closest("input:not([type=range],[type=checkbox],[type=radio]),select,textarea,[contenteditable]");
+    if (e.key === " " && !document.querySelector("dialog[open]") && !typing(e.target)) e.preventDefault();
+  });
+  useEffect(() => {
+    window.addEventListener("keydown", handleGlobalKey, true);
+    window.addEventListener("keyup", handleGlobalKeyUp, true);
+    return () => {
+      window.removeEventListener("keydown", handleGlobalKey, true);
+      window.removeEventListener("keyup", handleGlobalKeyUp, true);
+    };
+  }, []);
   const ticks = zoom * 6;
   const pct = (frame: number) => (100 * frame) / total + "%";
   return (

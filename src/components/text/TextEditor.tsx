@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useEditor } from "@tiptap/react";
 import { Placeholder } from "@tiptap/extensions";
 import { SuggestionPluginKey } from "@tiptap/suggestion";
@@ -251,55 +251,55 @@ export default function TextEditor({ text, focus, onFocus, onNotice }: Props) {
     editor.commands.focus();
   }
 
-  useEffect(() => {
-    function keydown(event: KeyboardEvent) {
-      if (event.defaultPrevented || document.querySelector("dialog[open]")) return;
-      if (event.key === "Escape") onFocus(false);
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === "p"
-      ) {
+  const onWindowKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || document.querySelector("dialog[open]")) return;
+    if (event.key === "Escape") onFocus(false);
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "p"
+    ) {
+      event.preventDefault();
+      if (!event.repeat) window.print();
+      return;
+    }
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.isComposing &&
+      !(event.target instanceof HTMLInputElement)
+    ) {
+      const step = zoomShortcuts.get(event.key);
+      if (step !== undefined) {
         event.preventDefault();
-        if (!event.repeat) window.print();
+        changeZoom(step);
         return;
       }
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.isComposing &&
-        !(event.target instanceof HTMLInputElement)
-      ) {
-        const step = zoomShortcuts.get(event.key);
-        if (step !== undefined) {
-          event.preventDefault();
-          changeZoom(step);
-          return;
-        }
-      }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        if (!event.repeat) save();
-      }
     }
-    function paste(event: ClipboardEvent) {
-      if (
-        event.defaultPrevented ||
-        event.clipboardData?.files.length ||
-        document.querySelector("dialog[open]")
-      )
-        return;
-      if (event.target instanceof Element && event.target.closest("input,textarea,[contenteditable]")) return;
-      if (handlePaste(event)) editor.commands.focus();
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      if (!event.repeat) save();
     }
-    window.addEventListener("keydown", keydown);
-    window.addEventListener("paste", paste);
-    return () => {
-      window.removeEventListener("keydown", keydown);
-      window.removeEventListener("paste", paste);
-    };
   });
+  const onWindowPaste = useEffectEvent((event: ClipboardEvent) => {
+    if (
+      event.defaultPrevented ||
+      event.clipboardData?.files.length ||
+      document.querySelector("dialog[open]")
+    )
+      return;
+    if (event.target instanceof Element && event.target.closest("input,textarea,[contenteditable]")) return;
+    if (handlePaste(event)) editor.commands.focus();
+  });
+  useEffect(() => {
+    window.addEventListener("keydown", onWindowKeyDown);
+    window.addEventListener("paste", onWindowPaste);
+    return () => {
+      window.removeEventListener("keydown", onWindowKeyDown);
+      window.removeEventListener("paste", onWindowPaste);
+    };
+  }, []);
 
   return (
     <main className={focus ? "workspace text-workspace focused" : "workspace text-workspace"}>

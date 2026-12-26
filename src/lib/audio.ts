@@ -7,27 +7,37 @@ const maxFileSize = 512 * 1024 * 1024;
 const tooLong =
   "This track is too long to edit safely here. Open a shorter section or a lower sample rate copy.";
 const workingRate = (rate: number) => (rate <= 96000 ? rate : rate % 11025 === 0 ? 44100 : 48000);
-const cache = new WeakMap<Blob, WeakRef<AudioBuffer>>();
-const loading = new WeakMap<Blob, Promise<AudioBuffer>>();
+const cache = new WeakMap<Blob, { rate: number; ref: WeakRef<AudioBuffer> }>();
+const loading = new WeakMap<Blob, { rate: number; work: Promise<AudioBuffer> }>();
 
-export async function decode(file: Blob, rate: number) {
-  const existing = cache.get(file)?.deref();
-  if (existing) return existing;
+export async function decode(file: Blob, rate: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const cached = cache.get(file);
+  if (cached && cached.rate === rate) {
+    const existing = cached.ref.deref();
+    if (existing) return existing;
+  }
   const pending = loading.get(file);
-  if (pending) return pending;
+  if (pending && pending.rate === rate) {
+    const buffer = await pending.work;
+    signal?.throwIfAborted();
+    return buffer;
+  }
   const work = (async () => {
+    const bytes = await file.arrayBuffer();
+    signal?.throwIfAborted();
     const context = new OfflineAudioContext(1, 1, rate);
-    const buffer = await context.decodeAudioData(await file.arrayBuffer());
+    const buffer = await context.decodeAudioData(bytes);
     if (buffer.length * buffer.numberOfChannels > maxSamples) throw new Error(tooLong);
     if (buffer.numberOfChannels > 2) throw new Error("Choose a mono or stereo track.");
-    cache.set(file, new WeakRef(buffer));
+    if (!signal?.aborted) cache.set(file, { rate, ref: new WeakRef(buffer) });
     return buffer;
   })();
-  loading.set(file, work);
+  loading.set(file, { rate, work });
   try {
     return await work;
   } finally {
-    loading.delete(file);
+    if (loading.get(file)?.work === work) loading.delete(file);
   }
 }
 
@@ -58,8 +68,9 @@ export async function inspectAudio(file: File, format: AudioSource, signal: Abor
   if (file.type !== type) file = new File([file], file.name, { type, lastModified: file.lastModified });
   let buffer: AudioBuffer;
   try {
-    buffer = await decode(file, decodeRate);
+    buffer = await decode(file, decodeRate, signal);
   } catch (error) {
+    signal.throwIfAborted();
     if (error instanceof Error && error.message === tooLong) throw error;
     throw new Error("This browser couldn’t decode that recording. Try a WAV or MP3 copy.");
   }
@@ -210,8 +221,8 @@ export async function convertAudio(
     };
   }
   signal.throwIfAborted();
-  const buffer = await decode(file, audio.sampleRate);
-  const { encodeAudio } = await import("./audio-encode");
+  let buffer: AudioBuffer | undefined = await decode(file, audio.sampleRate, signal);
+  const { openAudioEncoder } = await import("./audio-encode");
   signal.throwIfAborted();
   const native = untouched && rate === audio.sampleRate;
   let rendered = buffer;
@@ -219,27 +230,42 @@ export async function convertAudio(
     progress("Rendering edits…");
     const context = new OfflineAudioContext(channels, length, rate);
     schedule(context, buffer, clips, prefs);
+    // Drop the local reference before rendering completes so callers do not
+    // pin both source and rendered PCM longer than necessary.
+    buffer = undefined;
     rendered = await context.startRendering();
   }
+  const pcm = Array.from({ length: channels }, (_, i) => rendered.getChannelData(i).slice());
+  // Release rendered buffer reference before transferring PCM to the worker.
+  if (!native) rendered = undefined as unknown as AudioBuffer;
+  const keep = !!(ceiling && lossy);
+  const encoder = openAudioEncoder(
+    { format, channels: pcm, sampleRate: rate, bitrate, keep },
+    signal,
+    progress,
+  );
   let last: { blob: Blob; bitrate: number } | undefined;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    signal.throwIfAborted();
-    progress("Encoding " + format.toUpperCase() + "…");
-    const pcm = Array.from({ length: channels }, (_, i) => rendered.getChannelData(i).slice());
-    const blob = await encodeAudio({ format, channels: pcm, sampleRate: rate, bitrate }, signal, progress);
-    if (!blob.size) throw new Error("Empty audio export. Try another format.");
-    if (canKeep && blob.size >= file.size) return original;
-    last = { blob, bitrate };
-    if (!ceiling || blob.size <= ceiling)
-      return {
-        blob,
-        width: 0,
-        height: 0,
-        audio: { format, channels, sampleRate: rate, duration: seconds, bitrate: lossy ? bitrate : undefined },
-      };
-    if (!lossy || bitrate === 32) break;
-    const next = (bitrate * ceiling) / blob.size;
-    bitrate = attempt === 2 ? 32 : (bitrates.filter((b) => b < bitrate && b <= next).at(-1) ?? 32);
+  try {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      signal.throwIfAborted();
+      progress("Encoding " + format.toUpperCase() + "…");
+      const blob = await encoder.encode(bitrate);
+      if (!blob.size) throw new Error("Empty audio export. Try another format.");
+      if (canKeep && blob.size >= file.size) return original;
+      last = { blob, bitrate };
+      if (!ceiling || blob.size <= ceiling)
+        return {
+          blob,
+          width: 0,
+          height: 0,
+          audio: { format, channels, sampleRate: rate, duration: seconds, bitrate: lossy ? bitrate : undefined },
+        };
+      if (!lossy || bitrate === 32) break;
+      const next = (bitrate * ceiling) / blob.size;
+      bitrate = attempt === 2 ? 32 : (bitrates.filter((b) => b < bitrate && b <= next).at(-1) ?? 32);
+    }
+  } finally {
+    encoder.close();
   }
   const best = canKeep && file.size < last!.blob.size ? original : { blob: last!.blob };
   return {
