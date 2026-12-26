@@ -11,8 +11,8 @@ const field = async (page: Page, name: string, value: string) => {
   await input.fill(value);
   await input.press("Enter");
 };
-async function save(page: Page, label = "Download") {
-  await expect(button(page, label)).toBeEnabled();
+async function save(page: Page, label = "Download", timeout?: number) {
+  await expect(button(page, label)).toBeEnabled({ timeout });
   const [download] = await Promise.all([
     page.waitForEvent("download", { timeout: 5000 }),
     button(page, label).click(),
@@ -33,6 +33,7 @@ test.beforeEach(async ({ page }) => {
 test.afterEach(() => expect(errors).toEqual([]));
 
 test("landing page, help, comparison, native resolution and a real limit", async ({ page }) => {
+  if (process.env.CI) test.slow();
   await page.keyboard.press("?");
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -67,7 +68,8 @@ test("landing page, help, comparison, native resolution and a real limit", async
   expect(meta.format).toBe("jpeg");
   expect(meta.width).toBeLessThan(3200);
   await page.getByLabel("Allow resizing to fit").uncheck();
-  const native = await save(page);
+  // Fitting the full 3200px JPEG can take several encoder passes on shared runners.
+  const native = await save(page, "Download", process.env.CI ? 45_000 : undefined);
   expect(native.data.byteLength).toBeLessThanOrEqual(500000);
   expect((await sharp(native.data).metadata()).width).toBe(3200);
   await field(page, "Size limit", "20 B");

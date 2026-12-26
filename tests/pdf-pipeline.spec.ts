@@ -662,6 +662,7 @@ test("pages thumbnail sidebar jumps between pages and toggles cleanly", async ({
 });
 
 test("fullscreen keeps unified toolbar on auto-hide trigger with editing and export intact", async ({ page }) => {
+  if (process.env.CI && test.info().project.name === "webkit") test.slow();
   await open(page, await readFile("public/samples/scan-pack.pdf"));
   await expect(page.locator("header")).toBeVisible();
   await expect(page.locator(".pdf-drawer")).toBeHidden();

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { Minus, Plus, RotateCcw, X } from "lucide-react";
 import { haptic } from "../lib/haptics";
 import { clampPanOffsets, computeZoomAt, MAX_ZOOM, MIN_ZOOM, type ZoomTransform } from "../lib/imageZoom";
@@ -127,29 +127,29 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
     }
   };
 
+  const onKeyDown = useEffectEvent((e: KeyboardEvent) => {
+    if (e.key === " " && canPeek) {
+      e.preventDefault();
+      setPeeking(true);
+    } else if (e.key === "=" || e.key === "+") {
+      e.preventDefault();
+      setZoomAt(txRef.current.scale * 1.4);
+    } else if (e.key === "-" || e.key === "_") {
+      e.preventDefault();
+      setZoomAt(txRef.current.scale / 1.4);
+    } else if (e.key === "0") {
+      e.preventDefault();
+      setZoomAt(1);
+    }
+  });
+  const onKeyUp = useEffectEvent((e: KeyboardEvent) => {
+    if (e.key === " ") setPeeking(false);
+  });
+  const onBlur = useEffectEvent(() => {
+    clearHold();
+    setPeeking(false);
+  });
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === " " && canPeek) {
-        e.preventDefault();
-        setPeeking(true);
-      } else if (e.key === "=" || e.key === "+") {
-        e.preventDefault();
-        setZoomAt(txRef.current.scale * 1.4);
-      } else if (e.key === "-" || e.key === "_") {
-        e.preventDefault();
-        setZoomAt(txRef.current.scale / 1.4);
-      } else if (e.key === "0") {
-        e.preventDefault();
-        setZoomAt(1);
-      }
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === " ") setPeeking(false);
-    };
-    const onBlur = () => {
-      clearHold();
-      setPeeking(false);
-    };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onBlur);
@@ -159,7 +159,7 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  });
+  }, []);
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;

@@ -299,6 +299,7 @@ export async function renderPagePng(
     return await encodeCanvas(canvas, "image/png");
   } finally {
     canvas.width = canvas.height = 0;
+    page.cleanup();
   }
 }
 
@@ -333,12 +334,16 @@ async function drawText(page: PDFPage, font: PDFFont, edit: TextEdit, width: num
   const w = Math.max(...lines.map((s) => ctx.measureText(s).width)) + size;
   const h = size * (lines.length * 1.2 + 1);
   const scale = canvasScale(w, h, 4);
-  canvas.width = Math.max(1, Math.round(w * scale));
-  canvas.height = Math.max(1, Math.round(h * scale));
-  ctx.scale(scale, scale);
-  paintText(ctx, edit, size / 2, size / 2);
-  const png = await encodeCanvas(canvas, "image/png");
-  canvas.width = canvas.height = 0;
+  let png: Blob;
+  try {
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    ctx.scale(scale, scale);
+    paintText(ctx, edit, size / 2, size / 2);
+    png = await encodeCanvas(canvas, "image/png");
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
   const image = await page.doc.embedPng(await png.arrayBuffer());
   page.drawImage(image, { x: x - size / 2, y: y + size / 2 - h, width: w, height: h });
 }
