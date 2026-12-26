@@ -49,10 +49,19 @@ function setMp3EndPadding(buffer: ArrayBuffer, length: number) {
   view.setUint16(lame + 34, crc);
 }
 
-async function encode({ channels, sampleRate, bitrate, format }: AudioEncodeInput) {
+let saved: AudioEncodeInput | undefined;
+let encoderReady: AudioEncodeInput["format"] | undefined;
+
+async function ensureEncoder(format: AudioEncodeInput["format"]) {
+  if (encoderReady === format) return;
   if (format === "mp3") (await import("@mediabunny/mp3-encoder")).registerMp3Encoder();
   if (format === "m4a") (await import("@mediabunny/aac-encoder")).registerAacEncoder();
   if (format === "flac") (await import("@mediabunny/flac-encoder")).registerFlacEncoder();
+  encoderReady = format;
+}
+
+async function encode({ channels, sampleRate, bitrate, format }: AudioEncodeInput) {
+  await ensureEncoder(format);
 
   const { container, codec, mime } = codecs[format];
   const output = new Output({ format: new container(), target: new BufferTarget() });
@@ -104,13 +113,19 @@ async function encode({ channels, sampleRate, bitrate, format }: AudioEncodeInpu
   return { buffer, type: mime };
 }
 
-self.onmessage = async ({ data }: MessageEvent<AudioEncodeInput>) => {
+self.onmessage = async ({ data }: MessageEvent<AudioEncodeInput | { bitrate: number }>) => {
+  const job = "channels" in data ? data : saved ? { ...saved, bitrate: data.bitrate } : undefined;
+  if (!job) {
+    self.postMessage({ error: "Encoder input is missing. Reload and try again." });
+    return;
+  }
+  if ("channels" in data && data.keep) saved = data;
   try {
-    const result = await encode(data);
+    const result = await encode(job);
     self.postMessage({ result }, { transfer: [result.buffer] });
   } catch {
     self.postMessage({
-      error: `Couldn't encode ${data.format.toUpperCase()}. Try a different sample rate or format.`,
+      error: `Couldn't encode ${job.format.toUpperCase()}. Try a different sample rate or format.`,
     });
   }
 };
