@@ -267,6 +267,7 @@ async function processPdf(
             const { width, height } = page.getViewport({ scale: 1 });
             maxArea = Math.max(maxArea, width * height);
             safeDpi = rasterDpi(width, height, safeDpi);
+            page.cleanup();
           }
         }
         // Keep concurrent canvases within a bounded memory budget while

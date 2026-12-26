@@ -1,12 +1,14 @@
 import { chromium, expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 test("Chrome opens a PDF stream in the standalone reader", async ({ browserName, baseURL }) => {
   test.skip(browserName !== "chromium", "Chrome MIME handler");
-  execFileSync("npm", ["run", "build:viewer"], { stdio: "pipe" });
   const dir = resolve("dist-extension/chrome");
+  if (!process.env.SKIP_VIEWER_BUILD && !(process.env.CI && existsSync(resolve(dir, "manifest.json")))) {
+    execFileSync("npx", ["vite", "build", "--config", "extension/vite.config.mjs"], { stdio: "pipe" });
+  }
   const context = await chromium.launchPersistentContext("", {
     channel: "chromium",
     args: ["--disable-extensions-except=" + dir, "--load-extension=" + dir],

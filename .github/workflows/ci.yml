@@ -3,8 +3,18 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - ".interface-design/**"
+      - "*.png"
   pull_request:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - ".interface-design/**"
+      - "*.png"
   workflow_dispatch:
 
 concurrency:
@@ -14,6 +24,7 @@ concurrency:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,10 +35,17 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm test
+      - name: Upload built app
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          retention-days: 1
 
   e2e:
     needs: checks
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -39,8 +57,27 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Download built app
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Build browser viewer extension (chromium)
+        if: matrix.project == 'chromium'
+        run: npx vite build --config extension/vite.config.mjs
+      - name: Cache Playwright (${{ matrix.project }})
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ matrix.project }}-${{ hashFiles('package-lock.json') }}
       - name: Install Playwright (${{ matrix.project }})
-        run: npx playwright install --with-deps ${{ matrix.project }}
+        run: |
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
+            npx playwright install-deps ${{ matrix.project }}
+          else
+            npx playwright install --with-deps ${{ matrix.project }}
+          fi
       - name: Install ffmpeg and Poppler
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg poppler-utils
       - name: Run Playwright (${{ matrix.project }})

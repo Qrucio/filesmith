@@ -574,7 +574,11 @@ export function PdfPage({
     (task?.promise ?? Promise.resolve())
       .then(() => {
         if (disposed) return;
+        const previous = target.firstElementChild as HTMLCanvasElement | null;
         target.replaceChildren(canvas);
+        if (previous && previous !== canvas && previous.tagName === "CANVAS") {
+          previous.width = previous.height = 0;
+        }
         setLoadedPage(page);
       })
       .catch(() => {
@@ -626,6 +630,10 @@ export function PdfPage({
   const view = page?.getViewport({ scale: 1 });
   if (!view) return <LoaderCircle className="spin" />;
   const pageEdits = hideOverlays ? [] : edits.filter((e) => e.page === number && e.type !== "field");
+  const coverEdits = pageEdits.filter(
+    (e): e is Extract<PdfEdit, { type: "replace" | "redact" }> =>
+      e.type === "replace" || e.type === "redact",
+  );
   function point(e: PointerEvent<HTMLDivElement>) {
     const box = e.currentTarget.getBoundingClientRect();
     return { x: clamp((e.clientX - box.left) / box.width), y: clamp((e.clientY - box.top) / box.height) };
@@ -648,10 +656,8 @@ export function PdfPage({
           {(mode === "Read" || mode === "Edit text") &&
             runs?.map((run, i) => {
               if (
-                pageEdits.some(
+                coverEdits.some(
                   (e) =>
-                    e.type !== "field" &&
-                    e.type !== "text" &&
                     run.x + run.w > e.x &&
                     run.x < e.x + e.w &&
                     run.y + run.h > e.y &&

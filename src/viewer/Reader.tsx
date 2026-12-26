@@ -6,9 +6,11 @@ import { PageNumber } from "../components/PageNumber";
 import { PdfPage, type PageMetrics } from "../components/PdfPage";
 import { usePagePreviews } from "../components/usePagePreviews";
 import { PdfThumbs } from "../components/PdfThumbs";
+import { pdfResources } from "../lib/pdf-resources";
 
 // Thumbnail arrivals and scroll counters should not rebuild selectable text.
 const ReaderPage = memo(PdfPage);
+const { constrained } = pdfResources(navigator);
 const noop = () => {};
 const readOnly = {
   edits: [], onStartInline: noop, onChangeInline: noop, onCommitInline: noop, onRemoveInline: noop, commit: noop, open: noop,
@@ -50,7 +52,7 @@ export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: num
   const [current, setCurrent] = useState(1);
   const [zoom, setZoom] = useState<number | "width">("width");
   const [size, setSize] = useState({ w: 0, full: 0 });
-  const [visible, setVisible] = useState(new Set([1]));
+  const [visible, setVisible] = useState(() => new Set([1]));
   const download = useRef<HTMLAnchorElement>(null);
   const measure = useCallback((n: number, next: PageMetrics) => {
     setMetrics((old) => old[n] ? old : { ...old, [n]: next });
@@ -92,14 +94,22 @@ export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: num
     const observer = new IntersectionObserver((entries) => {
       setVisible((old) => {
         const next = new Set(old);
+        let changed = false;
         for (const entry of entries) {
           const n = Number((entry.target as HTMLElement).dataset.page);
-          if (entry.isIntersecting) next.add(n);
-          else next.delete(n);
+          if (entry.isIntersecting) {
+            if (!next.has(n)) {
+              next.add(n);
+              changed = true;
+            }
+          } else if (next.has(n)) {
+            next.delete(n);
+            changed = true;
+          }
         }
-        return next;
+        return changed ? next : old;
       });
-    }, { root: el, rootMargin: "1200px 0px" });
+    }, { root: el, rootMargin: constrained ? "360px 0px" : "640px 0px" });
     el.querySelectorAll(".pdf-page").forEach((page) => observer.observe(page));
     return () => observer.disconnect();
   }, [count]);
@@ -149,16 +159,23 @@ export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: num
     }
   }, [pages, size.w]);
 
+  const scrollRaf = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(scrollRaf.current), []);
   function trackScroll() {
-    const el = scroll.current!;
-    let low = 1, high = count;
-    while (low < high) {
-      const mid = Math.ceil((low + high) / 2);
-      if (page(mid).offsetTop <= el.scrollTop + 17) low = mid;
-      else high = mid - 1;
-    }
-    anchor.current = { n: low, fraction: (el.scrollTop + 16 - page(low).offsetTop) / heights[low - 1] };
-    setCurrent(el.scrollTop + el.clientHeight >= el.scrollHeight - 1 && el.scrollTop > 0 ? count : low);
+    if (scrollRaf.current) return;
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0;
+      const el = scroll.current;
+      if (!el) return;
+      let low = 1, high = count;
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        if (page(mid).offsetTop <= el.scrollTop + 17) low = mid;
+        else high = mid - 1;
+      }
+      anchor.current = { n: low, fraction: (el.scrollTop + 16 - page(low).offsetTop) / heights[low - 1] };
+      setCurrent(el.scrollTop + el.clientHeight >= el.scrollHeight - 1 && el.scrollTop > 0 ? count : low);
+    });
   }
 
   return (
