@@ -44,16 +44,20 @@ function transparent(bitmap: ImageBitmap) {
   const rows = Math.min(height, 8192, Math.floor(1_048_576 / cols));
   const ctx = surface(cols, rows);
   ctx.globalCompositeOperation = "copy";
-  for (let y = 0; y < height; y += rows) {
-    const h = Math.min(rows, height - y);
-    for (let x = 0; x < width; x += cols) {
-      const w = Math.min(cols, width - x);
-      ctx.drawImage(bitmap, x, y, w, h, 0, 0, w, h);
-      const { data } = ctx.getImageData(0, 0, w, h);
-      for (let i = 3; i < data.length; i += 4) if (data[i] < 255) return true;
+  try {
+    for (let y = 0; y < height; y += rows) {
+      const h = Math.min(rows, height - y);
+      for (let x = 0; x < width; x += cols) {
+        const w = Math.min(cols, width - x);
+        ctx.drawImage(bitmap, x, y, w, h, 0, 0, w, h);
+        const { data } = ctx.getImageData(0, 0, w, h);
+        for (let i = 3; i < data.length; i += 4) if (data[i] < 255) return true;
+      }
     }
+    return false;
+  } finally {
+    ctx.canvas.width = 0;
   }
-  return false;
 }
 
 function dataURL(blob: Blob) {
@@ -86,16 +90,20 @@ function mosaic(bitmap: ImageBitmap, tile: number) {
 function classify(bitmap: ImageBitmap, gray: boolean) {
   // Sample more than 256 positions on each axis for large one-directional gradients.
   const ctx = mosaic(bitmap, fitsCanvas(bitmap.width, bitmap.height) ? 40 : 256);
-  const { width, height } = ctx.canvas;
-  const pixels = new Uint32Array(ctx.getImageData(0, 0, width, height).data.buffer);
-  const colors = new Set<number>();
-  let repeated = 0;
-  for (let i = 0; i < pixels.length; i++) {
-    if (colors.size <= 256) colors.add(pixels[i]);
-    if (i % width && pixels[i] === pixels[i - 1]) repeated++;
+  try {
+    const { width, height } = ctx.canvas;
+    const pixels = new Uint32Array(ctx.getImageData(0, 0, width, height).data.buffer);
+    const colors = new Set<number>();
+    let repeated = 0;
+    for (let i = 0; i < pixels.length; i++) {
+      if (colors.size <= 256) colors.add(pixels[i]);
+      if (i % width && pixels[i] === pixels[i - 1]) repeated++;
+    }
+    const palette = colors.size <= (gray ? 64 : 256);
+    return palette || repeated > pixels.length * 0.5;
+  } finally {
+    ctx.canvas.width = 0;
   }
-  const palette = colors.size <= (gray ? 64 : 256);
-  return palette || repeated > pixels.length * 0.5;
 }
 
 async function inspect(
@@ -109,12 +117,17 @@ async function inspect(
   const hasAlpha = sourceFormat !== "jpeg" && transparent(bitmap);
   const dims = outputSize(width, height, 144);
   const ctx = draw(bitmap, dims);
-  const thumb = await dataURL(
-    await ctx.canvas.convertToBlob({
-      type: hasAlpha ? "image/png" : "image/jpeg",
-      quality: 0.8,
-    }),
-  );
+  let thumb: string;
+  try {
+    thumb = await dataURL(
+      await ctx.canvas.convertToBlob({
+        type: hasAlpha ? "image/png" : "image/jpeg",
+        quality: 0.8,
+      }),
+    );
+  } finally {
+    ctx.canvas.width = 0;
+  }
 
   const graphic = (sourceFormat === "png" || sourceFormat === "webp") && classify(bitmap, pngColorType === 0);
   // Auto uses widely supported formats, even for WebP inputs. Preserve
@@ -221,6 +234,13 @@ function encoder(bitmap: ImageBitmap, format: Format, settings?: ImageSettings, 
     },
     get reference() {
       return tiled ?? ctx.canvas;
+    },
+    dispose() {
+      releaseTile();
+      if (ctx) {
+        ctx.canvas.width = 0;
+        pixels = undefined;
+      }
     },
     async encode({ w, h }: Dims, quality: number) {
       paletteSize = undefined;
@@ -396,93 +416,97 @@ async function convert(
   const size = settings.sourceSize ?? { w: bitmap.width, h: bitmap.height };
   const { dims: native, resizeReason } = imageBounds(size.w, size.h, settings);
   const codec = encoder(bitmap, settings.format, settings, file);
-  const format = formatLabel(settings.format);
-  if (!probing)
-    self.postMessage({
-      progress: settings.ceiling
-        ? `Fitting ${format} to size limit…`
-        : settings.format === "png" && !settings.nativePng
-          ? "Optimizing PNG…"
-          : `Encoding ${format}…`,
-    });
-  // Only an explicit WebP export can use the lossless WebP encoder.
-  if (
-    settings.format === "webp" &&
-    settings.tryLosslessWebP &&
-    fitsCanvas(native.w, native.h) &&
-    Math.max(native.w, native.h) <= WEBP_MAX_EDGE
-  ) {
-    const { w, h } = native;
-    const ctx = draw(bitmap, native);
-    try {
-      const { default: encode } = await import("@jsquash/webp/encode.js");
-      const bytes = await encode(ctx.getImageData(0, 0, w, h), {
-        quality: 75,
-        method: 4,
-        lossless: 1,
-        exact: 1,
+  try {
+    const format = formatLabel(settings.format);
+    if (!probing)
+      self.postMessage({
+        progress: settings.ceiling
+          ? `Fitting ${format} to size limit…`
+          : settings.format === "png" && !settings.nativePng
+            ? "Optimizing PNG…"
+            : `Encoding ${format}…`,
       });
-      const blob = new Blob([bytes], { type: "image/webp" });
-      if (!settings.ceiling || blob.size <= settings.ceiling) {
-        const stats = await compare(ctx.canvas, blob);
-        if (stats.psnr === Infinity)
-          return {
-            blob,
-            bytes: blob.size,
-            width: w,
-            height: h,
-            quality: 1,
-            lossless: true,
-            resizeReason,
-            ...stats,
-          };
+    // Only an explicit WebP export can use the lossless WebP encoder.
+    if (
+      settings.format === "webp" &&
+      settings.tryLosslessWebP &&
+      fitsCanvas(native.w, native.h) &&
+      Math.max(native.w, native.h) <= WEBP_MAX_EDGE
+    ) {
+      const { w, h } = native;
+      const ctx = draw(bitmap, native);
+      try {
+        const { default: encode } = await import("@jsquash/webp/encode.js");
+        const bytes = await encode(ctx.getImageData(0, 0, w, h), {
+          quality: 75,
+          method: 4,
+          lossless: 1,
+          exact: 1,
+        });
+        const blob = new Blob([bytes], { type: "image/webp" });
+        if (!settings.ceiling || blob.size <= settings.ceiling) {
+          const stats = await compare(ctx.canvas, blob);
+          if (stats.psnr === Infinity)
+            return {
+              blob,
+              bytes: blob.size,
+              width: w,
+              height: h,
+              quality: 1,
+              lossless: true,
+              resizeReason,
+              ...stats,
+            };
+        }
+      } catch (error) {
+        if (!settings.ceiling) throw error;
+      } finally {
+        ctx.canvas.width = 0;
       }
-    } catch (error) {
-      if (!settings.ceiling) throw error;
-    } finally {
-      ctx.canvas.width = 0;
     }
+    const seed =
+      initialQuality === undefined ? await seedSearch(bitmap, native, settings) : { quality: initialQuality };
+    let result = await fitImage(native, settings, codec.encode, seed);
+    // When the input is already compressed, the first encode may save nothing.
+    // Reuse the first encode and search for a modest saving at the same size.
+    if (
+      file &&
+      settings.automatic &&
+      !settings.ceiling &&
+      settings.format !== "png" &&
+      file.size >= 8192 &&
+      result.blob.size > file.size * 0.9
+    ) {
+      result = await fitImage(
+        native,
+        { ...settings, ceiling: Math.floor(file.size * 0.9), keepDimensions: true },
+        codec.encode,
+        {
+          blob: result.blob,
+          quality: result.quality,
+          minimumQuality: { jpeg: 68, webp: 64, avif: 40 }[settings.format],
+        },
+      );
+    }
+    const { w, h, blob, quality, blockedReason } = result;
+    const stats = await compare(codec.reference, blob, probing);
+    const reason = w < native.w || h < native.h ? "limit" : resizeReason;
+    return {
+      blob,
+      bytes: blob.size,
+      width: w,
+      height: h,
+      quality,
+      blockedReason,
+      ...stats,
+      resizeReason: reason,
+      originalSamples: codec.originalSamples,
+      paletteSize: codec.paletteSize,
+      lossless: settings.format === "webp" && quality === 1 && !fitsCanvas(w, h),
+    };
+  } finally {
+    codec.dispose();
   }
-  const seed =
-    initialQuality === undefined ? await seedSearch(bitmap, native, settings) : { quality: initialQuality };
-  let result = await fitImage(native, settings, codec.encode, seed);
-  // When the input is already compressed, the first encode may save nothing.
-  // Reuse the first encode and search for a modest saving at the same size.
-  if (
-    file &&
-    settings.automatic &&
-    !settings.ceiling &&
-    settings.format !== "png" &&
-    file.size >= 8192 &&
-    result.blob.size > file.size * 0.9
-  ) {
-    result = await fitImage(
-      native,
-      { ...settings, ceiling: Math.floor(file.size * 0.9), keepDimensions: true },
-      codec.encode,
-      {
-        blob: result.blob,
-        quality: result.quality,
-        minimumQuality: { jpeg: 68, webp: 64, avif: 40 }[settings.format],
-      },
-    );
-  }
-  const { w, h, blob, quality, blockedReason } = result;
-  const stats = await compare(codec.reference, blob, probing);
-  const reason = w < native.w || h < native.h ? "limit" : resizeReason;
-  return {
-    blob,
-    bytes: blob.size,
-    width: w,
-    height: h,
-    quality,
-    blockedReason,
-    ...stats,
-    resizeReason: reason,
-    originalSamples: codec.originalSamples,
-    paletteSize: codec.paletteSize,
-    lossless: settings.format === "webp" && quality === 1 && !fitsCanvas(w, h),
-  };
 }
 
 async function autoFit(bitmap: ImageBitmap, settings: ImageSettings, file?: File): Promise<MeasureResult> {
@@ -493,8 +517,25 @@ async function autoFit(bitmap: ImageBitmap, settings: ImageSettings, file?: File
   const area = dims.w * dims.h;
   // Fit small images directly. For large photos, compare identical unscaled
   // crops at the target bytes per pixel before spending time on a full encode.
-  const probe =
-    area > 1_000_000 && !settings.maxEdge ? mosaic(bitmap, 96).canvas.transferToImageBitmap() : undefined;
+  let probe: ImageBitmap | undefined;
+  if (area > 1_000_000) {
+    if (dims.w === bitmap.width && dims.h === bitmap.height) {
+      probe = mosaic(bitmap, 96).canvas.transferToImageBitmap();
+    } else {
+      const scaled = await createImageBitmap(bitmap, {
+        resizeWidth: dims.w,
+        resizeHeight: dims.h,
+        resizeQuality: "high",
+      }).catch(() => undefined);
+      if (scaled) {
+        try {
+          probe = mosaic(scaled, 96).canvas.transferToImageBitmap();
+        } finally {
+          scaled.close();
+        }
+      }
+    }
+  }
   const sampleArea = probe ? probe.width * probe.height : area;
   const ranked: { format: Format; score: number; result?: MeasureResult; initialQuality?: number }[] = [];
   let failure: unknown;
