@@ -1,7 +1,18 @@
 import { unzipSync } from "fflate";
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, copyFileSync, writeFileSync, readFileSync, statSync, truncateSync } from "node:fs";
+import {
+  appendFileSync,
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const run = (args: string[]) =>
   execFileSync("ffmpeg", ["-v", "error", "-threads", "2", ...args], { maxBuffer: 32 * 1024 ** 2 });
@@ -53,10 +64,25 @@ async function save(page: Page, name = "Download") {
     size: Number(probe.format.size),
   };
 }
+let sharedDir = "";
+let sharedSource = "";
+const customSourceTests = new Set([
+  "1080p streaming compression decodes a real multi-chunk payload",
+  "smart automatic compression drops compact 1080p to 720p MP4 and warns at unrealistic limits",
+]);
+test.beforeAll(() => {
+  sharedDir = mkdtempSync(join(tmpdir(), "filesmith-video-"));
+  sharedSource = join(sharedDir, "source.mp4");
+  fixture(sharedSource);
+});
+test.afterAll(() => {
+  if (sharedDir) rmSync(sharedDir, { recursive: true, force: true });
+});
 test.beforeEach(async ({ page }, testInfo) => {
-  const path = testInfo.outputPath("source.mp4");
-  fixture(path);
   await page.goto("/");
+  if (customSourceTests.has(testInfo.title)) return;
+  const path = testInfo.outputPath("source.mp4");
+  copyFileSync(sharedSource, path);
   await page.locator("input[type=file]").setInputFiles(path);
   await expect(button(page, "Download original")).toBeEnabled();
 });
@@ -262,7 +288,6 @@ test("responsive filmstrip scrubs without edits and keeps Space and loop working
 
 test("1080p streaming compression decodes a real multi-chunk payload", async ({ page }, testInfo) => {
   test.setTimeout(90000);
-  await button(page, "Close file").click();
   const path = testInfo.outputPath("fullhd.mp4");
   run([
     "-y",
@@ -273,7 +298,7 @@ test("1080p streaming compression decodes a real multi-chunk payload", async ({ 
     "-c:v",
     "libx264",
     "-threads",
-    "4",
+    "2",
     "-preset",
     "ultrafast",
     "-crf",
@@ -376,7 +401,6 @@ test("smart automatic compression drops compact 1080p to 720p MP4 and warns at u
   page,
 }, testInfo) => {
   test.setTimeout(60000);
-  await button(page, "Close file").click();
   const path = testInfo.outputPath("compact1080.mp4");
   run([
     "-y",

@@ -11,13 +11,17 @@ function launchEnv(extra: Record<string, string>) {
   return { ...env, ...extra };
 }
 
+const port = Number(process.env.PLAYWRIGHT_PORT || 4178);
+const baseURL = `http://127.0.0.1:${port}`;
+const skipBuild = Boolean(process.env.CI || process.env.SKIP_BUILD);
+
 export default defineConfig({
   testDir: "./tests",
   testMatch: "*.spec.ts",
   // Cap parallel browser workers so media/PDF encoding tests do not saturate local CPU/RAM.
   workers: 2,
   use: {
-    baseURL: "http://127.0.0.1:4178",
+    baseURL,
     reducedMotion: "reduce",
     screenshot: "only-on-failure",
   },
@@ -55,8 +59,11 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npm run build && npm run preview -- --host 127.0.0.1 --port 4178 --strictPort",
-    url: "http://127.0.0.1:4178",
+    command: skipBuild
+      ? `npm run preview -- --host 127.0.0.1 --port ${port} --strictPort`
+      : `npm run build && npm run preview -- --host 127.0.0.1 --port ${port} --strictPort`,
+    url: baseURL,
+    reuseExistingServer: !process.env.CI,
   },
   expect: { timeout: 15_000 },
   timeout: 45_000,
