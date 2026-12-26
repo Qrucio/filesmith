@@ -118,12 +118,15 @@ export async function convertVideo(
     temporary?: string;
   };
 
-  const runAttempt = async (attemptPlan: ReturnType<typeof videoPlan>): Promise<Attempt> => {
+  const runAttempt = async (
+    attemptPlan: ReturnType<typeof videoPlan>,
+    retryLimitRatio?: number,
+  ): Promise<Attempt> => {
     const temporary = file.size > 32 * 1024 ** 2 ? await reserve() : undefined;
     try {
       const { blob, stored } = await runWorker<{ blob: Blob; stored: boolean }>(
         worker(),
-        { file, clips, plan: attemptPlan, settings, ceiling, temporary },
+        { file, clips, plan: attemptPlan, settings, ceiling, temporary, retryLimitRatio },
         "Video export stopped. Try a lower resolution.",
         signal,
         progress,
@@ -178,8 +181,11 @@ export async function convertVideo(
   try {
     while (true) {
       let attempt: Attempt;
+      // Avoid a wasted second encode at a high resolution tier when a lower
+      // auto tier is available and the first pass overshoots heavily.
+      const hasLowerTier = !!(ceiling && autoResolution && tierIndex + 1 < plan.tiers.length);
       try {
-        attempt = await runAttempt(currentPlan);
+        attempt = await runAttempt(currentPlan, hasLowerTier ? 1.6 : undefined);
       } catch (error) {
         if (!signal.aborted && ceiling) {
           if (autoResolution && tierIndex + 1 < plan.tiers.length) {
