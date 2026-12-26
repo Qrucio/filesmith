@@ -9,10 +9,15 @@ on:
         required: false
         default: "https://filesmith.dev"
 
+concurrency:
+  group: lighthouse-${{ github.event.deployment_status.environment || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lighthouse:
     if: github.event_name == 'workflow_dispatch' || github.event.deployment_status.state == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,9 +28,10 @@ jobs:
       - name: Run Lighthouse against deployment
         env:
           TARGET_URL: ${{ github.event.deployment_status.target_url || inputs.url || 'https://filesmith.dev' }}
+          RUNS: ${{ (github.event_name == 'workflow_dispatch' || github.event.deployment_status.environment == 'Production') && '3' || '1' }}
         run: |
-          npx lhci collect --url="$TARGET_URL" --numberOfRuns=3 --settings.chromeFlags="--headless=new --no-sandbox"
-          npx lhci assert
+          npx lhci collect --config=lighthouserc.live.json --url="$TARGET_URL" --numberOfRuns="$RUNS" --settings.chromeFlags="--headless=new --no-sandbox"
+          npx lhci assert --config=lighthouserc.live.json
       - name: Upload Lighthouse report
         if: always()
         uses: actions/upload-artifact@v4

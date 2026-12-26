@@ -75,53 +75,55 @@ async function convert(page: Page) {
 }
 
 let fixture: Promise<Buffer>;
-for (const profile of ["desktop", "mobile-emulated"]) {
-  test(`cold Automatic on 40 scans, ${profile}`, async ({ playwright, browserName, baseURL }, info) => {
-    test.setTimeout(120_000);
-    const bytes = await (fixture ??= process.env.PDF_SCAN_40 ? readFile(process.env.PDF_SCAN_40) : scans(false));
-    expect(bytes.length).toBeGreaterThan(4 * 1024 ** 2);
-    const type = playwright[browserName];
-    const server = await type.launchServer();
-    try {
-      const browser = await type.connect(server.wsEndpoint());
-      const page = await browser.newPage({
-        baseURL,
-        ...(profile === "desktop" ? {} : {
-          userAgent: "Mozilla/5.0 (Linux; Android 13; Mobile)", hasTouch: true, viewport: { width: 390, height: 844 },
-        }),
-      });
-      await load(page, bytes);
-      const pid = server.process().pid!;
-      const baselineMiB = await browserMiB(pid);
-      let peakMiB = baselineMiB;
-      let samples = 0;
-      let done = false;
-      const monitor = async () => {
-        while (!done && baselineMiB !== null) {
-          const value = await browserMiB(pid);
-          if (value !== null) {
-            peakMiB = Math.max(value, peakMiB ?? 0);
-            samples++;
+test.describe.serial("cold Automatic profile", () => {
+  for (const profile of ["desktop", "mobile-emulated"]) {
+    test(`cold Automatic on 40 scans, ${profile}`, async ({ playwright, browserName, baseURL }, info) => {
+      test.setTimeout(120_000);
+      const bytes = await (fixture ??= process.env.PDF_SCAN_40 ? readFile(process.env.PDF_SCAN_40) : scans(false));
+      expect(bytes.length).toBeGreaterThan(4 * 1024 ** 2);
+      const type = playwright[browserName];
+      const server = await type.launchServer();
+      try {
+        const browser = await type.connect(server.wsEndpoint());
+        const page = await browser.newPage({
+          baseURL,
+          ...(profile === "desktop" ? {} : {
+            userAgent: "Mozilla/5.0 (Linux; Android 13; Mobile)", hasTouch: true, viewport: { width: 390, height: 844 },
+          }),
+        });
+        await load(page, bytes);
+        const pid = server.process().pid!;
+        const baselineMiB = await browserMiB(pid);
+        let peakMiB = baselineMiB;
+        let samples = 0;
+        let done = false;
+        const monitor = async () => {
+          while (!done && baselineMiB !== null) {
+            const value = await browserMiB(pid);
+            if (value !== null) {
+              peakMiB = Math.max(value, peakMiB ?? 0);
+              samples++;
+            }
+            await new Promise(resolve => setTimeout(resolve, 40));
           }
-          await new Promise(resolve => setTimeout(resolve, 40));
-        }
-      };
-      const sampling = monitor();
-      const result = await convert(page).finally(async () => {
-        done = true;
-        await sampling;
-      });
-      const metrics = { browserName, profile, inputBytes: bytes.length, ...result, baselineMiB, peakMiB, samples };
-      console.log(metrics);
-      await writeFile(info.outputPath("pdf-metrics.json"), JSON.stringify(metrics, null, 2));
-      expect(result).toMatchObject({ pages: 40, optimized: 40 });
-      expect(result.bytes).toBeLessThan(bytes.length);
-      if (baselineMiB !== null || (process.env.CI && process.platform === "linux")) expect(samples).toBeGreaterThan(0);
-    } finally {
-      await server.close();
-    }
-  });
-}
+        };
+        const sampling = monitor();
+        const result = await convert(page).finally(async () => {
+          done = true;
+          await sampling;
+        });
+        const metrics = { browserName, profile, inputBytes: bytes.length, ...result, baselineMiB, peakMiB, samples };
+        console.log(metrics);
+        await writeFile(info.outputPath("pdf-metrics.json"), JSON.stringify(metrics, null, 2));
+        expect(result).toMatchObject({ pages: 40, optimized: 40 });
+        expect(result.bytes).toBeLessThan(bytes.length);
+        if (baselineMiB !== null || (process.env.CI && process.platform === "linux")) expect(samples).toBeGreaterThan(0);
+      } finally {
+        await server.close();
+      }
+    });
+  }
+});
 
 function render(bytes: Buffer, page: number) {
   // Supersample to avoid measuring Poppler pixel rounding as stroke damage.
