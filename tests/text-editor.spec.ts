@@ -215,7 +215,7 @@ test("mixed imports keep Markdown and workbench edits separate", async ({ page }
   const note = "# Plan\n\n- item\n";
   await page.locator("input[type=file]").setInputFiles([
     { name: "Plan.md", mimeType: "text/markdown", buffer: Buffer.from(note) },
-    { name: "photo.jpg", mimeType: "image/jpeg", buffer: await readFile("public/samples/photo-1018.jpg") },
+    { name: "photo.jpg", mimeType: "image/jpeg", buffer: await readFile("tests/fixtures/photo-1018.jpg") },
   ]);
   await expect(body(page).locator("h1")).toHaveText("Plan");
   await button(page, "Close file").click();
@@ -313,11 +313,14 @@ test("system clipboard native selection, formatted roundtrip, plain text and raw
 });
 
 test("a pasted file opens the workbench and keeps the current text draft", async ({ page }) => {
+  await page.route("**/__fixtures__/photo-1018.jpg", async (route) => {
+    await route.fulfill({ contentType: "image/jpeg", body: await readFile("tests/fixtures/photo-1018.jpg") });
+  });
   await paste(page, "Spring travel notes");
   await expect(body(page)).toBeFocused();
   await page.evaluate(async () => {
     const data = new DataTransfer();
-    const blob = await (await fetch("/samples/photo-1018.jpg")).blob();
+    const blob = await (await fetch("/__fixtures__/photo-1018.jpg")).blob();
     data.items.add(new File([blob], "photo.jpg", { type: "image/jpeg" }));
     data.setData("text/plain", "photo fallback");
     const event = new Event("paste", { bubbles: true, cancelable: true });

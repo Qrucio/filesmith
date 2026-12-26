@@ -115,7 +115,7 @@ test("manual conversion, rename, metadata, preset reuse and clipboard", async ({
   browserName,
 }) => {
   if (browserName === "chromium") await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  const source = await sharp(samples + "photo-1018.jpg")
+  const source = await sharp("tests/fixtures/photo-1018.jpg")
     .resize(480)
     .withExif({ IFD0: { Artist: "Unit Test" } })
     .jpeg()
@@ -190,7 +190,7 @@ test("exclude broken files and keep individual settings in a ZIP with duplicate 
   const photo = {
     name: "scene.jpg",
     mimeType: "image/jpeg",
-    buffer: await readFile(samples + "photo-1018.jpg"),
+    buffer: await readFile("tests/fixtures/photo-1018.jpg"),
   };
   await page
     .locator("input[type=file]")
@@ -221,8 +221,11 @@ test("mobile layout, pasted files, rapid edits, cancellation and a new session",
   const fits = async () =>
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   await fits();
+  await page.route("**/__fixtures__/photo-1018.jpg", async (route) => {
+    await route.fulfill({ contentType: "image/jpeg", body: await readFile("tests/fixtures/photo-1018.jpg") });
+  });
   await page.evaluate(async () => {
-    const blob = await (await fetch("/samples/photo-1018.jpg")).blob();
+    const blob = await (await fetch("/__fixtures__/photo-1018.jpg")).blob();
     const transfer = new DataTransfer();
     transfer.items.add(new File([blob], "sample.jpg", { type: blob.type }));
     const event = new Event("paste", { cancelable: true });
@@ -247,7 +250,7 @@ test("mobile layout, pasted files, rapid edits, cancellation and a new session",
 
 test("pinned batch tab, scrolling, keyboard selection and adjacent tab close", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 800 });
-  const buffer = await sharp("public/samples/photo-1018.jpg").resize(240).jpeg().toBuffer();
+  const buffer = await sharp("tests/fixtures/photo-1018.jpg").resize(240).jpeg().toBuffer();
   const files = Array.from({ length: 7 }, (_, i) => ({
     name: "Long filename for the mountain trip " + (i + 1) + ".jpg",
     mimeType: "image/jpeg",
@@ -282,7 +285,7 @@ test("pinned batch tab, scrolling, keyboard selection and adjacent tab close", a
 test("target slider scales with a small file, accepts exact units and resets to automatic", async ({
   page,
 }) => {
-  const jpeg = await sharp("public/samples/photo-1018.jpg").resize(500).jpeg({ quality: 90 }).toBuffer();
+  const jpeg = await sharp("tests/fixtures/photo-1018.jpg").resize(500).jpeg({ quality: 90 }).toBuffer();
   await page
     .locator("input[type=file]")
     .setInputFiles({ name: "small.jpg", mimeType: "image/jpeg", buffer: jpeg });

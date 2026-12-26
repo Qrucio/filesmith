@@ -111,4 +111,4 @@ console.log("pages", jpegs.length, "bytes", out.length);
 await sharp(Buffer.from(pageSvg(pages[0], 0)), { density: 144 })
   .resize(612, 792)
   .png()
-  .toFile("public/samples/scan-pack.png");
+  .toFile("scripts/scan-pack.png");
