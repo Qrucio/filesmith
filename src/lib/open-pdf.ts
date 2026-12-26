@@ -13,7 +13,10 @@ const assets = new URL(import.meta.env.BASE_URL + assetDir, document.baseURI).hr
 let thumbnailWorker: pdfjs.PDFWorker | undefined;
 let sharedWorker: pdfjs.PDFWorker | undefined;
 function pdfWorker(thumbnail: boolean) {
-  if (thumbnail) return thumbnailWorker ??= new pdfjs.PDFWorker();
+  if (thumbnail) {
+    if (!thumbnailWorker || thumbnailWorker.destroyed) thumbnailWorker = new pdfjs.PDFWorker();
+    return thumbnailWorker;
+  }
   if (!sharedWorker || sharedWorker.destroyed) sharedWorker = new pdfjs.PDFWorker();
   return sharedWorker;
 }

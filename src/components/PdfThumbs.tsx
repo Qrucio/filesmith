@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type Dispatch, type SetStateAction, type CSSProperties, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type Dispatch, type SetStateAction, type CSSProperties, type KeyboardEvent } from "react";
 import type { PdfEdit, PdfRect } from "../lib/pdf-edits";
 import { haptic } from "../lib/haptics";
 import type { PageMetrics } from "./PdfPage";
@@ -92,6 +92,18 @@ export function PdfThumbs({
     containerRef.current?.querySelector<HTMLButtonElement>(`[data-thumb="${next}"]`)?.focus();
   }
 
+  const editsByPage = useMemo(() => {
+    if (!showUnbakedEdits || !edits.length) return undefined;
+    const map = new Map<number, PdfEdit[]>();
+    for (const edit of edits) {
+      if (edit.type === "field") continue;
+      const list = map.get(edit.page);
+      if (list) list.push(edit);
+      else map.set(edit.page, [edit]);
+    }
+    return map;
+  }, [edits, showUnbakedEdits]);
+
   return (
     <nav className="pdf-thumbs" ref={containerRef} aria-label="Page thumbnails" onKeyDown={onKeyDown}>
       {Array.from({ length: count }, (_, i) => {
@@ -99,7 +111,7 @@ export function PdfThumbs({
         const url = previews[n];
         const pageRatio = metrics[n]?.ratio ?? ratio;
         const pageWidth = metrics[n]?.width ?? 612;
-        const pageEdits = showUnbakedEdits ? edits.filter((e) => e.page === n && e.type !== "field") : [];
+        const pageEdits = editsByPage?.get(n) ?? [];
         return (
           <button
             key={n}
@@ -116,7 +128,7 @@ export function PdfThumbs({
           >
             <span className="pdf-thumb-frame" style={{ aspectRatio: String(1 / pageRatio) }}>
               {url ? (
-                <img src={url} alt="" draggable={false} />
+                <img src={url} alt="" draggable={false} decoding="async" />
               ) : (
                 <span className="pdf-thumb-placeholder" aria-hidden="true" />
               )}

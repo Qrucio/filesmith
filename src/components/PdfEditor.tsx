@@ -1,5 +1,5 @@
 import { PageNumber } from "./PageNumber";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
   Camera,
@@ -49,6 +49,7 @@ interface Props {
   onNotice?: (next: { text: string; error?: boolean }) => void;
 }
 
+const MemoPdfPage = memo(PdfPage);
 const tools = [
   ["Read", BookOpen],
   ["Edit text", TextCursorInput],
@@ -575,49 +576,50 @@ function DocumentView({
     onEdit(future[0]);
     setFuture((list) => list.slice(1));
   }
-  useEffect(() => {
-    if (!activeText) return;
-    const onPointerDown = (e: globalThis.PointerEvent) => {
-      const target = e.target;
-      if (!(target instanceof Element)) return;
-      if (target.closest(".pdf-inline-box, .pdf-insert, .pdf-written")) return;
-      finishInline();
-    };
-    document.addEventListener("pointerdown", onPointerDown, true);
-    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  const onInlinePointerDown = useEffectEvent((e: globalThis.PointerEvent) => {
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    if (target.closest(".pdf-inline-box, .pdf-insert, .pdf-written")) return;
+    finishInline();
   });
+  const hasActiveText = !!activeText;
   useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (viewerOnly && !chromeShown && e.key === "Tab" && !e.defaultPrevented) {
-        revealChrome();
-      }
-      if (
-        e.defaultPrevented ||
-        document.querySelector("dialog[open]") ||
-        (e.target instanceof HTMLElement && e.target.closest("input, textarea, select"))
-      )
-        return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+    if (!hasActiveText) return;
+    document.addEventListener("pointerdown", onInlinePointerDown, true);
+    return () => document.removeEventListener("pointerdown", onInlinePointerDown, true);
+  }, [hasActiveText]);
+  const onGlobalKey = useEffectEvent((e: KeyboardEvent) => {
+    if (viewerOnly && !chromeShown && e.key === "Tab" && !e.defaultPrevented) {
+      revealChrome();
+    }
+    if (
+      e.defaultPrevented ||
+      document.querySelector("dialog[open]") ||
+      (e.target instanceof HTMLElement && e.target.closest("input, textarea, select"))
+    )
+      return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      if (e.shiftKey) redo();
+      else undo();
+    }
+    if (e.key === "Escape") {
+      if (activeText) {
         e.preventDefault();
-        if (e.shiftKey) redo();
-        else undo();
+        finishInline();
+      } else if (mode !== "Read") {
+        e.preventDefault();
+        setMode("Read");
+      } else if (exportOpen) {
+        e.preventDefault();
+        onExportOpenChange(false);
       }
-      if (e.key === "Escape") {
-        if (activeText) {
-          e.preventDefault();
-          finishInline();
-        } else if (mode !== "Read") {
-          e.preventDefault();
-          setMode("Read");
-        } else if (exportOpen) {
-          e.preventDefault();
-          onExportOpenChange(false);
-        }
-      }
-    };
-    window.addEventListener("keydown", key, true);
-    return () => window.removeEventListener("keydown", key, true);
+    }
   });
+  useEffect(() => {
+    window.addEventListener("keydown", onGlobalKey, true);
+    return () => window.removeEventListener("keydown", onGlobalKey, true);
+  }, []);
 
   const onMeasure = useCallback((n: number, value: PageMetrics) => {
     setMetrics((old) =>
@@ -626,6 +628,27 @@ function DocumentView({
         : { ...old, [n]: value },
     );
   }, []);
+  const startInline = (next: ActiveText) => {
+    setShowOriginal(false);
+    setMode("Add text");
+    setActiveText(next);
+  };
+  const pageHandlers = useRef<{
+    startInline: (next: ActiveText) => void;
+    finishInline: () => void;
+    removeInline: () => void;
+    commit: (edit: PdfEdit, index?: number) => void;
+  }>({ startInline, finishInline, removeInline, commit });
+  useLayoutEffect(() => {
+    pageHandlers.current = { startInline, finishInline, removeInline, commit };
+  });
+  const handleStartInline = useCallback((next: ActiveText) => pageHandlers.current.startInline(next), []);
+  const handleCommitInline = useCallback(() => pageHandlers.current.finishInline(), []);
+  const handleRemoveInline = useCallback(() => pageHandlers.current.removeInline(), []);
+  const handleCommit = useCallback(
+    (edit: PdfEdit, index?: number) => pageHandlers.current.commit(edit, index),
+    [],
+  );
   const { previews, setRail } = usePagePreviews(
     activeBlob, count, current, showPages && !doc.progress, onMeasure, firstPreview,
   );
@@ -656,12 +679,20 @@ function DocumentView({
       (entries) => {
         setVisible((old) => {
           const updated = new Set(old);
+          let changed = false;
           for (const entry of entries) {
             const n = Number((entry.target as HTMLElement).dataset.page);
-            if (entry.isIntersecting) updated.add(n);
-            else updated.delete(n);
+            if (entry.isIntersecting) {
+              if (!updated.has(n)) {
+                updated.add(n);
+                changed = true;
+              }
+            } else if (updated.has(n)) {
+              updated.delete(n);
+              changed = true;
+            }
           }
-          return updated;
+          return changed ? updated : old;
         });
       },
       { root: el, rootMargin: "360px 0px" },
@@ -699,11 +730,17 @@ function DocumentView({
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 2 && el.scrollTop > 0) low = count;
     setCurrent(low);
   }
+  const scrollRaf = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(scrollRaf.current), []);
   function handleScroll() {
-    locate();
     if (viewerOnly && chromeVisible && !chromePinned && performance.now() > programmaticScrollUntil.current) {
       hideChrome();
     }
+    if (scrollRaf.current) return;
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0;
+      locate();
+    });
   }
   const beforeZoom = useRef<{ page: number; fraction: number } | undefined>(undefined);
   function magnify(value: number, alignTop = false) {
@@ -1022,7 +1059,7 @@ function DocumentView({
                     <img className="pdf-page-preview" src={preview} alt="" draggable={false} />
                   )}
                   {source?.pdf ? (
-                    <PdfPage
+                    <MemoPdfPage
                       key={n}
                       pdf={source.pdf}
                       number={n}
@@ -1031,16 +1068,12 @@ function DocumentView({
                       hideOverlays={isBakedOutput || viewingOriginal}
                       edits={edits}
                       activeText={activeText}
-                      onStartInline={(next) => {
-                        setShowOriginal(false);
-                        setMode("Add text");
-                        setActiveText(next);
-                      }}
+                      onStartInline={handleStartInline}
                       onChangeInline={setActiveText}
-                      onCommitInline={() => finishInline()}
-                      onRemoveInline={removeInline}
+                      onCommitInline={handleCommitInline}
+                      onRemoveInline={handleRemoveInline}
                       onMeasure={onMeasure}
-                      commit={commit}
+                      commit={handleCommit}
                       open={setDraft}
                     />
                   ) : source || doc.error ? (
