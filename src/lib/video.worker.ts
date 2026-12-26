@@ -34,6 +34,7 @@ type Job = {
   settings?: VideoSettings;
   temporary?: string;
   ceiling?: number;
+  retryLimitRatio?: number;
 };
 
 async function inspect(
@@ -99,8 +100,10 @@ async function filmstrip(track: InputVideoTrack) {
   return images;
 }
 
-// Both containers seek backwards to finish their headers. Keep immutable slices
-// for small exports, and let the file system absorb random writes for big ones.
+// Both containers seek backwards to finish their headers. Use fixed-size byte
+// blocks for small exports (avoiding O(N^2) nested Blob slices), and let the
+// file system absorb random writes for big ones.
+const BLOCK_SIZE = 2 * 1024 ** 2;
 async function destination(name: string | undefined, type: string) {
   let handle: FileSystemFileHandle | undefined;
   let stream: FileSystemWritableFileStream | undefined;
@@ -113,7 +116,8 @@ async function destination(name: string | undefined, type: string) {
       // Private windows and some WebKit builds lack writable storage.
     }
   }
-  let data = new Blob([], { type });
+  const blocks = new Map<number, Uint8Array<ArrayBuffer>>();
+  let totalSize = 0;
   const target = new StreamTarget(
     new WritableStream<StreamTargetChunk>({
       async write(chunk) {
@@ -121,20 +125,45 @@ async function destination(name: string | undefined, type: string) {
         const end = chunk.position + chunk.data.byteLength;
         if (end > 128 * 1024 ** 2)
           throw new Error("No writable browser storage. Keep output under 128 MiB or trim the video.");
-        const gap = Math.max(0, chunk.position - data.size);
-        data = new Blob([data.slice(0, chunk.position), new Uint8Array(gap), chunk.data, data.slice(end)], {
-          type,
-        });
+        let srcOffset = 0;
+        let pos = chunk.position;
+        while (srcOffset < chunk.data.byteLength) {
+          const idx = Math.floor(pos / BLOCK_SIZE);
+          const off = pos % BLOCK_SIZE;
+          const len = Math.min(BLOCK_SIZE - off, chunk.data.byteLength - srcOffset);
+          let block = blocks.get(idx);
+          if (!block) {
+            block = new Uint8Array(BLOCK_SIZE);
+            blocks.set(idx, block);
+          }
+          block.set(chunk.data.subarray(srcOffset, srcOffset + len), off);
+          srcOffset += len;
+          pos += len;
+        }
+        if (end > totalSize) totalSize = end;
       },
       close: () => stream?.close(),
-      abort: () => stream?.abort(),
+      abort: () => {
+        blocks.clear();
+        return stream?.abort();
+      },
     }),
-    { chunked: true, chunkSize: 2 * 1024 ** 2 },
+    { chunked: true, chunkSize: BLOCK_SIZE },
   );
   return {
     target,
     async result() {
-      if (!stream || !handle) return { blob: data, stored: false };
+      if (!stream || !handle) {
+        const parts: BlobPart[] = [];
+        for (let pos = 0; pos < totalSize; pos += BLOCK_SIZE) {
+          const len = Math.min(BLOCK_SIZE, totalSize - pos);
+          const block = blocks.get(pos / BLOCK_SIZE);
+          parts.push(block ? (len === BLOCK_SIZE ? block : block.subarray(0, len)) : new Uint8Array(len));
+        }
+        const blob = new Blob(parts, { type });
+        blocks.clear();
+        return { blob, stored: false };
+      }
       const file = await handle.getFile();
       return { blob: file.slice(0, file.size, type), stored: true };
     },
@@ -274,7 +303,7 @@ async function encode(job: Job, track: InputVideoTrack, audio: InputAudioTrack |
           frame.setTimestamp(offset + time - start);
           await videoOut.add(frame);
           count++;
-          const pct = Math.floor((100 * frame.timestamp) / duration);
+          const pct = Math.min(100, Math.floor((100 * (offset + time - start)) / duration));
           if (pct !== lastProgress) {
             self.postMessage({
               progress: (retry ? "Fitting size" : "Encoding " + format.toUpperCase()) + " · " + pct + "%",
@@ -299,7 +328,12 @@ async function encode(job: Job, track: InputVideoTrack, audio: InputAudioTrack |
   }
   const result = await dest.result();
   if (!result.blob.size) throw new Error("The encoder produced an empty file.");
-  if (!retry && job.ceiling && result.blob.size > job.ceiling) {
+  if (
+    !retry &&
+    job.ceiling &&
+    result.blob.size > job.ceiling &&
+    (!job.retryLimitRatio || result.blob.size <= job.ceiling * job.retryLimitRatio)
+  ) {
     const next = Math.floor((((bitrate + audioRate) * job.ceiling) / result.blob.size) * 0.9 - audioRate);
     if (next >= 24000) return encode({ ...job, plan: { ...plan, bitrate: next } }, track, audio, true);
   }
