@@ -34,3 +34,5 @@ dist-ssr
 .lighthouseci/
 /dist-extension/
 /desktop/target/
+
+/dist-release/

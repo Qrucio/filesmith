@@ -1968,6 +1968,7 @@ fn main() {
         println!("filesmith {}", updater::CURRENT_VERSION);
         return;
     }
+    #[cfg(windows)]
     updater::cleanup_old_binary();
     const ID: &str = "dev.filesmith.Filesmith";
     rune::set_app_id(ID);

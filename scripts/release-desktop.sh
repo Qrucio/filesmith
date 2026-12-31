@@ -57,6 +57,14 @@ if git rev-parse "$TAG" >/dev/null 2>&1; then
   exit 1
 fi
 
+if [ "$PUSH" = 1 ]; then
+  BRANCH=$(git symbolic-ref --short HEAD)
+  if [ ! -f .github/workflows/desktop-release.yml ]; then
+    gh auth status --hostname github.com >/dev/null
+    BUILD_LOCAL=1
+  fi
+fi
+
 echo "Releasing FileSmith Desktop: $CUR -> $NEXT ($TAG)"
 
 if [ "$NEXT" != "$CUR" ]; then
@@ -77,51 +85,24 @@ if [ "$NEXT" != "$CUR" ]; then
     fs.writeFileSync("desktop/Info.plist", nextPlist);
   ' "$NEXT"
 
-  cargo check --manifest-path desktop/Cargo.toml
+  cargo metadata --format-version 1 --manifest-path desktop/Cargo.toml --filter-platform x86_64-unknown-linux-gnu > /dev/null
+fi
+
+if [ "$BUILD_LOCAL" = 1 ]; then
+  scripts/package-desktop.sh
+fi
+
+if [ "$NEXT" != "$CUR" ]; then
   git add desktop/Cargo.toml desktop/Cargo.lock desktop/Info.plist
   git commit -m "chore(desktop): release ${TAG}"
 fi
-
 git tag -a "$TAG" -m "FileSmith ${TAG}"
 
-if [ "$PUSH" = "1" ]; then
-  BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-  git push origin "$BRANCH" "$TAG"
-  echo ""
-  echo "Pushed $BRANCH and $TAG."
-  echo "Release workflow: https://github.com/Qrucio/filesmith/actions/workflows/desktop-release.yml"
-  echo "Latest release:   https://github.com/Qrucio/filesmith/releases/latest"
-  echo "Direct zip link:  https://github.com/Qrucio/filesmith/releases/download/${TAG}/filesmith-${TAG}-linux-x86_64.zip"
-fi
-
-if [ "$BUILD_LOCAL" = "1" ]; then
-  cargo build --locked --release --manifest-path desktop/Cargo.toml
-  ASSET="filesmith-${TAG}-linux-x86_64.zip"
-  STAGE="$(mktemp -d)"
-  trap 'rm -rf "$STAGE"' EXIT
-  OUT="$ROOT/dist-release"
-  mkdir -p "$STAGE/filesmith/samples" "$STAGE/filesmith/art" "$OUT"
-  cp desktop/target/release/filesmith "$STAGE/filesmith/filesmith"
-  strip "$STAGE/filesmith/filesmith" || true
-  chmod 755 "$STAGE/filesmith/filesmith"
-  cp desktop/install-linux.sh "$STAGE/filesmith/install-linux.sh"
-  chmod 755 "$STAGE/filesmith/install-linux.sh"
-  cp public/samples/* "$STAGE/filesmith/samples/"
-  cp desktop/art/app-icon.svg desktop/art/app-icon.png "$STAGE/filesmith/art/"
-  cp desktop/fonts/OFL.txt desktop/MEDIA-LICENSES.txt "$STAGE/filesmith/"
-  python3 - "$STAGE/filesmith" "$OUT/${ASSET}" <<'PY'
-import os, sys, zipfile
-src, dst = sys.argv[1], sys.argv[2]
-with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-    for root, _, files in os.walk(src):
-        for name in sorted(files):
-            full = os.path.join(root, name)
-            rel = os.path.relpath(full, src)
-            st = os.stat(full)
-            info = zipfile.ZipInfo(rel)
-            info.external_attr = (st.st_mode & 0xFFFF) << 16
-            with open(full, "rb") as f:
-                zf.writestr(info, f.read(), compress_type=zipfile.ZIP_DEFLATED)
-PY
-  echo "Local bundle: $OUT/${ASSET}"
+if [ "$PUSH" = 1 ]; then
+  git push --atomic origin "$BRANCH" "$TAG"
+  if [ -f .github/workflows/desktop-release.yml ]; then
+    echo "Release workflow: https://github.com/Qrucio/filesmith/actions/workflows/desktop-release.yml"
+  else
+    scripts/publish-desktop.sh "$TAG"
+  fi
 fi

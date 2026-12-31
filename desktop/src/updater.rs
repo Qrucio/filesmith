@@ -1,7 +1,7 @@
 //! Background OTA updater backed by GitHub Releases.
 //!
 //! Checks `latest.json` over HTTPS, verifies SHA-256 and executable headers,
-//! atomically swaps the binary in place, and asks Rune to relaunch through
+//! atomically swaps the binary in place, and requests restart through
 //! `on_quit_request` so unsaved documents are never lost.
 use super::*;
 use reqwest::redirect;
@@ -19,7 +19,8 @@ use std::{
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO: &str = "Qrucio/filesmith";
-const MANIFEST_URL: &str = "https://github.com/Qrucio/filesmith/releases/latest/download/latest.json";
+const MANIFEST_URL: &str =
+    "https://github.com/Qrucio/filesmith/releases/latest/download/latest.json";
 const CHECK_INTERVAL_SECS: u64 = 6 * 60 * 60;
 const STARTUP_DELAY: Duration = Duration::from_secs(8);
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
@@ -68,6 +69,7 @@ pub struct Updater {
     auto_started: bool,
     checking: bool,
     installing: bool,
+    installed: Option<(String, PathBuf)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -179,8 +181,7 @@ fn auto_checks_enabled() -> bool {
     if rune::is_headless() {
         return false;
     }
-    if env::var("FILESMITH_NO_UPDATE_CHECK")
-        .is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0")
+    if env::var("FILESMITH_NO_UPDATE_CHECK").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0")
     {
         return false;
     }
@@ -193,6 +194,7 @@ fn auto_checks_enabled() -> bool {
 }
 
 /// Remove any leftover `.old` binary from a prior Windows in-place swap.
+#[cfg(windows)]
 pub fn cleanup_old_binary() {
     let Ok(exe) = env::current_exe() else {
         return;
@@ -203,6 +205,7 @@ pub fn cleanup_old_binary() {
     }
 }
 
+#[cfg(windows)]
 fn backup_path(exe: &Path) -> PathBuf {
     let name = exe
         .file_name()
@@ -258,7 +261,11 @@ fn parse_version(raw: &str) -> Result<Version, String> {
     Version::parse(trimmed).map_err(|_| format!("Invalid version string: {raw}"))
 }
 
-fn eval_manifest(manifest: Manifest, current_raw: &str, platform: Option<&str>) -> Result<Option<Release>, String> {
+fn eval_manifest(
+    manifest: Manifest,
+    current_raw: &str,
+    platform: Option<&str>,
+) -> Result<Option<Release>, String> {
     let current = parse_version(current_raw)?;
     let latest = parse_version(&manifest.version)?;
     if latest <= current {
@@ -363,7 +370,10 @@ async fn fetch_manifest() -> Result<Manifest, String> {
         .await
         .map_err(|e| format!("Could not check for updates: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("Update server returned HTTP {}", resp.status().as_u16()));
+        return Err(format!(
+            "Update server returned HTTP {}",
+            resp.status().as_u16()
+        ));
     }
     if let Some(len) = resp.content_length()
         && len > MAX_MANIFEST_BYTES
@@ -384,10 +394,15 @@ async fn fetch_manifest() -> Result<Manifest, String> {
     serde_json::from_slice(&body).map_err(|e| format!("Invalid update manifest: {e}"))
 }
 
-fn extract_entry_to_temp(archive_path: &Path, entry: &str, dest_dir: &Path) -> Result<tempfile::NamedTempFile, String> {
-    let file = File::open(archive_path).map_err(|e| format!("Could not open update archive: {e}"))?;
-    let mut zip = zip::ZipArchive::new(file)
-        .map_err(|e| format!("Could not read update archive: {e}"))?;
+fn extract_entry_to_temp(
+    archive_path: &Path,
+    entry: &str,
+    dest_dir: &Path,
+) -> Result<tempfile::NamedTempFile, String> {
+    let file =
+        File::open(archive_path).map_err(|e| format!("Could not open update archive: {e}"))?;
+    let mut zip =
+        zip::ZipArchive::new(file).map_err(|e| format!("Could not read update archive: {e}"))?;
     let mut entry_file = zip
         .by_name(entry)
         .map_err(|_| format!("Update archive is missing {entry}"))?;
@@ -543,6 +558,12 @@ pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
 }
 
 pub fn start_check(s: &mut State, manual: bool) {
+    if let Some((version, _)) = &s.updater.installed {
+        s.updater.phase = Phase::Ready {
+            version: version.clone(),
+        };
+        return;
+    }
     if s.updater.checking || s.updater.installing {
         return;
     }
@@ -589,11 +610,7 @@ pub fn start_check(s: &mut State, manual: bool) {
                     Ok(None) => {
                         s.updater.phase = Phase::Idle;
                         if manual {
-                            feedback::copied(
-                                s,
-                                &format!("Up to date (v{CURRENT_VERSION})"),
-                                tx,
-                            );
+                            feedback::copied(s, &format!("Up to date (v{CURRENT_VERSION})"), tx);
                         }
                     }
                     Err(message) => {
@@ -624,7 +641,7 @@ pub fn start_check(s: &mut State, manual: bool) {
 }
 
 pub fn start_install(s: &mut State, release: Release) {
-    if s.updater.installing {
+    if s.updater.installing || s.updater.installed.is_some() {
         return;
     }
     let Some(asset) = release.asset.clone() else {
@@ -634,7 +651,7 @@ pub fn start_install(s: &mut State, release: Release) {
         };
         return;
     };
-    let Ok(exe) = env::current_exe() else {
+    let Ok(exe) = env::current_exe().and_then(fs::canonicalize) else {
         s.updater.phase = Phase::Error {
             message: "Could not locate current executable".into(),
             release: Some(release),
@@ -690,6 +707,7 @@ pub fn start_install(s: &mut State, release: Release) {
                 s.updater.installing = false;
                 match result {
                     Ok(()) => {
+                        s.updater.installed = Some((version.clone(), exe));
                         s.updater.phase = Phase::Ready { version };
                     }
                     Err(message) => {
@@ -712,6 +730,39 @@ pub fn start_install(s: &mut State, release: Release) {
             can_install: false,
         };
     }
+}
+
+// Linux appends " (deleted)" to /proc/self/exe after an atomic replacement.
+// Launch the saved path only after the normal unsaved-document check succeeds.
+#[cfg(target_os = "linux")]
+fn restart(s: &mut State, _: &mut Tx) {
+    let (Some(handle), Some((_, exe))) = (s.handle.clone(), s.updater.installed.clone()) else {
+        return;
+    };
+    let app = handle.clone();
+    handle.request_quit_then(rune::QuitReason::Update, move |approved| {
+        if !approved {
+            return;
+        }
+        match std::process::Command::new(exe)
+            .env("RUNE_RELAUNCH_AFTER", std::process::id().to_string())
+            .env_remove("RUNE_INSTANCE_HANDED")
+            .spawn()
+        {
+            Ok(_) => app.quit(),
+            Err(e) => {
+                app.cancel_quit();
+                app.update(move |s: &mut State, _: &mut Tx| {
+                    s.message = format!("Could not restart FileSmith: {e}");
+                });
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn restart(_: &mut State, tx: &mut Tx) {
+    tx.request_relaunch_with_reason(rune::QuitReason::Update);
 }
 
 pub fn dismiss(s: &mut State, skip_version: Option<String>, tx: &mut Tx) {
@@ -872,9 +923,7 @@ pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
                         .fill(t.action_bg)
                         .hover(t.action_hover)
                         .child(t.label("Restart", 12.5, 600., t.action_ink))
-                        .on_press(|_: &mut State, tx: &mut Tx| {
-                            tx.request_relaunch_with_reason(rune::QuitReason::Update);
-                        }),
+                        .on_press(restart),
                 )
                 .child(
                     t.icon_btn("update-later", "Restart later", &s.icons.x, false)
@@ -892,9 +941,7 @@ pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
                     .max_w(max_w - 110.)
                     .truncate_middle(),
             );
-            if *can_install
-                && let Some(rel) = release.clone()
-            {
+            if *can_install && let Some(rel) = release.clone() {
                 card = card.child(
                     row()
                         .key("update-retry")
@@ -924,13 +971,21 @@ pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
         Phase::Idle => 0.0_f32,
         Phase::Checking => 196.,
         Phase::Available { can_install, .. } => {
-            if *can_install { 294. } else { 318. }
+            if *can_install {
+                294.
+            } else {
+                318.
+            }
         }
         Phase::Downloading { .. } => 274.,
         Phase::Installing { .. } => 168.,
         Phase::Ready { .. } => 232.,
         Phase::Error { release, .. } => {
-            if release.is_some() { 360. } else { 320. }
+            if release.is_some() {
+                360.
+            } else {
+                320.
+            }
         }
     })
     .min(max_w);
@@ -964,14 +1019,18 @@ mod tests {
 
     #[test]
     fn validates_urls_hashes_and_entry_names() {
-        assert!(validate_release_url(
-            "https://github.com/Qrucio/filesmith/releases/download/v0.2.0/app.zip"
-        )
-        .is_ok());
-        assert!(validate_release_url(
-            "https://objects.githubusercontent.com/github-production-release-asset/123"
-        )
-        .is_ok());
+        assert!(
+            validate_release_url(
+                "https://github.com/Qrucio/filesmith/releases/download/v0.2.0/app.zip"
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_release_url(
+                "https://objects.githubusercontent.com/github-production-release-asset/123"
+            )
+            .is_ok()
+        );
         assert!(validate_release_url("http://github.com/Qrucio/filesmith").is_err());
         assert!(validate_release_url("https://user:pass@github.com/a").is_err());
         assert!(validate_release_url("https://evilgithub.com/a").is_err());
@@ -1003,15 +1062,21 @@ mod tests {
         );
         assert!(res.asset.is_some());
 
-        assert!(eval_manifest(sample_manifest("0.1.0"), "0.1.0", Some("linux-x86_64"))
-            .unwrap()
-            .is_none());
-        assert!(eval_manifest(sample_manifest("0.0.9"), "0.1.0", Some("linux-x86_64"))
-            .unwrap()
-            .is_none());
-        assert!(eval_manifest(sample_manifest("v0.1.1"), "0.1.0", Some("linux-x86_64"))
-            .unwrap()
-            .is_some());
+        assert!(
+            eval_manifest(sample_manifest("0.1.0"), "0.1.0", Some("linux-x86_64"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            eval_manifest(sample_manifest("0.0.9"), "0.1.0", Some("linux-x86_64"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            eval_manifest(sample_manifest("v0.1.1"), "0.1.0", Some("linux-x86_64"))
+                .unwrap()
+                .is_some()
+        );
 
         // Unsupported platform still surfaces release notes without an installable asset.
         let win = eval_manifest(sample_manifest("0.2.0"), "0.1.0", Some("windows-x86_64"))
@@ -1058,6 +1123,53 @@ mod tests {
     }
 
     #[test]
+    fn installed_update_survives_dismissing_the_restart_prompt() {
+        let mut s = State::empty();
+        s.updater.installed = Some(("0.2.0".into(), PathBuf::from("/app/filesmith")));
+        start_check(&mut s, true);
+        assert_eq!(
+            s.updater.phase,
+            Phase::Ready {
+                version: "0.2.0".into()
+            }
+        );
+        assert!(!s.updater.checking);
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "downloads the public GitHub release into a temporary directory"]
+    fn public_release_round_trip() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let manifest = rt.block_on(fetch_manifest()).unwrap();
+        let release = eval_manifest(manifest, "0.0.0", platform_key())
+            .unwrap()
+            .unwrap();
+        assert_eq!(release.version, CURRENT_VERSION);
+        let asset = release.asset.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let archive = rt
+            .block_on(download_and_verify(&asset, dir.path(), |_| {}))
+            .unwrap();
+        let staged = extract_entry_to_temp(archive.path(), &asset.entry, dir.path()).unwrap();
+        let target = dir.path().join("filesmith");
+        fs::write(&target, b"previous version").unwrap();
+        replace_executable(staged, &target).unwrap();
+        let output = std::process::Command::new(target)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim(),
+            format!("filesmith {CURRENT_VERSION}")
+        );
+    }
+
+    #[test]
     fn rejects_invalid_binary_magic() {
         assert!(verify_binary_magic(b"not a binary").is_err());
         assert!(verify_binary_magic(b"").is_err());
@@ -1081,6 +1193,8 @@ mod tests {
         assert!(should_auto_check(&loaded, 1_000 + CHECK_INTERVAL_SECS));
         assert!(is_dir_writable(dir.path()));
         assert!(is_dev_binary(Path::new("/tmp/app/target/debug/filesmith")));
-        assert!(!is_dev_binary(Path::new("/home/user/.local/share/filesmith/filesmith")));
+        assert!(!is_dev_binary(Path::new(
+            "/home/user/.local/share/filesmith/filesmith"
+        )));
     }
 }
