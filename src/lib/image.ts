@@ -4,8 +4,6 @@ import { fitsCanvas } from "./canvas-limits";
 import { imageBounds } from "./image-fit";
 import type { ImageInfo, ImageJob, ImageSettings, MeasureResult } from "./image-fit";
 
-export { outputSize, type Dims, type ImageInfo, type MeasureResult } from "./image-fit";
-
 function run<T>(job: ImageJob, signal?: AbortSignal, progress?: (label: string) => void): Promise<T> {
   return runWorker<T>(
     new Worker(new URL("./image.worker.ts", import.meta.url), { type: "module" }),
@@ -21,7 +19,7 @@ export function inspectImage(file: File, format: Format, signal?: AbortSignal) {
 }
 
 export async function measure(
-  source: File | ImageBitmap,
+  source: File,
   settings: ImageSettings,
   signal?: AbortSignal,
   progress?: (label: string) => void,

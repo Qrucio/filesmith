@@ -1,5 +1,6 @@
+import { audioOutputFormat, defaultBitrate, lossyRates, maxBitrate, sampleRates } from "./audio-settings";
 import { frames, sliceClips, type Clip } from "./audio-edits";
-import type { AudioFormat, AudioInfo, AudioSource, Doc, Info, Preferences, Result } from "./types";
+import type { AudioInfo, AudioSource, Doc, Info, Preferences, Result } from "./types";
 
 const mime = { mp3: "mpeg", wav: "wav", m4a: "mp4", aac: "aac", webm: "webm", ogg: "ogg", flac: "flac" };
 export const maxSamples = 120_000_000;
@@ -131,7 +132,7 @@ export function schedule(
   };
 }
 
-export const bitrates = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+const bitrates = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
 
 export async function convertAudio(
   doc: Doc,
@@ -145,18 +146,12 @@ export async function convertAudio(
   const { ceiling } = prefs;
   const compressing = !!(prefs.compress || ceiling || prefs.bitrate);
   const channels = prefs.mono ? 1 : audio.channels;
-  const sourceOut: AudioFormat =
-    audio.format === "mp3" || audio.format === "m4a" || audio.format === "flac" || audio.format === "wav"
-      ? audio.format
-      : audio.format === "aac"
-        ? "m4a"
-        : "mp3";
-  const format = prefs.audioFormat ?? (compressing ? "mp3" : sourceOut);
+  const format = audioOutputFormat(prefs, audio.format);
   const lossy = format === "mp3" || format === "m4a";
   const supportedRates = lossy
-    ? [32000, 44100, 48000]
+    ? lossyRates
     : format === "flac"
-      ? [8000, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000]
+      ? [8000, ...sampleRates]
       : null;
   const rate =
     prefs.sampleRate ??
@@ -186,17 +181,17 @@ export async function convertAudio(
     (!prefs.audioFormat || format === audio.format) &&
     !prefs.bitrate &&
     (!ceiling || file.size <= ceiling);
-  const standard = channels === 1 ? 96 : 160;
+  const standard = defaultBitrate(channels === 1);
   if (
     canKeep &&
     (!compressing || ceiling || !lossy || file.size * 8 <= seconds * standard * 1000)
   )
     return original;
-  const maxBitrate = format === "m4a" ? (channels === 1 ? 192 : 256) : 320;
+  const maxRate = maxBitrate(format, channels === 1);
   const targetBitrate =
-    prefs.bitrate ?? (compressing || prefs.audioFormat ? standard : Math.min(maxBitrate, 256));
+    prefs.bitrate ?? (compressing || prefs.audioFormat ? standard : Math.min(maxRate, 256));
   const budget = ceiling ? Math.min(targetBitrate, (ceiling * 8) / (1000 * seconds)) : targetBitrate;
-  let bitrate = bitrates.filter((b) => b <= Math.min(maxBitrate, budget)).at(-1) ?? 32;
+  let bitrate = bitrates.filter((b) => b <= Math.min(maxRate, budget)).at(-1) ?? 32;
   const length = Math.round(seconds * rate);
   if (length * channels > maxSamples || !length) throw new Error(tooLong);
   if (ceiling && format === "wav" && length * channels * 2 + 44 > ceiling) {
@@ -221,38 +216,27 @@ export async function convertAudio(
     schedule(context, buffer, clips, prefs);
     rendered = await context.startRendering();
   }
-  let last: { blob: Blob; bitrate: number } | undefined;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     progress("Encoding " + format.toUpperCase() + "…");
     const pcm = Array.from({ length: channels }, (_, i) => rendered.getChannelData(i).slice());
     const blob = await encodeAudio({ format, channels: pcm, sampleRate: rate, bitrate }, signal, progress);
     if (!blob.size) throw new Error("Empty audio export. Try another format.");
     if (canKeep && blob.size >= file.size) return original;
-    last = { blob, bitrate };
-    if (!ceiling || blob.size <= ceiling)
-      return {
-        blob,
-        width: 0,
-        height: 0,
-        audio: { format, channels, sampleRate: rate, duration: seconds, bitrate: lossy ? bitrate : undefined },
-      };
-    if (!lossy || bitrate === 32) break;
-    const next = (bitrate * ceiling) / blob.size;
-    bitrate = attempt === 2 ? 32 : (bitrates.filter((b) => b < bitrate && b <= next).at(-1) ?? 32);
+    const tooLarge = ceiling && blob.size > ceiling;
+    if (tooLarge && lossy && bitrate > 32) {
+      const next = (bitrate * ceiling) / blob.size;
+      bitrate = attempt === 2 ? 32 : (bitrates.filter((b) => b < bitrate && b <= next).at(-1) ?? 32);
+      continue;
+    }
+    return {
+      blob,
+      width: 0,
+      height: 0,
+      audio: { format, channels, sampleRate: rate, duration: seconds, bitrate: lossy ? bitrate : undefined },
+      blockedReason: tooLarge
+        ? "Audio exceeds this limit. Trim the track, raise the limit or choose a compressed format."
+        : undefined,
+    };
   }
-  const best = canKeep && file.size < last!.blob.size ? original : { blob: last!.blob };
-  return {
-    ...best,
-    width: 0,
-    height: 0,
-    audio: {
-      format,
-      channels,
-      sampleRate: rate,
-      duration: seconds,
-      bitrate: lossy ? last!.bitrate : undefined,
-    },
-    blockedReason: "Audio exceeds this limit. Trim the track, raise the limit or choose a compressed format.",
-  };
 }

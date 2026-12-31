@@ -32,12 +32,12 @@ export function useSheetDrag(ref: RefObject<HTMLDialogElement | null>) {
     if (!dialog || !window.matchMedia("(max-width: 740px)").matches) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
     if (e.target === dialog) return;
-    const target = e.target instanceof HTMLElement ? e.target : null;
+    const target = e.target instanceof Element ? e.target : null;
     if (target?.closest("button, input, textarea, select, a, label")) return;
     const onHandle = !!target?.closest(".sheet-handle");
     if (dialog.scrollTop > 0 && !onHandle) return;
 
-    cancelCloseRef.current?.();
+    if (cancelCloseRef.current) return;
     window.clearTimeout(snapTimerRef.current);
     const currentY = Math.max(0, new DOMMatrix(getComputedStyle(dialog).transform).m42);
     dragRef.current = {

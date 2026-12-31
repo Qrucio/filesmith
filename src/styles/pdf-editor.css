@@ -73,7 +73,7 @@
   background: var(--field); border: 1px solid var(--edge); color: var(--ink);
 }
 .pdf-export-toggle.has-changes {
-  background: var(--orange); border: 1px solid transparent; color: #241307; font-weight: 600;
+  background: var(--orange); border: 1px solid transparent; color: #100d16; font-weight: 600;
   box-shadow: inset 0 1px #ffffff40, 0 1px 4px rgba(0, 0, 0, 0.2);
 }
 .pdf-export-toggle.has-error {
@@ -89,7 +89,7 @@
   background: var(--bg); color: var(--muted); line-height: 1.2;
 }
 .pdf-export-toggle.has-changes .pdf-export-badge {
-  background: rgba(36, 19, 7, 0.14); color: #241307;
+  background: rgba(36, 19, 7, 0.14); color: #100d16;
 }
 .pdf-export-toggle.has-error .pdf-export-badge {
   background: color-mix(in srgb, var(--bad) 18%, var(--bg)); color: var(--bad);
@@ -260,10 +260,10 @@
 .pdf-widget:disabled { background: white; opacity: 1; outline: 0; pointer-events: none; }
 .pdf-mask { z-index: 4; cursor: crosshair; touch-action: none; user-select: none; }
 .pdf-blackout { background: #000; z-index: 3; pointer-events: none; }
-.pdf-blackout.drawing { opacity: .72; outline: 1px solid #ff965b; }
+.pdf-blackout.drawing { opacity: .72; outline: 1px solid var(--orange); }
 .pdf-page-note {
   position: absolute; top: 12px; max-width: calc(100% - 24px); padding: 7px 12px; font-size: 13px;
-  background: #161719eb; color: #fff; border-radius: 6px; pointer-events: none;
+  background: #0e101eef; color: #fff; border-radius: 6px; pointer-events: none;
 }
 .pdf-drawer {
   position: absolute; top: 0; right: 0; bottom: 0; z-index: 15;
@@ -311,7 +311,7 @@
 .pdf-dialog .primary { min-width: 92px; }
 @media (pointer: coarse) {
   .pdf-page-counter input, .pdf-dialog input { font-size: 16px; }
-  .pdf-toolbar button { min-height: 36px; }
+  .pdf-toolbar button, .pdf-toolbar button.icon { min-height: 36px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .pdf-editor.viewer-only .pdf-chrome,

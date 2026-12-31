@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { Minus, Plus, RotateCcw, X } from "lucide-react";
 import { haptic } from "../lib/haptics";
-import { clampPanOffsets, computeZoomAt, MAX_ZOOM, MIN_ZOOM, type ZoomTransform } from "../lib/imageZoom";
+import { MAX_ZOOM, useImageZoom } from "../lib/imageZoom";
 
 export type LightboxMode = "Original" | "Output" | "Difference";
 
@@ -16,17 +16,11 @@ interface Props {
 
 export function ImageLightbox({ before, after, initialMode, title, dimensions, onClose }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
-  const frameRef = useRef<HTMLDivElement>(null);
-  const zoomBadgeRef = useRef<HTMLSpanElement>(null);
-
+  const { stage: stageRef, frameRef, txRef, zoomPct, width: baseW, height: baseH, clampOffsets, applyTransform, setZoomAt } =
+    useImageZoom(dimensions, { expanded: true });
+  const zoomed = zoomPct > 102;
   const [mode, setMode] = useState<LightboxMode>(after ? initialMode : "Original");
   const [peeking, setPeeking] = useState(false);
-  const [zoomed, setZoomed] = useState(false);
-  const [zoomPct, setZoomPct] = useState(100);
-  const [stageBox, setStageBox] = useState({ w: 0, h: 0 });
-
-  const txRef = useRef<ZoomTransform>({ scale: 1, x: 0, y: 0 });
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const singleStartRef = useRef<{
     id: number;
@@ -55,70 +49,13 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
   const skipBackdropClickRef = useRef(false);
 
   const activeMode: LightboxMode = after ? mode : "Original";
-  const canPeek = activeMode === "Output" && !!after;
+  const canPeek = activeMode === "Output";
   const isPeeking = peeking && canPeek;
   const displayMode = isPeeking ? "Original" : activeMode;
-
-  const fitScale = stageBox.w && stageBox.h ? Math.min(stageBox.w / dimensions.width, stageBox.h / dimensions.height) : 0;
-  const baseW = dimensions.width * fitScale;
-  const baseH = dimensions.height * fitScale;
 
   useEffect(() => {
     dialogRef.current?.showModal();
   }, []);
-
-  useLayoutEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(([entry]) => {
-      setStageBox({ w: entry.contentRect.width, h: entry.contentRect.height });
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  const clampOffsets = (x: number, y: number, scale: number) =>
-    clampPanOffsets(x, y, scale, baseW, baseH, stageBox.w, stageBox.h);
-
-  const syncZoomUi = (scale: number) => {
-    const pct = Math.round(scale * 100);
-    if (zoomBadgeRef.current) zoomBadgeRef.current.textContent = `${pct}%`;
-    setZoomPct(pct);
-    setZoomed(scale > 1.02);
-  };
-
-  const applyTransform = (x: number, y: number, scale: number, animate: boolean) => {
-    txRef.current = { x, y, scale };
-    const frame = frameRef.current;
-    if (frame) {
-      frame.style.transition = animate ? "transform 220ms var(--ease-out)" : "none";
-      frame.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
-    }
-    if (zoomBadgeRef.current) {
-      zoomBadgeRef.current.textContent = `${Math.round(scale * 100)}%`;
-    }
-  };
-
-  const setZoomAt = (nextScaleRaw: number, clientX?: number, clientY?: number, animate = true) => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const next = computeZoomAt(
-      txRef.current,
-      nextScaleRaw,
-      stage.getBoundingClientRect(),
-      baseW,
-      baseH,
-      stageBox.w,
-      stageBox.h,
-      clientX,
-      clientY,
-    );
-    if (next.scale === MIN_ZOOM || next.scale === MAX_ZOOM) {
-      if (txRef.current.scale !== next.scale) haptic.snap();
-    }
-    applyTransform(next.x, next.y, next.scale, animate);
-    syncZoomUi(next.scale);
-  };
 
   const clearHold = () => {
     if (holdTimerRef.current) {
@@ -132,15 +69,6 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
       if (e.key === " " && canPeek) {
         e.preventDefault();
         setPeeking(true);
-      } else if (e.key === "=" || e.key === "+") {
-        e.preventDefault();
-        setZoomAt(txRef.current.scale * 1.4);
-      } else if (e.key === "-" || e.key === "_") {
-        e.preventDefault();
-        setZoomAt(txRef.current.scale / 1.4);
-      } else if (e.key === "0") {
-        e.preventDefault();
-        setZoomAt(1);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -159,7 +87,7 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  });
+  }, [canPeek]);
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
@@ -168,6 +96,7 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
     } catch {
       /* Ignore synthetic pointer events */
     }
+    skipBackdropClickRef.current = false;
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (pointersRef.current.size === 1) {
@@ -253,7 +182,7 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
       const overX = s.baseX + dx - clamped.x;
       const overY = s.baseY + dy - clamped.y;
       applyTransform(clamped.x + overX * 0.25, clamped.y + overY * 0.25, txRef.current.scale, false);
-    } else if (e.pointerType !== "mouse" && !s.wasPeeking && dy > 0 && Math.abs(dy) > Math.abs(dx)) {
+    } else if (e.pointerType !== "mouse" && !s.wasPeeking && !s.wasPinch && dy > 0 && Math.abs(dy) > Math.abs(dx)) {
       const now = performance.now();
       const dt = now - s.lastT;
       if (dt > 0) s.vy = (e.clientY - s.lastY) / dt;
@@ -318,13 +247,11 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
         return;
       }
       applyTransform(0, 0, 1, true);
-      syncZoomUi(1);
       return;
     }
 
-    if (txRef.current.scale < 1) {
+    if (s?.wasPinch && txRef.current.scale <= 1.02) {
       applyTransform(0, 0, 1, true);
-      syncZoomUi(1);
       return;
     }
 
@@ -333,7 +260,6 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
       if (clamped.x !== txRef.current.x || clamped.y !== txRef.current.y) {
         applyTransform(clamped.x, clamped.y, txRef.current.scale, true);
       }
-      syncZoomUi(txRef.current.scale);
       return;
     }
 
@@ -350,23 +276,6 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
     }
   };
 
-  const wheelRef = useRef<(e: WheelEvent) => void>(() => {});
-  useLayoutEffect(() => {
-    wheelRef.current = (e: WheelEvent) => {
-      e.preventDefault();
-      const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0025));
-      setZoomAt(txRef.current.scale * factor, e.clientX, e.clientY, false);
-    };
-  });
-
-  useEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => wheelRef.current(e);
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, []);
-
   const visibleModes: LightboxMode[] = after ? ["Original", "Output", "Difference"] : ["Original"];
 
   return (
@@ -379,7 +288,7 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
       <div className="lightbox-bar">
         <div className="lightbox-meta">
           <strong className="truncate">{title}</strong>
-          <span ref={zoomBadgeRef} className="lightbox-zoom-pill">
+          <span className="lightbox-zoom-pill">
             {zoomPct}%
           </span>
         </div>

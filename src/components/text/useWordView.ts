@@ -40,5 +40,5 @@ export function useWordZoom(scroll: RefObject<HTMLDivElement | null>, settings: 
     measure();
     return () => observer.disconnect();
   }, [scroll, enabled, width]);
-  return { percent: manual ?? fit, set: setManual };
+  return { fit, percent: manual ?? fit, set: setManual };
 }

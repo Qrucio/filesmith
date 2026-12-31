@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="surface" x2=".72" y2="1">
+      <stop stop-color="#242639"/><stop offset=".52" stop-color="#07080f"/><stop offset="1" stop-color="#101126"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".1" y1="0" x2=".75" y2="1">
+      <stop stop-color="#1f4bff"/><stop offset=".17" stop-color="#718bff"/>
+      <stop offset=".29" stop-color="#fff0dc"/><stop offset=".5" stop-color="#fff0dc"/>
+      <stop offset=".74" stop-color="#ff8f2b"/><stop offset="1" stop-color="#e8382c"/>
+    </linearGradient>
+    <linearGradient id="stem" x1="0" y1="1" x2=".82" y2=".08">
+      <stop stop-color="#1f4bff"/><stop offset=".25" stop-color="#6382ff"/>
+      <stop offset=".47" stop-color="#fff0dc"/><stop offset=".62" stop-color="#ff8f2b"/>
+      <stop offset=".85" stop-color="#e8382c"/><stop offset="1" stop-color="#a31f31"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#surface)" stroke="#34354a" stroke-width="2"/>
+  <path fill="url(#fold)" d="M61 102C66 70 84 52 118 52H215C205 84 189 96 157 96H94Q73 96 61 102Z"/>
+  <path fill="url(#stem)" d="M46 210C59 186 52 154 66 130Q77 111 105 111H181Q170 150 129 150H105C97 187 78 205 46 210Z"/>
+</svg>

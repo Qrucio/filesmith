@@ -92,7 +92,6 @@ function TextDialog({
   const [size, setSize] = useState(String(draft.edit.size));
   const [color, setColor] = useState(draft.edit.color);
   const [error, setError] = useState("");
-  const replace = draft.edit.type === "replace";
   useEffect(() => {
     dialog.current?.showModal();
     dialog.current?.querySelector("textarea")?.select();
@@ -117,7 +116,6 @@ function TextDialog({
       text,
       size: pt,
       color,
-      ...(replace ? {} : { w: Math.min(1 - draft.edit.x, w + 0.003), h }),
     });
   }
   return (
@@ -139,9 +137,7 @@ function TextDialog({
         }}
       >
         <div className="line">
-          <h2 id="pdf-dialog-title">
-            {replace ? "Edit text" : draft.index === undefined ? "Add text" : "Edit added text"}
-          </h2>
+          <h2 id="pdf-dialog-title">Edit text</h2>
           <button type="button" className="icon" onClick={close} aria-label="Cancel text edit">
             <X />
           </button>
@@ -186,12 +182,10 @@ function TextDialog({
             />
           </label>
         </div>
-        {replace && (
-          <p>
-            The original page becomes a background image. Your changes use a standard font. Use Redact for
-            sensitive content.
-          </p>
-        )}
+        <p>
+          The original page becomes a background image. Your changes use a standard font. Use Redact for
+          sensitive content.
+        </p>
         {error && (
           <p className="bad" role="alert">
             {error}
@@ -201,14 +195,14 @@ function TextDialog({
           {draft.index !== undefined ? (
             <button className="quiet" type="button" onClick={remove}>
               <Trash2 />
-              {replace ? "Restore original" : "Remove"}
+              Restore original
             </button>
           ) : (
             <button className="quiet" type="button" onClick={close}>
               Cancel
             </button>
           )}
-          <button className="primary" type="submit" disabled={!replace && !text.trim()}>
+          <button className="primary" type="submit">
             Apply
           </button>
         </div>
@@ -627,7 +621,7 @@ function DocumentView({
     );
   }, []);
   const { previews, setRail } = usePagePreviews(
-    activeBlob, count, current, showPages && !doc.progress, onMeasure, firstPreview,
+    activeBlob, count, current, showPages && !doc.progress, onMeasure, { first: firstPreview },
   );
   useLayoutEffect(() => {
     const el = scroll.current!;
@@ -731,7 +725,7 @@ function DocumentView({
       el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
     }
     beforeZoom.current = undefined;
-  }, [zoom, width]);
+  }, [zoom, width, area]);
 
   const zoomControls = (
     <div className="pdf-zoom">
@@ -789,7 +783,6 @@ function DocumentView({
     "pdf-export-toggle",
     isBlocked ? "has-error" : hasChanges ? "has-changes" : "secondary",
   ]
-    .filter(Boolean)
     .join(" ");
 
   return (
@@ -845,7 +838,7 @@ function DocumentView({
         <div className="pdf-toolbar">
           <div className="pdf-toolbar-left">
             <button
-              className="icon pdf-pages-toggle"
+              className="icon"
               aria-label="Pages"
               title={showPages ? "Hide pages" : "Show pages"}
               aria-pressed={showPages}
@@ -897,7 +890,7 @@ function DocumentView({
                   <Redo2 size={16} />
                 </button>
                 <button
-                  className="icon pdf-show-original"
+                  className="icon"
                   aria-label="Show original"
                   title="Show original PDF without edits or compression"
                   aria-pressed={viewingOriginal}
@@ -930,7 +923,7 @@ function DocumentView({
                 )}
               </button>
               <button
-                className="icon pdf-fullscreen-toggle"
+                className="icon"
                 aria-label={viewerOnly ? "Exit fullscreen" : "Fullscreen"}
                 title={viewerOnly ? "Exit fullscreen (Esc)" : "Fullscreen viewer"}
                 onClick={viewerOnly ? exitViewerOnly : enterViewerOnly}
@@ -949,7 +942,7 @@ function DocumentView({
               }}
             >
               {isUpdating ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}
-              <span className="pdf-export-label">Save options</span>
+              <span>Save options</span>
               <span className="pdf-export-badge">{exportBadge}</span>
             </button>
           </div>
@@ -961,7 +954,7 @@ function DocumentView({
           {notice}
         </p>
       </div>
-      <div className={showPages ? "pdf-body has-thumbs" : "pdf-body"}>
+      <div className="pdf-body">
         {showPages && (
           <>
             <div className="pdf-thumbs-backdrop" aria-hidden="true" onClick={() => setShowPages(false)} />

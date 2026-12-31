@@ -43,7 +43,11 @@
   width: 24px; height: 26px; border-radius: 5px; color: var(--soft); flex: none;
   transition: opacity .14s var(--ease), background-color .16s var(--ease), color .16s var(--ease);
 }
-.file-tab.current, .batch-tab[aria-current] { background: var(--field); color: var(--ink); }
+.file-tab.current, .batch-tab[aria-current] { position: relative; background: var(--field); color: var(--ink); }
+.file-tab.current::after, .batch-tab[aria-current]::after {
+  content: ""; position: absolute; inset: auto 10px 0; height: 2px;
+  background: var(--reflection); border-radius: 1px; pointer-events: none;
+}
 .batch-tab[aria-current] svg { color: var(--accent); }
 .batch-tab[aria-current] span { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 @media (hover: hover) and (pointer: fine) {

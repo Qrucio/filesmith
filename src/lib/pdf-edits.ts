@@ -22,7 +22,7 @@ import {
 } from "pdf-lib";
 import { AnnotationMode, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { canvasScale } from "./canvas-limits";
-import { withPdf } from "./pdf";
+import { withPdf } from "./open-pdf";
 
 // All positions are relative to the visible, rotated page. Sizes are points
 // at PDF.js scale 1, independent of screen zoom or device pixel ratio.
@@ -121,6 +121,19 @@ function coverRect(ctx: CanvasRenderingContext2D, width: number, height: number,
   ctx.fillRect(left, top, right - left, bottom - top);
 }
 
+function paintMarks(ctx: CanvasRenderingContext2D, edits: Mark[], { width, height, scale }: Viewport, flatten: boolean) {
+  ctx.resetTransform();
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+  for (const edit of edits) if (edit.type === "replace") coverRect(ctx, width, height, edit, "#fff");
+  if (!flatten) return;
+  ctx.scale(scale, scale);
+  for (const edit of edits)
+    if (edit.type !== "redact") paintText(ctx, edit, (width * edit.x) / scale, (height * edit.y) / scale);
+  ctx.resetTransform();
+  for (const edit of edits) if (edit.type === "redact") coverRect(ctx, width, height, edit, "#000");
+}
+
 // The opaque marks are burned into the only copy of the pixels BEFORE
 // encoding. Redacted pages never inherit a source PDF object or stream.
 async function pageImage(page: PDFPageProxy, edits: Mark[], redact: boolean, signal: AbortSignal) {
@@ -145,17 +158,7 @@ async function pageImage(page: PDFPageProxy, edits: Mark[], redact: boolean, sig
   try {
     await task.promise;
     signal.throwIfAborted();
-    ctx.resetTransform();
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = "source-over";
-    for (const edit of edits) if (edit.type === "replace") coverRect(ctx, viewport.width, viewport.height, edit, "#fff");
-    if (redact) {
-      ctx.scale(scale, scale);
-      for (const edit of edits)
-        if (edit.type !== "redact") paintText(ctx, edit, width * edit.x, height * edit.y);
-      ctx.resetTransform();
-      for (const edit of edits) if (edit.type === "redact") coverRect(ctx, viewport.width, viewport.height, edit, "#000");
-    }
+    paintMarks(ctx, edits, viewport, redact);
     const jpeg = await encodeCanvas(canvas, "image/jpeg");
     signal.throwIfAborted();
     return await jpeg.arrayBuffer();
@@ -287,14 +290,7 @@ export async function renderPagePng(
         edits.filter((e): e is FieldEdit => e.type === "field"),
       );
       const marks = edits.filter((e): e is Mark => e.page === pageNumber && e.type !== "field");
-      for (const edit of marks) if (edit.type === "replace") coverRect(ctx, canvas.width, canvas.height, edit, "#fff");
-      ctx.save();
-      ctx.scale(scale, scale);
-      for (const edit of marks) {
-        if (edit.type !== "redact") paintText(ctx, edit, view.width * edit.x, view.height * edit.y);
-      }
-      ctx.restore();
-      for (const edit of marks) if (edit.type === "redact") coverRect(ctx, canvas.width, canvas.height, edit, "#000");
+      paintMarks(ctx, marks, viewport, true);
     }
     return await encodeCanvas(canvas, "image/png");
   } finally {
@@ -472,7 +468,8 @@ function pruneStructTree(
   }
   const visiting = new Set<PDFDict>();
   let prunedAny = false;
-  const pruneElem = (entry: PDFObject | undefined, isRoot = false): boolean => {
+  const pruneElem = (entry: PDFObject | undefined, inheritedPage = false): boolean => {
+    const isRoot = entry === structRoot;
     const dict = doc.context.lookupMaybe(entry, PDFDict);
     if (!dict) return true;
     if (visiting.has(dict)) return true;
@@ -484,7 +481,7 @@ function pruneStructTree(
         return false;
       }
       const pg = dict.get(PDFName.of("Pg"));
-      const onRedactedPage = pg instanceof PDFRef && redactedPageRefs.has(pg);
+      const onRedactedPage = pg instanceof PDFRef ? redactedPageRefs.has(pg) : inheritedPage;
       const k = dict.get(PDFName.of("K"));
       if (!k) {
         if (onRedactedPage && !isRoot) {
@@ -497,7 +494,7 @@ function pruneStructTree(
       if (resolvedK instanceof PDFArray) {
         for (let i = resolvedK.size() - 1; i >= 0; i--) {
           const item = resolvedK.get(i);
-          const keep = onRedactedPage && item instanceof PDFNumber ? false : pruneElem(item);
+          const keep = onRedactedPage && item instanceof PDFNumber ? false : pruneElem(item, onRedactedPage);
           if (!keep) {
             resolvedK.remove(i);
             prunedAny = true;
@@ -508,7 +505,7 @@ function pruneStructTree(
           if (!isRoot) return false;
         }
       } else {
-        const keep = onRedactedPage && resolvedK instanceof PDFNumber ? false : pruneElem(k);
+        const keep = onRedactedPage && resolvedK instanceof PDFNumber ? false : pruneElem(k, onRedactedPage);
         if (!keep) {
           dict.delete(PDFName.of("K"));
           prunedAny = true;
@@ -526,7 +523,7 @@ function pruneStructTree(
       visiting.delete(dict);
     }
   };
-  pruneElem(structRoot, true);
+  pruneElem(structRoot);
   if (!structRoot.has(PDFName.of("K"))) {
     doc.catalog.delete(PDFName.of("StructTreeRoot"));
   } else if (prunedAny) {
@@ -607,10 +604,13 @@ export async function applyPdfEdits(
 ): Promise<File> {
   signal.throwIfAborted();
   if (!edits.length) return file;
+  progress("Applying PDF edits…");
+  const doc = await PDFDocument.load(await file.arrayBuffer(), { updateMetadata: false });
   const fields = new Map<string, FieldEdit>();
   const pages = new Map<number, Mark[]>();
   const redactedPages = new Set<number>();
   for (const edit of edits) {
+    checkEdit(edit, doc.getPageCount());
     if (edit.type === "field") fields.set(edit.name, edit);
     else {
       const marks = pages.get(edit.page) ?? [];
@@ -620,14 +620,11 @@ export async function applyPdfEdits(
     }
   }
 
-  progress("Applying PDF edits…");
   let source = file;
-  const doc = await PDFDocument.load(await file.arrayBuffer(), { updateMetadata: false });
   if (fields.size) {
     const font = await doc.embedFont(StandardFonts.Helvetica);
     for (const edit of fields.values()) {
       signal.throwIfAborted();
-      checkEdit(edit, doc.getPageCount());
       updateField(doc, edit, font);
     }
     if (redactedPages.size) source = pdfFile(await doc.save(saveOptions), file.name);
@@ -637,7 +634,6 @@ export async function applyPdfEdits(
   const redactedAnnotRefs = new Set<PDFRef>();
   const redactedStructParents = new Set<number>();
   for (const pageNum of redactedPages) {
-    checkEdit({ type: "redact", page: pageNum, x: 0, y: 0, w: 0.1, h: 0.1 }, doc.getPageCount());
     const page = doc.getPage(pageNum - 1);
     redactedPageRefs.add(page.ref);
     const annots = page.node.Annots();
@@ -645,6 +641,9 @@ export async function applyPdfEdits(
       for (let i = 0; i < annots.size(); i++) {
         const annot = annots.get(i);
         if (annot instanceof PDFRef) redactedAnnotRefs.add(annot);
+        // An annotation has its own ParentTree key, independent of the page's StructParents.
+        const key = annots.lookupMaybe(i, PDFDict)?.lookupMaybe(PDFName.of("StructParent"), PDFNumber);
+        if (key) redactedStructParents.add(key.asNumber());
       }
     }
     const sp = page.node.lookupMaybe(PDFName.of("StructParents"), PDFNumber);
@@ -656,7 +655,6 @@ export async function applyPdfEdits(
       source,
       signal,
       async (pdf) => {
-        for (const edit of edits) checkEdit(edit, pdf.numPages);
         for (const [n, marks] of pages) {
           signal.throwIfAborted();
           progress(`${redactedPages.has(n) ? "Redacting" : "Editing"} page ${n} of ${pdf.numPages}…`);

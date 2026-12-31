@@ -1,3 +1,4 @@
+import { sampleRates, selectableBitrates } from "../lib/audio-settings";
 import { useRef, useState } from "react";
 import { Bookmark, Trash2, X } from "lucide-react";
 import { bytes, formatLabel } from "../lib/format";
@@ -28,7 +29,9 @@ function validVideo(v: Preferences["video"]) {
   );
 }
 
-function valid({ name, settings: s }: Preset) {
+function valid(preset: Preset) {
+  if (!preset) return false;
+  const { name, settings: s } = preset;
   return (
     typeof name === "string" &&
     s &&
@@ -36,9 +39,9 @@ function valid({ name, settings: s }: Preset) {
     (s.compress === undefined || typeof s.compress === "boolean") &&
     (!s.audioFormat || ["mp3", "m4a", "wav", "flac"].includes(s.audioFormat)) &&
     (s.bitrate === undefined ||
-      [32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320].includes(s.bitrate)) &&
+      selectableBitrates.includes(s.bitrate)) &&
     (s.sampleRate === undefined ||
-      [16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000].includes(s.sampleRate)) &&
+      sampleRates.includes(s.sampleRate)) &&
     (s.mono === undefined || typeof s.mono === "boolean") &&
     (s.gainDb === undefined || (Number.isFinite(s.gainDb) && s.gainDb >= -24 && s.gainDb <= 12)) &&
     [s.fadeIn, s.fadeOut].every((v) => v === undefined || (Number.isFinite(v) && v >= 0 && v <= 10)) &&
@@ -54,13 +57,8 @@ function valid({ name, settings: s }: Preset) {
 
 function read(): Preset[] {
   try {
-    return JSON.parse(localStorage.getItem(key) || "[]")
-      .filter(valid)
-      .map((preset: Preset) => {
-        const s = preset.settings;
-        if (s.pdfQuality === undefined && (s.dpi || s.pdfMode) && !s.format) s.pdfQuality = s.quality;
-        return preset;
-      });
+    const saved = JSON.parse(localStorage.getItem(key) || "[]");
+    return Array.isArray(saved) ? saved.filter(valid) : [];
   } catch {
     return [];
   }

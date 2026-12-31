@@ -1,0 +1,210 @@
+use crate::engine::{command, run};
+use quick_xml::Reader;
+use quick_xml::events::Event;
+use std::path::Path;
+
+/// Normalized rectangle `[0..=1]` in upright, visible (CropBox + Rotate) page coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PdfRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl PdfRect {
+    pub fn clamped(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {
+        let a = x1.min(x2).clamp(0.0, 1.0);
+        let b = y1.min(y2).clamp(0.0, 1.0);
+        let c = x1.max(x2).clamp(0.0, 1.0);
+        let d = y1.max(y2).clamp(0.0, 1.0);
+        Self {
+            x: a,
+            y: b,
+            w: (c - a).max(0.0),
+            h: (d - b).max(0.0),
+        }
+    }
+}
+
+/// Extracted selectable line of text on a PDF page (from `pdftotext -bbox-layout`).
+#[derive(Clone, Debug)]
+pub struct PdfTextRun {
+    pub rect: PdfRect,
+    pub text: String,
+    /// Estimated font size in PDF points (at scale 1.0).
+    pub size: f32,
+    pub page_w: f32,
+    // Byte start and horizontal span in the containing line. Poppler already
+    // supplies these during background extraction, no second pass needed.
+    words: Box<[(u32, f32, f32)]>,
+}
+
+impl PdfTextRun {
+    pub fn match_rect(&self, start: usize, end: usize) -> PdfRect {
+        let first = self
+            .words
+            .partition_point(|w| w.0 as usize <= start)
+            .saturating_sub(1);
+        let last = self
+            .words
+            .partition_point(|w| (w.0 as usize) < end)
+            .max(first + 1);
+        let Some(matched) = self.words.get(first..last) else {
+            return self.rect;
+        };
+        let mut left = 1.0_f32;
+        let mut right = 0.0_f32;
+        for &(_, x0, x1) in matched {
+            if x1 <= x0 {
+                return self.rect;
+            }
+            left = left.min(x0);
+            right = right.max(x1);
+        }
+        PdfRect {
+            x: left,
+            w: right - left,
+            ..self.rect
+        }
+    }
+}
+/// Extract per-page text lines with exact bounding boxes using Poppler's `pdftotext -bbox-layout`.
+pub fn extract_text_runs(path: &Path) -> Vec<Vec<PdfTextRun>> {
+    let Ok(bytes) = run(command("pdftotext").arg("-bbox-layout").arg(path).arg("-")) else {
+        return Vec::new();
+    };
+    parse_bbox_xml(&bytes)
+}
+
+pub fn parse_bbox_xml(bytes: &[u8]) -> Vec<Vec<PdfTextRun>> {
+    let mut reader = Reader::from_reader(bytes);
+    reader.config_mut().trim_text(false);
+    let mut buf = Vec::new();
+    let mut pages: Vec<Vec<PdfTextRun>> = Vec::new();
+    let mut cur_page: Option<(f32, f32, Vec<PdfTextRun>)> = None;
+    let mut cur_line: Option<(f32, f32, f32, f32, String)> = None;
+    let mut bounds = Vec::new();
+    let mut word_x = (0., 0.);
+    let mut in_word = false;
+    let mut cur_word = String::new();
+
+    let attr_f32 = |e: &quick_xml::events::BytesStart<'_>, name: &[u8]| -> Option<f32> {
+        for a in e.attributes().flatten() {
+            if a.key.as_ref() == name {
+                return std::str::from_utf8(&a.value).ok()?.parse::<f32>().ok();
+            }
+        }
+        None
+    };
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => match e.name().as_ref() {
+                b"page" => {
+                    let w = attr_f32(e, b"width").unwrap_or(612.0).max(1.0);
+                    let h = attr_f32(e, b"height").unwrap_or(792.0).max(1.0);
+                    cur_page = Some((w, h, Vec::new()));
+                }
+                b"line" => {
+                    let x0 = attr_f32(e, b"xMin").unwrap_or(0.0);
+                    let y0 = attr_f32(e, b"yMin").unwrap_or(0.0);
+                    let x1 = attr_f32(e, b"xMax").unwrap_or(x0);
+                    let y1 = attr_f32(e, b"yMax").unwrap_or(y0);
+                    cur_line = Some((x0, y0, x1, y1, String::new()));
+                    bounds.clear();
+                }
+                b"word" => {
+                    word_x = (
+                        attr_f32(e, b"xMin").unwrap_or(0.),
+                        attr_f32(e, b"xMax").unwrap_or(0.),
+                    );
+                    in_word = true;
+                    cur_word.clear();
+                }
+                _ => {}
+            },
+            Ok(Event::Text(ref e)) if in_word => {
+                if let Ok(t) = e.xml_content() {
+                    cur_word.push_str(&t);
+                }
+            }
+            Ok(Event::GeneralRef(ref e)) if in_word => {
+                if let Ok(Some(ch)) = e.resolve_char_ref() {
+                    cur_word.push(ch);
+                } else if let Ok(name) = e.decode() {
+                    match name.as_ref() {
+                        "amp" => cur_word.push('&'),
+                        "lt" => cur_word.push('<'),
+                        "gt" => cur_word.push('>'),
+                        "quot" => cur_word.push('"'),
+                        "apos" => cur_word.push('\''),
+                        _ => {}
+                    }
+                }
+            }
+            Ok(Event::End(ref e)) => match e.name().as_ref() {
+                b"word" => {
+                    in_word = false;
+                    let w = cur_word.trim();
+                    if !w.is_empty()
+                        && let Some((_, _, _, _, text)) = cur_line.as_mut()
+                        && let Some((pw, _, _)) = cur_page.as_ref()
+                    {
+                        if !text.is_empty() {
+                            text.push(' ');
+                        }
+                        bounds.push((
+                            text.len() as u32,
+                            (word_x.0 / pw).clamp(0., 1.),
+                            (word_x.1 / pw).clamp(0., 1.),
+                        ));
+                        text.push_str(w);
+                    }
+                    cur_word.clear();
+                }
+                b"line" => {
+                    if let (Some((x0, y0, x1, y1, text)), Some((pw, ph, runs))) =
+                        (cur_line.take(), cur_page.as_mut())
+                    {
+                        if !text.is_empty() && x1 > x0 && y1 > y0 {
+                            let h_pt = (y1 - y0).max(4.0);
+                            let size = (h_pt * 0.90).clamp(5.0, 144.0);
+                            runs.push(PdfTextRun {
+                                rect: PdfRect::clamped(
+                                    x0 / *pw,
+                                    (y0 - h_pt * 0.08) / *ph,
+                                    (x1 + 2.0) / *pw,
+                                    (y1 + h_pt * 0.14) / *ph,
+                                ),
+                                text,
+                                size: (size * 2.0).round() / 2.0,
+                                page_w: *pw,
+                                words: std::mem::take(&mut bounds).into_boxed_slice(),
+                            });
+                        }
+                    }
+                }
+                b"page" => {
+                    if let Some((_, _, runs)) = cur_page.take() {
+                        pages.push(runs);
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    pages
+}
+
+pub fn rotate_rect_cw(r: PdfRect, ui_rot: u8) -> PdfRect {
+    match ui_rot % 4 {
+        1 => PdfRect::clamped(1.0 - (r.y + r.h), r.x, 1.0 - r.y, r.x + r.w),
+        2 => PdfRect::clamped(1.0 - (r.x + r.w), 1.0 - (r.y + r.h), 1.0 - r.x, 1.0 - r.y),
+        3 => PdfRect::clamped(r.y, 1.0 - (r.x + r.w), r.y + r.h, 1.0 - r.x),
+        _ => r,
+    }
+}

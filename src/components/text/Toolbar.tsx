@@ -167,6 +167,7 @@ function selectionSize(editor: Editor, base: number) {
 }
 
 function FontSizeControl({ editor, base }: { editor: Editor; base: number }) {
+  const cancel = useRef(false);
   const size = selectionSize(editor, base);
   const [value, setValue] = useState<string>();
   const disabled = editor.isActive("codeBlock") || editor.isActive("code");
@@ -188,14 +189,19 @@ function FontSizeControl({ editor, base }: { editor: Editor; base: number }) {
         onChange={(event) => setValue(event.target.value)}
         onFocus={(event) => event.currentTarget.select()}
         onBlur={() => {
-          const next = points(value?.trim().replace(/pt$/i, "") + "pt");
           setValue(undefined);
+          if (cancel.current) {
+            cancel.current = false;
+            return;
+          }
+          const next = points(value?.trim().replace(/pt$/i, "") + "pt");
           if (next && next !== size) apply(next);
         }}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
             event.preventDefault();
-            setValue(undefined);
+            cancel.current = true;
+            event.currentTarget.blur();
             editor.commands.focus();
           }
           if (event.key === "Enter") {

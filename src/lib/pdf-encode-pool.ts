@@ -1,15 +1,9 @@
-import type { EncodePayload, EncodedImage } from "./pdf-encode";
+import type { EncodePayload, EncodeReply, EncodedImage } from "./pdf-encode";
 
 interface Job {
   payload: EncodePayload;
   resolve: (result: EncodedImage | "fallback" | undefined) => void;
   reject: (error: Error) => void;
-}
-
-interface Result {
-  id: number;
-  result?: EncodedImage | "fallback";
-  error?: string;
 }
 
 export class EncodePool {
@@ -37,7 +31,7 @@ export class EncodePool {
 
   private spawn() {
     const worker = new Worker(new URL("./pdf-encode.worker.ts", import.meta.url), { type: "module" });
-    worker.onmessage = ({ data }: MessageEvent<Result>) => {
+    worker.onmessage = ({ data }: MessageEvent<EncodeReply>) => {
       const job = this.active.get(worker);
       if (!job || job.id !== data.id) return;
       this.active.delete(worker);

@@ -93,8 +93,7 @@ async function renderPages(
   if (start > pageCount) return pages;
   const run = new AbortController();
   const abort = () => run.abort(signal.reason);
-  if (signal.aborted) abort();
-  else signal.addEventListener("abort", abort, { once: true });
+  signal.addEventListener("abort", abort, { once: true });
   let next = start;
   let failed = false;
   let failure: unknown;

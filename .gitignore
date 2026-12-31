@@ -33,3 +33,4 @@ dist-ssr
 .env*
 .lighthouseci/
 /dist-extension/
+/desktop/target/

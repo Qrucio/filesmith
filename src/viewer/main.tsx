@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useState } from "react";
-import { FileText, LoaderCircle } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { withPdf } from "../lib/open-pdf";
 import { handler, incomingPdf } from "./source";
@@ -17,13 +17,22 @@ export function Viewer() {
   const [automatic, setAutomatic] = useState(loading);
 
   const fail = useCallback((reason: unknown) => {
+    setFile(undefined);
+    setOpened(undefined);
     setLoading(false);
     setError(reason instanceof Error ? reason.message : "Couldn’t open this PDF.");
     if (automatic && handler) void handler.abortAndFallbackToNativeHandler().catch(() => {});
   }, [automatic]);
 
   useEffect(() => {
-    if (automatic) incomingPdf().then(setFile, fail);
+    if (!automatic) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void incomingPdf(signal).then(
+      next => { if (!signal.aborted) setFile(next); },
+      reason => { if (!signal.aborted) fail(reason); },
+    );
+    return () => controller.abort();
   }, [automatic, fail]);
 
   useEffect(() => {
@@ -36,7 +45,7 @@ export function Viewer() {
       signal.throwIfAborted();
       setOpened({ pdf, ratio: view.height / view.width });
       await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
-    }, "preview").catch((reason) => {
+    }, "preview", "document").catch((reason) => {
       if (!signal.aborted) fail(reason);
     });
     return () => controller.abort();
@@ -47,7 +56,7 @@ export function Viewer() {
     <main className="reader-start">
       {loading ? <LoaderCircle className="spin" aria-label="Opening PDF" /> : (
         <>
-          <FileText size={32} color="var(--accent)" />
+          <img src="/favicon.svg" width="62" height="62" alt="" />
           <h1>FileSmith PDF Viewer</h1>
           {error && <p role="alert">{error}</p>}
           <label className="reader-open">

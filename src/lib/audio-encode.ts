@@ -27,7 +27,6 @@ export async function encodeAudio(
   }
 
   const label = format.toUpperCase();
-  progress(`Encoding ${label}…`);
   const { buffer, type } = await runWorker<{ buffer: ArrayBuffer; type: string }>(
     new Worker(new URL("./audio-encode.worker.ts", import.meta.url), { type: "module" }),
     input,

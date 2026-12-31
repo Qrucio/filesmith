@@ -1,3 +1,5 @@
+import { button } from "./controls";
+import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from "pdf-lib";
 import { unzipSync } from "fflate";
 import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
@@ -21,7 +23,6 @@ import {
   wrappedPhoto,
 } from "./pdf-fixture";
 
-const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
 async function open(page: Page, buffer: Buffer) {
   await page.goto("/");
@@ -32,7 +33,7 @@ async function open(page: Page, buffer: Buffer) {
 
 async function openExport(page: Page) {
   const drawer = page.locator(".pdf-drawer");
-  if (!(await drawer.evaluate((el) => el.classList.contains("open")).catch(() => false))) {
+  if (!(await drawer.evaluate((el) => el.classList.contains("open")))) {
     await button(page, "Save options").click();
     await expect(drawer).toHaveClass(/open/);
   }
@@ -405,7 +406,6 @@ test("fill and add text inline with repositioning, then verify output by default
   const inlineInput = page.locator(".pdf-inline-textarea");
   await expect(inlineInput).toBeFocused();
   await inlineInput.fill("Reviewed");
-  // Reposition the active inline box via its drag handle.
   const moveHandle = button(page, "Move text box");
   const handleBox = (await moveHandle.boundingBox())!;
   const beforePos = (await inlineInput.boundingBox())!;
@@ -417,7 +417,6 @@ test("fill and add text inline with repositioning, then verify output by default
   expect(afterHandlePos.x).toBeGreaterThan(beforePos.x + 80);
   expect(afterHandlePos.y).toBeGreaterThan(beforePos.y + 80);
   await button(page, "Done editing text").click();
-  // Drag the placed text box directly on the page to move it again.
   const placed = page.getByRole("button", { name: "Edit or move Reviewed" });
   const placedBefore = (await placed.boundingBox())!;
   await page.mouse.move(placedBefore.x + placedBefore.width / 2, placedBefore.y + placedBefore.height / 2);
@@ -460,18 +459,29 @@ test("edit a PDF text run and undo or redo the replacement", async ({ page }) =>
   expect(result.fields?.get("Observer")).toMatchObject([{ value: "Ada" }]);
 });
 
-test("redaction permanently masks pixels and discards the source, fields and links", async ({ page }) => {
-  await open(page, interactivePdf());
-  await expect(page.locator('[data-page="1"] canvas')).toBeAttached();
-  await expect(page.locator('[data-page="1"] .pdf-page-preview')).toHaveCount(0);
+async function redactFirstPage(page: Page, bottom: number) {
   await button(page, "Redact").click();
   const mask = page.getByLabel("Redact page 1", { exact: true });
   await expect(mask).toBeVisible();
   const box = (await mask.boundingBox())!;
   await page.mouse.move(box.x + box.width * 0.04, box.y + box.height * 0.05);
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.15, { steps: 5 });
+  await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * bottom, { steps: 5 });
   await page.mouse.up();
+}
+
+async function expectRedactedPixels(bytes: Uint8Array) {
+  const { data, info: { width, height } } = await sharp(bytes).greyscale().raw().toBuffer({ resolveWithObject: true });
+  const pixel = (y: number) => data[Math.floor(height * y) * width + Math.floor(width * 0.2)];
+  expect(pixel(0.1)).toBeLessThan(15);
+  expect(pixel(0.02)).toBeGreaterThan(235);
+}
+
+test("redaction permanently masks pixels and discards the source, fields and links", async ({ page }) => {
+  await open(page, interactivePdf());
+  await expect(page.locator('[data-page="1"] canvas')).toBeAttached();
+  await expect(page.locator('[data-page="1"] .pdf-page-preview')).toHaveCount(0);
+  await redactFirstPage(page, 0.15);
   await expect(page.locator(".pdf-blackout")).toHaveCount(1);
   await expect(page.locator(".pdf-page-preview")).toHaveCount(0);
   // Returning to Read mode shows the flattened redacted output by default with no selectable text.
@@ -498,13 +508,7 @@ test("redaction permanently masks pixels and discards the source, fields and lin
     const image = images.value[0];
     const read = result.value.readImage(image.objId, image.generation);
     if (!read.ok) throw new Error(read.error);
-    const pixels = await sharp(read.value.data).greyscale().raw().toBuffer();
-    expect(pixels[Math.floor(image.height * 0.1) * image.width + Math.floor(image.width * 0.2)]).toBeLessThan(
-      15,
-    );
-    expect(
-      pixels[Math.floor(image.height * 0.02) * image.width + Math.floor(image.width * 0.2)],
-    ).toBeGreaterThan(235);
+    await expectRedactedPixels(read.value.data);
   } finally {
     result.value.close();
   }
@@ -517,14 +521,7 @@ test("redacting one page leaves other pages, their text, links and forms intact"
   await scroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
   await page.getByLabel("Reviewer", { exact: true }).fill("Grace");
   await scroll.evaluate((el) => (el.scrollTop = 0));
-  await button(page, "Redact").click();
-  const mask = page.getByLabel("Redact page 1", { exact: true });
-  await expect(mask).toBeVisible();
-  const box = (await mask.boundingBox())!;
-  await page.mouse.move(box.x + box.width * 0.04, box.y + box.height * 0.05);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.16, { steps: 5 });
-  await page.mouse.up();
+  await redactFirstPage(page, 0.16);
   await button(page, "Read").click();
   await expect(page.locator('[data-page="1"] .pdf-copy')).toHaveCount(0);
   await page.getByLabel("PDF pages").evaluate((el) => (el.scrollTop = el.scrollHeight));
@@ -535,6 +532,13 @@ test("redacting one page leaves other pages, their text, links and forms intact"
   expect(data.includes(Buffer.from("CONFIDENTIAL"))).toBe(false);
   expect(data.includes(Buffer.from("TOP-SECRET-KEY"))).toBe(false);
   expect(data.includes(Buffer.from("https://example.org/secret"))).toBe(false);
+  const saved = await PDFDocument.load(data);
+  const labels = saved.context.enumerateIndirectObjects().flatMap(([, object]) => {
+    if (!(object instanceof PDFDict)) return [];
+    const alt = object.lookupMaybe(PDFName.of("Alt"), PDFString, PDFHexString);
+    return alt ? [alt.decodeText()] : [];
+  });
+  expect(labels).toEqual(["Public link label"]);
 
   const task = getDocument({
     data: new Uint8Array(data),
@@ -726,6 +730,7 @@ test("fullscreen keeps unified toolbar on auto-hide trigger with editing and exp
   await page.mouse.move(250, 410);
   const toolbar = page.locator(".pdf-chrome");
   await toolbar.dispatchEvent("pointerover", { pointerType: "touch" });
+  await expect(toolbar).toBeHidden();
   await toolbar.dispatchEvent("pointerout", { pointerType: "touch" });
   await expect(toolbar).toBeHidden();
   await page.keyboard.press("Tab");
@@ -765,14 +770,7 @@ test("captures the current PDF page as a PNG snapshot and copies it to the clipb
 
   // Also works in fullscreen viewer mode and captures unbaked redaction/text edits cleanly.
   await open(page, interactivePdf());
-  await button(page, "Redact").click();
-  const mask = page.getByLabel("Redact page 1", { exact: true });
-  await expect(mask).toBeVisible();
-  const box = (await mask.boundingBox())!;
-  await page.mouse.move(box.x + box.width * 0.04, box.y + box.height * 0.05);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.16, { steps: 5 });
-  await page.mouse.up();
+  await redactFirstPage(page, 0.16);
   await expect(page.locator(".pdf-blackout")).toHaveCount(1);
 
   await capture.click();
@@ -788,13 +786,7 @@ test("captures the current PDF page as a PNG snapshot and copies it to the clipb
     const blob = await item.getType("image/png");
     return Array.from(new Uint8Array(await blob.arrayBuffer()));
   });
-  const redactedImage = sharp(Buffer.from(redactedBytes));
-  const redactedMeta = await redactedImage.metadata();
-  const pixels = await redactedImage.greyscale().raw().toBuffer();
-  const w = redactedMeta.width!;
-  const h = redactedMeta.height!;
-  expect(pixels[Math.floor(h * 0.1) * w + Math.floor(w * 0.2)]).toBeLessThan(15);
-  expect(pixels[Math.floor(h * 0.02) * w + Math.floor(w * 0.2)]).toBeGreaterThan(235);
+  await expectRedactedPixels(Buffer.from(redactedBytes));
 });
 
 test("Automatic accepts a new batch scan only after inspection clears it", async ({ page }) => {
@@ -819,4 +811,9 @@ test("Automatic accepts a new batch scan only after inspection clears it", async
   } finally {
     await task.destroy();
   }
+  const limit = page.locator("#limit");
+  await limit.fill("100 MB");
+  await limit.press("Enter");
+  await expect(page.getByText("3 of 4 ready")).toBeVisible();
+  await expect(page.locator(".file-info").filter({ hasText: "signed.pdf" })).toContainText(/signature/i);
 });

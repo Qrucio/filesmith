@@ -48,6 +48,6 @@ export function useOutput(doc: Node, draft: Draft, inspect: boolean): Output {
       return { error: "Couldn’t serialize this document. Try another format." };
     }
   }, [doc, draft, settings.format, inspect]);
-  if (render?.job === job) return { ...result, ...render };
+  if (render?.job === job) return { source: result.source, blob: render.blob, error: render.error };
   return result;
 }

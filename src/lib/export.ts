@@ -50,7 +50,7 @@ async function asPng(blob: Blob) {
   }
 }
 
-async function writeClipboardPng(makePng: () => Blob | Promise<Blob>): Promise<void> {
+export async function copyPng(makePng: () => Blob | Promise<Blob>): Promise<void> {
   if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) {
     throw new Error("Clipboard unavailable. Download the image instead.");
   }
@@ -59,11 +59,7 @@ async function writeClipboardPng(makePng: () => Blob | Promise<Blob>): Promise<v
 }
 
 export async function copyImage(blob: Blob): Promise<void> {
-  return writeClipboardPng(() => asPng(blob));
-}
-
-export async function copyPng(makePng: () => Promise<Blob>): Promise<void> {
-  return writeClipboardPng(makePng);
+  return copyPng(() => asPng(blob));
 }
 
 function uniqueNames() {

@@ -1,9 +1,9 @@
+import { button } from "./controls";
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { unzipSync, strFromU8 } from "fflate";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
-const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const body = (page: Page) => page.getByRole("textbox", { name: "Document body" });
 const source = (page: Page) => page.getByLabel("Raw source");
 
@@ -367,7 +367,7 @@ test("pasted table headers remain separate from the first data row", async ({ pa
   const raw = "Number\tItem\n1\tBook";
   await paste(
     page,
-    raw,
+    "plain fallback",
     "<table><thead><tr><th>Number</th><th>Item</th></tr></thead><tbody><tr><td>1</td><td>Book</td></tr></tbody></table>",
   );
   await button(page, "TXT").click();

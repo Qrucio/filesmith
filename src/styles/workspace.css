@@ -36,7 +36,6 @@
 .view-tools .options button { padding: 0 14px; flex: auto; }
 .preview-progress { display: none; }
 .view-details { color: var(--soft); font: 12px var(--mono); justify-content: space-between; gap: 12px; }
-.pagination { margin: auto; gap: 12px; }
 .stage {
   position: relative; display: grid; place-items: center; grid-template-columns: minmax(0,1fr);
   grid-template-rows: minmax(0,1fr); color: var(--soft); min-height: 0;
@@ -99,7 +98,6 @@
   .lens { opacity: 0; scale: 0.94; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .lens { scale: 1; }
   @starting-style {
     .lens { scale: 1; }
   }
@@ -127,7 +125,7 @@
   .size-meter { opacity: 0; }
 }
 .size-meter i {
-  display: block; height: 100%; background: var(--orange); transform-origin: left;
+  display: block; height: 100%; background: var(--reflection); transform-origin: left;
   transition: transform .22s var(--ease);
 }
 @media (prefers-reduced-motion: reduce) {
@@ -205,7 +203,6 @@
 .limit-unit button[aria-pressed=true] { background: var(--hover); color: var(--ink); }
 .limit input { text-align: left; height: 100%; }
 .limit input::placeholder { color: var(--muted); }
-.size-control .limit:focus-within { border-color: var(--accent); }
 .size-scale { margin-top: 4px; }
 .size-scale small { font-size: 12px; color: var(--soft); }
 .formats button[aria-pressed=true] {
@@ -428,8 +425,6 @@
 :root[data-keyboard="1"] .inspector > .actions {
   position: static;
   border-radius: 0;
-  border-inline: 0;
-  border-bottom: 0;
   box-shadow: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
@@ -457,7 +452,6 @@
   .viewer { padding: 0 16px; }
   .view-tools .options button { font-size: 12px; padding: 0 7px; }
   .view-details { font-size: 10px; }
-  .sizes strong { font-size: 22px; }
   .file-row { gap: 2px; }
   .file-info img, .file-info .audio-tile { width: 44px; }
   .file-info small { font-size: 12px; }
@@ -476,9 +470,6 @@
 @media (max-height: 760px) and (min-width: 761px) {
   .controls { gap: 12px; }
   .actions { padding-block: 8px 12px; gap: 6px; }
-}
-@media (max-width: 460px) {
-  header.multi .brand { display: flex; }
 }
 .presets { padding: 20px; display: flex; flex-direction: column; max-block-size: min(78dvh, 680px); }
 .presets > .line { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
@@ -534,7 +525,6 @@ dialog.lightbox {
   display: flex;
   flex-direction: column;
   overscroll-behavior: none;
-  animation: none;
   transform: scale(1);
   opacity: 1;
   transition: opacity 200ms var(--ease-out), transform 220ms var(--ease-out);

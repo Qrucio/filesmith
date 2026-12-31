@@ -1,0 +1,622 @@
+use crate::engine::*;
+use lopdf::{Document, Object, ObjectId};
+use std::collections::BTreeMap;
+use std::path::Path;
+#[derive(Clone, Debug, Default)]
+pub struct PdfMeta {
+    pub sizes: Vec<(f32, f32)>,
+    pub title: String,
+    pub author: String,
+    pub creator: String,
+    pub producer: String,
+    pub version: String,
+    pub page_size_label: String,
+    pub outline: Vec<(usize, String, u32)>, // (depth, title, 1-indexed page)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchHit {
+    pub page_idx: usize,
+    pub page_num: u32,
+    pub snippet: String,
+    pub run_idx: Option<usize>,
+    pub rect: Option<crate::pdf_text::PdfRect>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchResults {
+    pub hits: Vec<SearchHit>,
+    pub truncated: bool,
+}
+
+pub const MAX_SEARCH_HITS: usize = 500;
+
+pub(crate) fn open(path: &Path) -> Result<Document> {
+    let doc = Document::load(path)?;
+    if doc.is_encrypted() {
+        return Err("This PDF requires a password".into());
+    }
+    Ok(doc)
+}
+
+/// Target edge length for crisp sidebar/quick-scroll previews (matches web app).
+pub const PREVIEW_EDGE: u32 = 384;
+/// Maximum full-resolution page pixel budget (~6 MP, matching web app's canvas limit).
+pub const MAX_PAGE_PIXELS: f64 = 6_000_000.0;
+
+/// Compute a crisp full-resolution render width (in pixels) for a PDF page.
+pub fn target_render_width(ratio: f32, display_w: f32, scale_hint: f32) -> u32 {
+    let r = ratio.clamp(0.25, 4.0) as f64;
+    let desired = (display_w.max(1.0) * scale_hint.max(1.15)) as f64;
+    let max_w = (MAX_PAGE_PIXELS * r).sqrt();
+    (desired.min(max_w).round() as u32).clamp(400, 3200)
+}
+
+/// Bounded parallel renderer count matching available CPU cores.
+pub fn render_workers() -> usize {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    (cores / 2).clamp(2, 4)
+}
+
+fn pdf_box_dims(d: &Document, id: ObjectId, key: &[u8]) -> Option<(f64, f64)> {
+    let num = |o: &Object| {
+        let resolved = d.dereference(o).ok().map(|(_, v)| v).unwrap_or(o);
+        match resolved {
+            Object::Integer(i) => *i as f64,
+            Object::Real(f) => *f as f64,
+            _ => 0.0,
+        }
+    };
+    let box_obj = inherited(d, id, key)?;
+    let resolved = d
+        .dereference(&box_obj)
+        .ok()
+        .map(|(_, v)| v)
+        .unwrap_or(&box_obj);
+    let arr = resolved.as_array().ok()?;
+    if arr.len() != 4 {
+        return None;
+    }
+    let w = (num(&arr[2]) - num(&arr[0])).abs();
+    let h = (num(&arr[3]) - num(&arr[1])).abs();
+    if w > 1.0 && h > 1.0 {
+        Some((w, h))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn pdf_page_rotation(d: &Document, id: ObjectId) -> i64 {
+    inherited(d, id, b"Rotate")
+        .and_then(|v| d.dereference(&v).ok().map(|(_, o)| o.clone()).or(Some(v)))
+        .and_then(|o| o.as_i64().ok())
+        .unwrap_or(0)
+        .rem_euclid(360)
+}
+
+/// Open, validate, and extract page list, aspect ratios, metadata in a single PDF parse.
+pub fn inspect(path: &Path) -> Result<(Vec<(u32, u8)>, Vec<f32>, PdfMeta)> {
+    let doc = open(path)?;
+    let map = doc.get_pages();
+    if map.is_empty() {
+        return Err("No PDF pages".into());
+    }
+    let mut list = Vec::with_capacity(map.len());
+    let mut ratios = Vec::with_capacity(map.len());
+    let mut meta = PdfMeta::default();
+    meta.version = doc.version.clone();
+
+    if let Ok(info_ref) = doc.trailer.get(b"Info").and_then(Object::as_reference) {
+        if let Ok(info) = doc.get_dictionary(info_ref) {
+            if let Ok(v) = info.get(b"Title") {
+                meta.title = decode_pdf_string(v);
+            }
+            if let Ok(v) = info.get(b"Author") {
+                meta.author = decode_pdf_string(v);
+            }
+            if let Ok(v) = info.get(b"Creator") {
+                meta.creator = decode_pdf_string(v);
+            }
+            if let Ok(v) = info.get(b"Producer") {
+                meta.producer = decode_pdf_string(v);
+            }
+        }
+    }
+
+    for (idx, (&n, &id)) in map.iter().enumerate() {
+        let dims =
+            pdf_box_dims(&doc, id, b"CropBox").or_else(|| pdf_box_dims(&doc, id, b"MediaBox"));
+        let mut ratio = 8.5 / 11.0_f32;
+        let mut size = (612., 792.);
+        if let Some((mut w, mut h)) = dims {
+            let rot = pdf_page_rotation(&doc, id);
+            if rot == 90 || rot == 270 {
+                std::mem::swap(&mut w, &mut h);
+            }
+            ratio = (w / h).clamp(0.25, 4.0) as f32;
+            size = (w as f32, h as f32);
+            if idx == 0 {
+                let wi = w / 72.0;
+                let hi = h / 72.0;
+                let name = if (wi - 8.5).abs() < 0.15 && (hi - 11.0).abs() < 0.15 {
+                    "Letter · "
+                } else if (wi - 8.27).abs() < 0.15 && (hi - 11.69).abs() < 0.15 {
+                    "A4 · "
+                } else {
+                    ""
+                };
+                meta.page_size_label = format!("{name}{wi:.1} × {hi:.1} in");
+            }
+        }
+        list.push((n, 0));
+        ratios.push(ratio);
+        meta.sizes.push(size);
+    }
+
+    let page_map: BTreeMap<ObjectId, u32> = map.into_iter().map(|(n, id)| (id, n)).collect();
+    if let Ok(catalog) = doc.catalog() {
+        if let Ok(outlines_ref) = catalog.get(b"Outlines").and_then(Object::as_reference) {
+            if let Ok(outlines) = doc.get_dictionary(outlines_ref) {
+                if let Ok(first) = outlines.get(b"First").and_then(Object::as_reference) {
+                    let mut visited = std::collections::HashSet::new();
+                    walk_outlines(&doc, first, 0, &page_map, &mut meta.outline, &mut visited);
+                }
+            }
+        }
+    }
+    Ok((list, ratios, meta))
+}
+
+#[cfg(test)]
+pub fn pages_with_ratios(path: &Path) -> Result<(Vec<(u32, u8)>, Vec<f32>)> {
+    let (list, ratios, _) = inspect(path)?;
+    Ok((list, ratios))
+}
+
+#[cfg(test)]
+pub fn pages(path: &Path) -> Result<Vec<(u32, u8)>> {
+    Ok(pages_with_ratios(path)?.0)
+}
+
+pub(crate) fn decode_pdf_string(obj: &Object) -> String {
+    match obj {
+        Object::String(bytes, _) => {
+            if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len() >= 4 {
+                let u16s: Vec<u16> = bytes[2..]
+                    .chunks_exact(2)
+                    .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                    .collect();
+                String::from_utf16_lossy(&u16s).trim().to_string()
+            } else {
+                String::from_utf8_lossy(bytes)
+                    .trim_matches('\0')
+                    .trim()
+                    .to_string()
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+fn resolve_dest_page(
+    doc: &Document,
+    dest: &Object,
+    page_map: &BTreeMap<ObjectId, u32>,
+) -> Option<u32> {
+    let obj = match dest {
+        Object::Reference(id) => doc.get_object(*id).ok()?,
+        other => other,
+    };
+    if let Ok(arr) = obj.as_array() {
+        if let Some(first) = arr.first() {
+            if let Ok(pid) = first.as_reference() {
+                return page_map.get(&pid).copied();
+            }
+            if let Ok(idx) = first.as_i64() {
+                return Some((idx + 1).max(1) as u32);
+            }
+        }
+    }
+    None
+}
+
+fn walk_outlines(
+    doc: &Document,
+    mut item_id: ObjectId,
+    depth: usize,
+    page_map: &BTreeMap<ObjectId, u32>,
+    out: &mut Vec<(usize, String, u32)>,
+    visited: &mut std::collections::HashSet<ObjectId>,
+) {
+    if depth > 6 || out.len() >= 200 {
+        return;
+    }
+    for _ in 0..200 {
+        if !visited.insert(item_id) {
+            break;
+        }
+        let Ok(dict) = doc.get_dictionary(item_id) else {
+            break;
+        };
+        let title = dict
+            .get(b"Title")
+            .ok()
+            .map(decode_pdf_string)
+            .unwrap_or_default();
+        let mut target_page = None;
+        if let Ok(dest) = dict.get(b"Dest") {
+            target_page = resolve_dest_page(doc, dest, page_map);
+        } else if let Ok(action) = dict.get(b"A") {
+            let ad = match action {
+                Object::Reference(id) => doc.get_dictionary(*id).ok(),
+                Object::Dictionary(d) => Some(d),
+                _ => None,
+            };
+            if let Some(ad) = ad {
+                if let Ok(dest) = ad.get(b"D") {
+                    target_page = resolve_dest_page(doc, dest, page_map);
+                }
+            }
+        }
+        if !title.is_empty() {
+            out.push((depth, title, target_page.unwrap_or(1)));
+        }
+        if let Ok(first) = dict.get(b"First").and_then(Object::as_reference) {
+            walk_outlines(doc, first, depth + 1, page_map, out, visited);
+        }
+        match dict.get(b"Next").and_then(Object::as_reference) {
+            Ok(next) => item_id = next,
+            Err(_) => break,
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn metadata(path: &Path) -> PdfMeta {
+    inspect(path).map(|(_, _, m)| m).unwrap_or_default()
+}
+
+/// Fast raw PPM (P6) / PGM (P5) decoder to avoid PNG encode/decode overhead on every page.
+fn decode_ppm(bytes: &[u8]) -> Option<image::DynamicImage> {
+    if bytes.len() < 9 || bytes[0] != b'P' {
+        return None;
+    }
+    let kind = bytes[1];
+    if kind != b'6' && kind != b'5' {
+        return None;
+    }
+    let mut i = 2;
+    let mut tokens = [0u32; 3];
+    let mut got = 0;
+    while got < 3 {
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b.is_ascii_whitespace() {
+                i += 1;
+            } else if b == b'#' {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == start {
+            return None;
+        }
+        tokens[got] = std::str::from_utf8(&bytes[start..i]).ok()?.parse().ok()?;
+        got += 1;
+    }
+    if i >= bytes.len() || !bytes[i].is_ascii_whitespace() {
+        return None;
+    }
+    i += 1;
+    let (w, h, maxval) = (tokens[0], tokens[1], tokens[2]);
+    if w == 0 || h == 0 || maxval != 255 {
+        return None;
+    }
+    let pixels = (w as usize).checked_mul(h as usize)?;
+    if kind == b'6' {
+        let need = pixels.checked_mul(3)?;
+        let data = bytes.get(i..i.checked_add(need)?)?;
+        let mut rgba = Vec::with_capacity(pixels.checked_mul(4)?);
+        for rgb in data.chunks_exact(3) {
+            rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+        image::RgbaImage::from_raw(w, h, rgba).map(image::DynamicImage::ImageRgba8)
+    } else {
+        let data = bytes.get(i..i.checked_add(pixels)?)?;
+        let mut rgba = Vec::with_capacity(pixels.checked_mul(4)?);
+        for &g in data {
+            rgba.extend_from_slice(&[g, g, g, 255]);
+        }
+        image::RgbaImage::from_raw(w, h, rgba).map(image::DynamicImage::ImageRgba8)
+    }
+}
+
+pub(crate) fn decode_raster(bytes: Vec<u8>) -> Result<image::DynamicImage> {
+    if let Some(im) = decode_ppm(&bytes) {
+        return Ok(im);
+    }
+    decode_bytes(bytes)
+}
+
+/// Render a PDF page scaled to fit within `size × size` pixels (used for thumbnails).
+pub fn render(path: &Path, (n, r): (u32, u8), size: u32) -> Result<image::DynamicImage> {
+    let bytes = run(command("pdftoppm")
+        .args([
+            "-singlefile",
+            "-cropbox",
+            "-scale-to",
+            &size.to_string(),
+            "-f",
+            &n.to_string(),
+            "-l",
+            &n.to_string(),
+        ])
+        .arg(path))?;
+    Ok(crate::images::rotate(decode_raster(bytes)?, r))
+}
+
+/// Render a PDF page targeting an exact displayed pixel width (post-rotation) via fast raw PPM.
+pub fn render_width(path: &Path, (n, r): (u32, u8), target_w: u32) -> Result<image::DynamicImage> {
+    let target = target_w.clamp(200, 3600).to_string();
+    let (sx, sy) = if r % 2 == 1 {
+        ("-1", target.as_str())
+    } else {
+        (target.as_str(), "-1")
+    };
+    let bytes = run(command("pdftoppm")
+        .args([
+            "-singlefile",
+            "-cropbox",
+            "-scale-to-x",
+            sx,
+            "-scale-to-y",
+            sy,
+            "-f",
+            &n.to_string(),
+            "-l",
+            &n.to_string(),
+        ])
+        .arg(path))?;
+    Ok(crate::images::rotate(decode_raster(bytes)?, r))
+}
+
+pub fn extract_text_pages(path: &Path) -> Vec<String> {
+    let Ok(bytes) = run(command("pdftotext").arg("-layout").arg(path).arg("-")) else {
+        return Vec::new();
+    };
+    let full = String::from_utf8_lossy(&bytes);
+    let mut pages: Vec<String> = full.split('\x0c').map(|s| s.to_string()).collect();
+    if pages.last().is_some_and(|p| p.trim().is_empty()) {
+        pages.pop();
+    }
+    pages
+}
+
+pub(crate) fn fold_with_orig_offsets(text: &str) -> (String, Vec<usize>) {
+    // Fold char-by-char and record the original byte index for every folded byte so Unicode
+    // case-folding expansions (like 'İ' -> "i\u{307}") can never panic when slicing `text`.
+    let mut folded = String::with_capacity(text.len());
+    let mut orig_byte_for_folded = Vec::with_capacity(text.len() + 1);
+    for (bi, ch) in text.char_indices() {
+        for lc in ch.to_lowercase() {
+            let len = lc.len_utf8();
+            for _ in 0..len {
+                orig_byte_for_folded.push(bi);
+            }
+            folded.push(lc);
+        }
+    }
+    orig_byte_for_folded.push(text.len());
+    (folded, orig_byte_for_folded)
+}
+
+fn build_snippet(text: &str, abs_orig: usize, end_orig: usize) -> String {
+    let snip_start = text[..abs_orig]
+        .char_indices()
+        .rev()
+        .nth(24)
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let snip_end = text[end_orig..]
+        .char_indices()
+        .nth(36)
+        .map(|(i, _)| end_orig + i)
+        .unwrap_or(text.len());
+    let start = if snip_start > 0 {
+        text[snip_start..abs_orig]
+            .find(char::is_whitespace)
+            .map_or(snip_start, |n| snip_start + n)
+    } else {
+        0
+    };
+    let end = if snip_end < text.len() {
+        text[end_orig..snip_end]
+            .rfind(char::is_whitespace)
+            .map_or(snip_end, |n| end_orig + n)
+    } else {
+        snip_end
+    };
+    let words = text[start..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "{}{}{}",
+        if start > 0 { "…" } else { "" },
+        words,
+        if end < text.len() { "…" } else { "" }
+    )
+}
+
+fn collect_text_matches(
+    text: &str,
+    q: &str,
+    page_idx: usize,
+    run_idx: Option<usize>,
+    run: Option<&crate::pdf_text::PdfTextRun>,
+    hits: &mut Vec<SearchHit>,
+) -> bool {
+    let (folded, orig_byte_for_folded) = fold_with_orig_offsets(text);
+    let mut start = 0;
+    while let Some(pos) = folded[start..].find(q) {
+        if hits.len() >= MAX_SEARCH_HITS {
+            return true;
+        }
+        let abs_folded = start + pos;
+        let end_folded = (abs_folded + q.len()).min(folded.len());
+        let abs_orig = orig_byte_for_folded.get(abs_folded).copied().unwrap_or(0);
+        let end_orig = orig_byte_for_folded
+            .get(end_folded)
+            .copied()
+            .unwrap_or(text.len());
+        hits.push(SearchHit {
+            page_idx,
+            page_num: page_idx as u32 + 1,
+            snippet: build_snippet(text, abs_orig, end_orig),
+            run_idx,
+            rect: run.map(|r| r.match_rect(abs_orig, end_orig)),
+        });
+        start = end_folded.max(abs_folded + 1);
+    }
+    false
+}
+
+/// Search PDF text runs (preferred, with exact bounding boxes for highlights and scrolling),
+/// falling back to `page_texts` only when a page has no extracted runs and no redact/replace
+/// edits that could otherwise leak obscured snippets.
+pub fn search_document(
+    page_runs: &[Vec<crate::pdf_text::PdfTextRun>],
+    page_texts: &[String],
+    page_order: &[(u32, u8)],
+    query: &str,
+) -> SearchResults {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return SearchResults::default();
+    }
+    let mut hits = Vec::new();
+    for (idx, &(orig_n, _)) in page_order.iter().enumerate() {
+        let page_slot = orig_n.saturating_sub(1) as usize;
+        if let Some(runs) = page_runs.get(page_slot).filter(|r| !r.is_empty()) {
+            for (ri, run) in runs.iter().enumerate() {
+                if collect_text_matches(&run.text, &q, idx, Some(ri), Some(run), &mut hits) {
+                    return SearchResults {
+                        hits,
+                        truncated: true,
+                    };
+                }
+            }
+        } else {
+            if let Some(text) = page_texts.get(page_slot) {
+                if collect_text_matches(text, &q, idx, None, None, &mut hits) {
+                    return SearchResults {
+                        hits,
+                        truncated: true,
+                    };
+                }
+            }
+        }
+    }
+    SearchResults {
+        hits,
+        truncated: false,
+    }
+}
+
+pub(crate) fn inherited(d: &Document, mut id: ObjectId, key: &[u8]) -> Option<Object> {
+    for _ in 0..128 {
+        let page = d.get_dictionary(id).ok()?;
+        if let Ok(value) = page.get(key) {
+            return Some(value.clone());
+        }
+        id = page.get(b"Parent").ok()?.as_reference().ok()?;
+    }
+    None
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ppm_decoder_handles_p6_p5_and_comments() {
+        let p6 = b"P6\n# generated\n2 1\n255\n\xff\x00\x00\x00\xff\x00";
+        let im = decode_ppm(p6).unwrap().into_rgba8();
+        assert_eq!(im.dimensions(), (2, 1));
+        assert_eq!(*im.get_pixel(0, 0), image::Rgba([255, 0, 0, 255]));
+        assert_eq!(*im.get_pixel(1, 0), image::Rgba([0, 255, 0, 255]));
+
+        let p5 = b"P5\n2 1\n255\n\x10\x80";
+        let gim = decode_ppm(p5).unwrap().into_rgba8();
+        assert_eq!(*gim.get_pixel(0, 0), image::Rgba([16, 16, 16, 255]));
+        assert_eq!(*gim.get_pixel(1, 0), image::Rgba([128, 128, 128, 255]));
+    }
+
+    #[test]
+    fn target_render_width_respects_hi_dpi_and_pixel_cap() {
+        let letter_w = target_render_width(8.5 / 11.0, 1660.0, 1.5);
+        assert!(letter_w >= 2000 && letter_w <= 2250, "got {letter_w}");
+        let land_w = target_render_width(16.0 / 9.0, 1660.0, 1.5);
+        assert!(land_w >= 2400 && land_w <= 3200, "got {land_w}");
+    }
+
+    #[test]
+    fn search_bounds_distinguish_repeated_words_and_span_phrases() {
+        let runs = crate::pdf_text::parse_bbox_xml(br#"<page width="100" height="200"><line xMin="5" xMax="90" yMin="10" yMax="20">
+          <word xMin="5" xMax="25">Lake</word><word xMin="30" xMax="45">and</word><word xMin="50" xMax="90">lake</word>
+        </line></page>"#);
+        let result = search_document(&runs, &[], &[(1, 0)], "lake");
+        assert_eq!(result.hits.len(), 2);
+        assert_eq!(result.hits[0].rect.unwrap().x, 0.05);
+        assert_eq!(result.hits[1].rect.unwrap().x, 0.5);
+        let phrase = search_document(&runs, &[], &[(1, 0)], "and lake");
+        let rect = phrase.hits[0].rect.unwrap();
+        assert_eq!(rect.x, 0.3);
+        assert!((rect.w - 0.6).abs() < 0.001);
+    }
+    #[test]
+    fn sample_pdf_viewer_metadata_search() {
+        let sample = resolve_sample("scan-pack.pdf").unwrap();
+        let list = pages(&sample).unwrap();
+        assert!(!list.is_empty());
+
+        let meta = metadata(&sample);
+        assert!(!meta.page_size_label.is_empty());
+
+        let texts = extract_text_pages(&sample);
+        let runs = crate::pdf_text::extract_text_runs(&sample);
+        let hits = search_document(&runs, &texts, &list, "Form");
+        assert!(!hits.hits.is_empty());
+        assert!(hits.hits[0].rect.is_some());
+    }
+    #[test]
+    fn search_document_tracks_truncation_and_unicode_folding() {
+        let mut text = String::new();
+        for _ in 0..MAX_SEARCH_HITS {
+            text.push_str("needle ");
+        }
+        let order = vec![(1, 0)];
+        let exact = search_document(&[], &[text.clone()], &order, "needle");
+        assert_eq!(exact.hits.len(), MAX_SEARCH_HITS);
+        assert!(!exact.truncated);
+
+        text.push_str("needle");
+        let over = search_document(&[], &[text], &order, "needle");
+        assert_eq!(over.hits.len(), MAX_SEARCH_HITS);
+        assert!(over.truncated);
+
+        // Turkish dotted capital I expansion must not panic while slicing snippets.
+        let uni = vec!["İstanbul needle İSTANBUL".to_string()];
+        let uhits = search_document(&[], &uni, &order, "needle");
+        assert_eq!(uhits.hits.len(), 1);
+        assert!(uhits.hits[0].snippet.contains("needle"));
+    }
+}

@@ -1,4 +1,6 @@
+import { button, field } from "./controls";
 import { expect, test, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { unzipSync } from "fflate";
 import sharp from "sharp";
@@ -26,7 +28,7 @@ function recording(rate = 44_100, tones = [220, 440, 880]) {
   return { name: "tones.wav", mimeType: "audio/wav", buffer: Buffer.concat([header, pcm]) };
 }
 
-function checkWav(data: Buffer, expected: number[]) {
+function wavChunks(data: Buffer) {
   expect(data.toString("ascii", 0, 4)).toBe("RIFF");
   expect(data.toString("ascii", 8, 12)).toBe("WAVE");
   const chunks = new Map<string, Buffer>();
@@ -36,8 +38,11 @@ function checkWav(data: Buffer, expected: number[]) {
     chunks.set(data.toString("ascii", i, i + 4), data.subarray(i + 8, i + 8 + size));
     i += 8 + size + (size % 2);
   }
-  const fmt = chunks.get("fmt ")!;
-  const pcm = chunks.get("data")!;
+  return { fmt: chunks.get("fmt ")!, pcm: chunks.get("data")! };
+}
+
+function checkWav(data: Buffer, expected: number[]) {
+  const { fmt, pcm } = wavChunks(data);
   const rate = fmt.readUInt32LE(4);
   const stride = fmt.readUInt16LE(12);
   expect(fmt.readUInt16LE(14)).toBe(16);
@@ -61,12 +66,6 @@ function checkMp3(data: Buffer) {
   expect(data.length - offset).toBeGreaterThan(1000);
 }
 
-const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
-async function field(page: Page, name: string, value: string) {
-  const control = page.getByLabel(name, { exact: true });
-  await control.fill(value);
-  await control.press("Enter");
-}
 async function save(page: Page, label = "Download") {
   await expect(button(page, label)).toBeEnabled();
   const [download] = await Promise.all([page.waitForEvent("download"), button(page, label).click()]);
@@ -105,7 +104,7 @@ test("Auto shrinks WAV to MP3, enforces actual byte limits and keeps in-budget a
   await field(page, "Size limit", "100 B");
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(page.locator(".result .sizes span")).toContainText("265 KB");
-  await expect(page.locator(".result .sizes strong")).toContainText("KB");
+  await expect(page.locator(".result .sizes strong")).toHaveText(/^1[12](?:\.\d+)? KB$/);
   await expect(button(page, "Download")).toBeDisabled();
   await button(page, "WAV").click();
   await expect(page.getByRole("alert")).toContainText("Uncompressed WAV");
@@ -202,7 +201,7 @@ test("waveform selection, duplicate, sample rate, fades and mono are part of the
   await button(page, "WAV").click();
   const wave = page.locator(".wave");
   await expect(wave).toBeVisible();
-  await page.waitForTimeout(250);
+  await wave.hover({ trial: true });
   const rect = (await wave.boundingBox())!;
   await page.mouse.move(rect.x + rect.width * 0.25, rect.y + 30);
   await page.mouse.down();
@@ -230,13 +229,12 @@ test("waveform selection, duplicate, sample rate, fades and mono are part of the
   await page.getByLabel("Sample rate").selectOption("32000");
   await page.locator("#fadeIn").fill("1");
   const { data } = await save(page);
-  const fmt = data.indexOf("fmt ") + 8,
-    pcm = data.indexOf("data") + 8;
-  expect(data.readUInt16LE(fmt + 2)).toBe(1);
-  expect(data.readUInt32LE(fmt + 4)).toBe(32000);
-  expect((data.length - pcm) / 64000).toBeCloseTo(15, 1);
+  const { fmt, pcm } = wavChunks(data);
+  expect(fmt.readUInt16LE(2)).toBe(1);
+  expect(fmt.readUInt32LE(4)).toBe(32000);
+  expect(pcm.length / 64000).toBeCloseTo(15, 1);
   const peak = (start: number) =>
-    Math.max(...Array.from({ length: 160 }, (_, i) => Math.abs(data.readInt16LE(pcm + (start + i) * 2))));
+    Math.max(...Array.from({ length: 160 }, (_, i) => Math.abs(pcm.readInt16LE((start + i) * 2))));
   expect(peak(0)).toBeLessThan(200);
   expect(peak(32000)).toBeGreaterThan(1000);
 });
@@ -320,6 +318,12 @@ test("bitrate slider and sample rate selector update encoded audio", async ({ pa
   await page.getByLabel("Sample rate (kHz)").selectOption("32000");
   const mp3 = await save(page);
   checkMp3(mp3.data);
+  const probe = execFileSync(
+    "ffprobe",
+    ["-v", "error", "-of", "json", "-show_entries", "stream=codec_name,sample_rate,bit_rate", "pipe:0"],
+    { input: mp3.data, encoding: "utf8" },
+  );
+  expect(JSON.parse(probe).streams).toEqual([{ codec_name: "mp3", sample_rate: "32000", bit_rate: "32000" }]);
   await expect(page.locator(".result")).toContainText("32 kbps");
   await expect(page.locator(".result")).toContainText("32 kHz");
 });

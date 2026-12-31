@@ -140,7 +140,7 @@ export async function convertVideo(
 
   const autoResolution = !settings?.height && plan.compress && (!settings?.kbps || !!ceiling);
   const autoFormat = !settings?.format && !settings?.codec;
-  const webmEncoders = video.encoders.filter((c) => c !== "avc");
+  const canUseWebm = video.encoders.some((c) => c !== "avc");
   const editedSourceSize = (file.size * plan.duration) / video.duration;
 
   let best: Attempt | undefined;
@@ -175,33 +175,32 @@ export async function convertVideo(
   let currentPlan = plan;
   let tierIndex = Math.max(0, plan.tiers.indexOf(plan.shortSide));
 
+  function retry() {
+    if (autoResolution && tierIndex + 1 < plan.tiers.length) {
+      currentPlan = videoPlan(video, preferences, file.size, clips, {
+        shortSide: plan.tiers[++tierIndex],
+        format: currentPlan.format,
+      });
+    } else if (autoFormat && currentPlan.format === "mp4" && canUseWebm) {
+      currentPlan = videoPlan(video, preferences, file.size, clips, {
+        shortSide: currentPlan.shortSide,
+        format: "webm",
+      });
+    } else return false;
+    return true;
+  }
+
   try {
     while (true) {
       let attempt: Attempt;
       try {
         attempt = await runAttempt(currentPlan);
       } catch (error) {
-        if (!signal.aborted && ceiling) {
-          if (autoResolution && tierIndex + 1 < plan.tiers.length) {
-            tierIndex++;
-            currentPlan = videoPlan(video, preferences, file.size, clips, {
-              shortSide: plan.tiers[tierIndex],
-              format: currentPlan.format,
-            });
-            if (currentPlan.bitrate < 24000) break;
-            continue;
-          }
-          if (autoFormat && currentPlan.format === "mp4" && webmEncoders.length) {
-            currentPlan = videoPlan(video, preferences, file.size, clips, {
-              shortSide: currentPlan.shortSide,
-              format: "webm",
-            });
-            if (currentPlan.bitrate < 24000) break;
-            continue;
-          }
-          if (best) break;
-        }
-        throw error;
+        if (signal.aborted || !ceiling) throw error;
+        if (retry()) continue;
+        if (!best) throw error;
+        const reason = error instanceof Error ? error.message : "Video export failed.";
+        return finish(best, false, `The smallest export exceeded the limit. Last retry failed: ${reason}`);
       }
 
       if (ceiling) {
@@ -213,23 +212,7 @@ export async function convertVideo(
           return finish(attempt, currentPlan.bpp < 0.032);
         }
         keepBest(attempt);
-        if (autoResolution && tierIndex + 1 < plan.tiers.length) {
-          tierIndex++;
-          currentPlan = videoPlan(video, preferences, file.size, clips, {
-            shortSide: plan.tiers[tierIndex],
-            format: currentPlan.format,
-          });
-          if (currentPlan.bitrate < 24000) break;
-          continue;
-        }
-        if (autoFormat && currentPlan.format === "mp4" && webmEncoders.length) {
-          currentPlan = videoPlan(video, preferences, file.size, clips, {
-            shortSide: currentPlan.shortSide,
-            format: "webm",
-          });
-          if (currentPlan.bitrate < 24000) break;
-          continue;
-        }
+        if (retry()) continue;
         break;
       }
 

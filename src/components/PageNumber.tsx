@@ -1,11 +1,17 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { haptic } from "../lib/haptics";
 
 export function PageNumber({ current, count, jump }: { current: number; count: number; jump: (n: number) => void }) {
   const [draft, setDraft] = useState<string>();
 
+  const cancel = useRef(false);
   function commit() {
+    if (cancel.current) {
+      cancel.current = false;
+      setDraft(undefined);
+      return;
+    }
     if (draft === undefined) return;
     const trimmed = draft.trim();
     const parsed = Number(trimmed);
@@ -45,12 +51,11 @@ export function PageNumber({ current, count, jump }: { current: number; count: n
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               e.stopPropagation();
-              setDraft(undefined);
+              cancel.current = true;
               e.currentTarget.blur();
             } else if (e.key === "Enter") {
               e.preventDefault();
               e.stopPropagation();
-              commit();
               e.currentTarget.blur();
             }
           }}

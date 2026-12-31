@@ -1,3 +1,4 @@
+import { button } from "./controls";
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { unzipSync } from "fflate";
@@ -5,7 +6,6 @@ import sharp from "sharp";
 import { bytes } from "../src/lib/format";
 
 const photo = () => sharp("public/samples/photo-1018.jpg").resize(1024);
-const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 async function save(page: Page, name = "Download") {
   const [file] = await Promise.all([page.waitForEvent("download"), button(page, name).click()]);
   return readFile(await file.path());
@@ -22,7 +22,7 @@ test("Auto shrinks photos from every supported image format at native dimensions
     {
       name: "frame.avif",
       mimeType: "image/avif",
-      buffer: await photo().avif({ quality: 72, speed: 8 }).toBuffer(),
+      buffer: await photo().avif({ quality: 72 }).toBuffer(),
     },
   ];
   await page.locator("input[type=file]").setInputFiles(files);
@@ -488,8 +488,10 @@ test("black previews have clean edges in Compare and Difference", async ({ page 
     for (let y = 0; y < info.height; y++) {
       for (let x = 0; x < info.width; x++) {
         if (mode === "Compare" && Math.abs(x - info.width / 2) < 8) continue;
-        if (x < 3 || y < 3 || x >= info.width - 3 || y >= info.height - 3)
-          brightest = Math.max(brightest, data[(y * info.width + x) * info.channels]);
+        if (x < 3 || y < 3 || x >= info.width - 3 || y >= info.height - 3) {
+          const offset = (y * info.width + x) * info.channels;
+          for (let c = 0; c < info.channels; c++) brightest = Math.max(brightest, data[offset + c]);
+        }
       }
     }
     // A fractional screenshot boundary can include the dark stage (RGB 16).
@@ -597,4 +599,24 @@ test("Auto preserves transparency when enforcing a limit", async ({ page }) => {
   const alpha = await sharp(out).extractChannel("alpha").raw().toBuffer();
   expect(alpha[0]).toBeGreaterThan(120);
   expect(alpha[0]).toBeLessThan(134);
+});
+
+test("pinching back to fit resets the expanded preview and its controls", async ({ page }) => {
+  await page.locator("input[type=file]").setInputFiles("public/samples/photo-1018.jpg");
+  await button(page, "Expand preview").click();
+  const stage = page.locator(".lightbox-stage");
+  await button(page, "Zoom in").click();
+  await expect(page.locator(".lightbox-zoom-pill")).toHaveText("150%");
+  await stage.evaluate((el) => {
+    const touch = (type: string, pointerId: number, clientX: number) =>
+      el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch", pointerId, clientX }));
+    touch("pointerdown", 2, 100);
+    touch("pointerdown", 3, 250);
+    touch("pointermove", 3, 201);
+    touch("pointerup", 3, 201);
+    touch("pointerup", 2, 100);
+  });
+  await expect(page.locator(".lightbox-zoom-pill")).toHaveText("100%");
+  await expect(button(page, "Reset zoom")).toBeDisabled();
+  await expect(page.locator(".lightbox-frame")).toHaveCSS("transform", "none");
 });
