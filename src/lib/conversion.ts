@@ -1,3 +1,4 @@
+import { audioOutputFormat } from "./audio-settings";
 import { fitsCanvas } from "./canvas-limits";
 import { identify } from "./file-type";
 import { extFor, formatLabel, mimeFor } from "./format";
@@ -47,10 +48,15 @@ export function outputFormat(doc: Doc) {
       "mp4"
     );
   if (doc.kind === "pdf") return "pdf";
-  if (doc.kind === "audio") return doc.result?.audio?.format ?? doc.preferences.audioFormat ?? "mp3";
+  if (doc.kind === "audio") return doc.result?.audio?.format ?? audioOutputFormat(doc.preferences, doc.info?.audio?.format);
   return doc.result?.original && doc.info?.sourceFormat
     ? doc.info.sourceFormat
     : (doc.result?.imageFormat ?? settingsFor(doc.preferences, doc.info).format);
+}
+
+export function changedFormat(doc: Doc) {
+  return doc.kind !== "pdf" &&
+    outputFormat(doc) !== (doc.info?.video?.format ?? doc.info?.audio?.format ?? doc.info?.sourceFormat);
 }
 
 export function autoFormatChange(doc: Doc) {
@@ -185,9 +191,9 @@ export async function convert(
     const unchanged = unchangedImage(file, info, prefs);
     if (unchanged) return unchanged;
   }
+  if (kind === "pdf" && info.pdfRestriction) throw new Error(info.pdfRestriction);
   const pdfCompression = !!(prefs.compress || ceiling || prefs.pdfMode);
   if (kind === "pdf" && !pdfCompression && !doc.pdfEdits?.length) {
-    if (info.pdfRestriction) throw new Error(info.pdfRestriction);
     return original;
   }
   // Auto may return any input byte-for-byte, including WebP. Only a
@@ -202,9 +208,8 @@ export async function convert(
         (!maxEdge || maxEdge >= Math.max(width, height));
   if (canKeep && ceiling && file.size <= ceiling) return original;
 
-  let result: Result & { blockedReason?: string };
+  let result: Result;
   if (kind === "pdf") {
-    if (info.pdfRestriction) throw new Error(info.pdfRestriction);
     const { measurePdf } = await import("./pdf");
     signal.throwIfAborted();
     if (doc.pdfEdits?.length) {

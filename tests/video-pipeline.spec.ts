@@ -1,3 +1,4 @@
+import { button } from "./controls";
 import { unzipSync } from "fflate";
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
@@ -44,7 +45,6 @@ function fixture(path: string) {
     path,
   ]);
 }
-const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 async function save(page: Page, name = "Download") {
   await expect(button(page, name)).toBeEnabled({ timeout: 20000 });
   const [download] = await Promise.all([page.waitForEvent("download"), button(page, name).click()]);
@@ -58,8 +58,8 @@ async function save(page: Page, name = "Download") {
   return {
     path,
     name: download.suggestedFilename(),
-    video: probe.streams.find((s: any) => s.codec_type === "video"),
-    audio: probe.streams.find((s: any) => s.codec_type === "audio"),
+    video: probe.streams.find((s: { codec_type: string }) => s.codec_type === "video"),
+    audio: probe.streams.find((s: { codec_type: string }) => s.codec_type === "audio"),
     duration: Number(probe.format.duration),
     size: Number(probe.format.size),
   };
@@ -242,11 +242,28 @@ test("large input takes the streaming path and superseded jobs cannot win", asyn
   await page.locator("input[type=file]").setInputFiles(path);
   await expect(button(page, "Download original")).toBeEnabled();
   await expect(page.locator(".filmstrip img").first()).toBeVisible();
-  // WebKit can finish between polls for the transient progress label.
-  const started = page.waitForEvent("worker");
+  // Keep the first job pending even on machines that finish between UI actions.
+  await page.evaluate(() => {
+    const NativeWorker = Worker;
+    window.Worker = class extends NativeWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        window.Worker = NativeWorker;
+        this.addEventListener("message", (event) => {
+          if (event.data.progress) document.body.dataset.firstJob = "encoding";
+          else event.stopImmediatePropagation();
+        }, true);
+      }
+      override terminate() {
+        document.body.dataset.firstJob = "terminated";
+        super.terminate();
+      }
+    };
+  });
   await button(page, "Compress").click();
-  await started;
+  await expect(page.locator("body")).toHaveAttribute("data-first-job", "encoding");
   await page.getByLabel("Resolution").selectOption("144");
+  await expect(page.locator("body")).toHaveAttribute("data-first-job", "terminated");
   const out = await save(page);
   expect(out.video.height).toBe(144);
   expect(out.audio.codec_name).toBe("aac");
@@ -280,7 +297,11 @@ test("responsive filmstrip scrubs without edits and keeps Space and loop working
   await page.keyboard.press("Space");
   await expect(button(page, "Pause")).toBeVisible();
   await button(page, "Loop").click();
+  await expect(button(page, "Loop")).toHaveAttribute("aria-pressed", "true");
   await track.click({ position: { x: 180, y: 32 } });
+  const video = page.locator(".video-monitor video");
+  await video.evaluate((el: HTMLVideoElement) => { el.currentTime = el.duration - 0.3; });
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => !el.paused && el.currentTime < 2)).toBe(true);
   await expect(button(page, "Pause")).toBeVisible();
   await page.keyboard.press("Space");
   await expect(button(page, "Play")).toBeVisible();
@@ -320,7 +341,7 @@ test("1080p streaming compression decodes a real multi-chunk payload", async ({ 
   expect(out.audio).toBeUndefined();
 });
 
-test("MOV and Matroska tracks convert to VP8 and AAC, audio-only WebM stays audio", async ({
+test("MOV converts to VP8/Opus and Matroska to H.264/AAC, audio-only WebM stays audio", async ({
   page,
 }, testInfo) => {
   const source = testInfo.outputPath("source.mp4");

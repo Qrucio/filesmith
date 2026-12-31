@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { timecode } from "../lib/audio-edits";
 import { bytes, change, formatLabel } from "../lib/format";
-import { autoFormatChange, outputFormat, outputName, sourceLabel } from "../lib/conversion";
+import { autoFormatChange, changedFormat, outputFormat, outputName, sourceLabel } from "../lib/conversion";
 import type { Doc, Preferences } from "../lib/types";
 import { download, safeName, zipFiles } from "../lib/export";
 import { haptic } from "../lib/haptics";
@@ -64,9 +64,6 @@ function ResultSummary({ doc, onChange }: Pick<Props, "doc" | "onChange">) {
         : null);
   const saved = size < file.size;
   const blocked = result.blockedReason;
-  const changedFormat =
-    doc.kind !== "pdf" &&
-    format !== (doc.info?.video?.format ?? doc.info?.audio?.format ?? doc.info?.sourceFormat);
   const reducedDepth =
     doc.kind === "image" && !result.original && !result.originalSamples && (doc.info?.bitDepth ?? 0) > 8;
   return (
@@ -89,7 +86,7 @@ function ResultSummary({ doc, onChange }: Pick<Props, "doc" | "onChange">) {
           <span className="result-state">
             {result.original
               ? "Original kept"
-              : changedFormat
+              : changedFormat(doc)
                 ? `${sourceLabel(doc)} → ${formatLabel(format)}`
                 : "Output size"}
           </span>
@@ -97,7 +94,7 @@ function ResultSummary({ doc, onChange }: Pick<Props, "doc" | "onChange">) {
       </div>
       {saved && !blocked && (
         <div className="size-meter">
-          <i style={{ transform: `scaleX(${Math.min(1, Math.max(0, size / Math.max(1, file.size)))})` }} />
+          <i style={{ transform: `scaleX(${size / file.size})` }} />
         </div>
       )}
       <FormatChange doc={doc} onChange={onChange} />
@@ -315,25 +312,29 @@ interface Props {
   onClose?: () => void;
 }
 
-export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, onRemove, onClose }: Props) {
+function CopyButton({ onCopy, disabled }: { onCopy: Props["onCopy"]; disabled: boolean }) {
   const [copied, setCopied] = useState(false);
-  const copyTimer = useRef<number>(0);
-
   useEffect(() => {
-    window.clearTimeout(copyTimer.current);
-    setCopied(false);
-  }, [doc.id, doc.revision]);
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1300);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
 
-  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+  return (
+    <button
+      className="secondary"
+      title="Copy output image as PNG"
+      data-copied={copied || undefined}
+      onClick={async () => { if (await onCopy()) setCopied(true); }}
+      disabled={disabled}
+    >
+      {copied ? <Check /> : <Copy />}
+      Copy
+    </button>
+  );
+}
 
-  async function handleCopy() {
-    const ok = await onCopy();
-    if (!ok) return;
-    setCopied(true);
-    window.clearTimeout(copyTimer.current);
-    copyTimer.current = window.setTimeout(() => setCopied(false), 1300);
-  }
-
+export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, onRemove, onClose }: Props) {
   return (
     <aside className="inspector">
       <div className="inspector-body">
@@ -427,16 +428,11 @@ export function Instrument({ doc, onChange, onSave, onCopy, onRename, multiple, 
             {doc.result?.original && !doc.result.blockedReason ? "Download original" : "Download"}
           </button>
           {doc.kind === "image" && (
-            <button
-              className="secondary"
-              title="Copy output image as PNG"
-              data-copied={copied || undefined}
-              onClick={() => void handleCopy()}
+            <CopyButton
+              key={`${doc.id}:${doc.revision}`}
+              onCopy={onCopy}
               disabled={!doc.result || !!doc.result.blockedReason}
-            >
-              {copied ? <Check /> : <Copy />}
-              Copy
-            </button>
+            />
           )}
         </div>
       </div>

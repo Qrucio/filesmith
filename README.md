@@ -2,6 +2,37 @@
 
 Filesmith edits and converts text, images, PDFs, audio and video in your browser. Drop a file, paste a screenshot or choose a batch. Compression starts off. Turn on **Compression** for automatic settings or enter a **Size limit**. Use **%** to adjust the limit with a slider. In mixed batches, expand a file type to change its settings. Files stay on your device.
 
+## Native desktop app
+
+FileSmith desktop is a viewer and text editor. Media compression and conversion are available in the browser app.
+
+Drop files or press **Ctrl+O** to select several at once. The **+** menu in the upper right opens files and streams, creates Markdown notes and reopens the last closed tab. The first file opens immediately. A tab strip appears with the second file. Press **?** or **F1** for shortcuts, **F11** for fullscreen and **Esc** to leave.
+
+- **Find a file** with **Ctrl+K**. Type words from the filename or folder, use **↑ / ↓** to select a result and press **Enter** to open it. The search includes open tabs and up to 12 recently closed files from this session. The welcome screen shows the last four.
+- **Switch tabs** with **Ctrl+Tab** or **Ctrl+Shift+Tab**. **Ctrl+1** through **Ctrl+8** select a tab and **Ctrl+9** jumps to the last. Drag a tab or press **Ctrl+Shift+Page Up / Down** to move it.
+- **Close a tab** with a middle-click or press **Ctrl+W** to close the active file. **Ctrl+Shift+T** reopens the last closed file in its previous position.
+
+- **Video and audio** use libmpv. Click the duration to show time remaining. Videos play automatically when opened. Switching tabs preserves an intentional pause. Video controls fade when idle, including while paused. Move the pointer or press **Tab** to bring them back. For finer seeking in a video, drag the playhead upward before moving it left or right. Press **Space** to play or pause, **← / →** to seek five seconds, **↑ / ↓** to change volume and **M** to mute. Use **[ / ]** for speed, **Backspace** to reset it, **, / .** for frame stepping, **0–9** for percentage jumps and **Page Up / Down** for chapters. **L** toggles repeat. Press **Shift+L** at each end of a section in either order to loop it. Press it again to clear the loop. Drop a subtitle file onto a video, cycle subtitles with **J**, change subtitle timing with **Z / X** or cycle audio tracks with **#**.
+- **Streams** open with **Ctrl+U** or **+ → Open stream**. Paste a direct HTTP(S) video, HLS playlist, RTSP or RTMP address. Server support depends on the installed mpv build. Web pages, subscription sign-ins and DRM playback are outside this workflow. FileSmith excludes remote tabs from recently closed files and session history.
+- **BitTorrent** accepts v1 magnet links, local `.torrent` files and direct HTTP(S) links ending in `.torrent`. Connecting makes your IP visible to peers and trackers. FileSmith disables uploads and caches video data temporarily until the tab closes. A private loopback endpoint lets mpv request byte ranges. Playback and seeking depend on available peers. Use the file list to switch between videos in a torrent.
+- **Episodes** appear together when sibling filenames share a series name and episode numbers, such as `Orbit.S01E02.mkv` or `Orbit - 02.mp4`. Press **E** for the episode list and the auto-play switch, **P** for previous and **N** for next. The player carries language choices across episodes. Use **CC** to choose tracks, attach a subtitle file or adjust timing. For automatic matching, put `Orbit - 02.en.srt` alongside `Orbit - 02.mp4` or in a `Subs` or `Subtitles` subfolder.
+- **Music** shows the local title, artist, album and embedded cover. A nearby `cover.jpg` or `folder.jpg` also works. Open one song to start there and queue audio from its folder in the background. The selected album comes first. Disc and track tags determine the order, with natural filename order as a fallback. Open several songs together to play just those tabs in order. The queue skips non-audio files and can be hidden or shuffled. The waveform button switches the timeline to a waveform on demand.
+- **PDFs** open at fit width. Use **Ctrl+F** to find text. Press **Enter** or **Shift+Enter** to move between matches or click the list button to see matching passages. Use **Ctrl+G** to jump to a page, **0 / 1** for fit width or fit page, **+ / −** to zoom, **R** to rotate, and **T** for text reflow. Open the sidebar for thumbnails, outlines and file information.
+- **Images** support wheel and pinch zoom at the pointer. Drag, use the trackpad or press the arrow keys to pan. Hold **Shift** while dragging for finer control. Drag the zoom percentage horizontally to zoom or click it for actual size. Press **0** to fit or **1** for one image pixel per display pixel. Double-click a small image to enlarge it to 200%.
+- **Markdown** opens as editable source. Press **Ctrl+N** to create a note or **Ctrl+Shift+P** to toggle preview. **Split** gives you a live preview beside the source with at least 960 pixels of editor width. Preview shows image descriptions and table rows as text.
+- **Text documents** save manually with **Ctrl+S**. Use **Ctrl+Shift+S** for Save As and **Ctrl+Shift+H** for local version history. Closing edited tabs prompts you to save, review or discard your changes. Word files save as a copy in another format.
+- **Find in text** with **Ctrl+F** and navigate matches with **Enter** and **Shift+Enter**. Text files over 1 MiB open in the indexed read-only viewer with up to 5,000 search results.
+
+Run `npm run desktop` with stable Rust, Cargo, a C compiler and libmpv installed. Linux loads `libmpv.so.2` when you first open audio or video. For eligible H.264 videos starting from the beginning, Linux can show the first frame with the optional system OpenH264 library (`libopenh264.so.8`) while mpv starts. Other platforms need the mpv development library. On Linux, building also needs pkg-config and OpenSSL development headers. Install Poppler GLib for in-process PDF rendering. Poppler utilities provide text selection, search and fallback rendering. FFmpeg provides audio waveforms and fallback image decoding.
+
+On Linux, run `npm run desktop:install` to update the application launcher. **Open With** requests go to the running window. On close or **Ctrl+Q**, FileSmith records file paths, order, active tab, playback positions and PDF reading positions in `$XDG_STATE_HOME/filesmith/session.json` (normally `~/.local/state/filesmith/session.json`). It skips missing files. The active video resumes automatically. Restored audio stays paused until you start playback.
+
+Use `npm run desktop:build` to build in `desktop/target/release` and `cargo test --locked --manifest-path desktop/Cargo.toml` to run native tests. For an offscreen layout check, use `npm run desktop -- --open sample:2 --open sample:4 --settle --size 1060x680 --scale 1 --snap /tmp/filesmith.png`.
+
+### Measuring PDF startup
+
+Run `desktop/bench/pdf-open.sh` after a release build on Linux with KWin Wayland, Xwayland, D-Bus, libX11 and Python 3 installed. Pass a binary path to test a different release. The script runs in a private virtual desktop and measures the time from launching FileSmith to seeing a colored marker on the first page of a copy of the bundled scan. It reports seven runs and the median for a new process and a second open in the running window. These timings include the first preview. Full-resolution rendering and text indexing can finish later. Use `PAGES=2000 RUNS=5 desktop/bench/pdf-open.sh` to test startup with additional blank pages.
+
 ## Writing and editing text
 
 Choose **Text editor**, paste on the home screen or drop a file. New documents default to Markdown. Filesmith accepts UTF-8 TXT, Markdown and HTML files up to 2 MiB and DOCX files up to 20 MiB. Word import keeps text and basic formatting but skips images and page layout. PDF files still open in the PDF editor.
@@ -28,7 +59,7 @@ Choose **Text editor**, paste on the home screen or drop a file. New documents d
 - Edit the output filename before downloading. The archive icon saves a single file as a ZIP. Batch ZIPs include ready files, disambiguate duplicate names and exclude errors. Standard ZIP limits apply (under 4 GiB and up to 65,535 entries).
 - Individual settings override later batch edits. Reset a file to rejoin the batch. **Presets** stores named settings in local browser storage. Large video exports can use temporary browser-private files for preview and download.
 
-Press **?** for shortcuts. Use **L** for the magnifier, hold **Space** for differences, use **↑** and **↓** to switch files and press **Enter** to download. Clipboard copy writes PNG pixels, regardless of export format. Clipboard access requires localhost or HTTPS and browser permission.
+Press **?** for shortcuts. Use **L** for the magnifier, hold **Space** for differences, use **←** and **→** to switch files and press **Enter** to download. Clipboard copy writes PNG pixels, regardless of export format. Clipboard access requires localhost or HTTPS and browser permission.
 
 ## Editing video
 
@@ -53,7 +84,7 @@ npm run dev
 
 `npm run build` type-checks and creates the static site in `dist/`. Serve it at the site root with JavaScript modules, workers and WebAssembly enabled. The PDF.js worker, character maps, fonts, color profiles and codecs are served locally. PDF.js, QPDF and the heavier image codecs load on demand.
 
-Open `/?demo=1&limit=500kb` for a single sample or `/?demo=batch&limit=900kb` for a mixed batch. Run `node scripts/sample-previews.mjs` after replacing the sample assets.
+Open `/?demo=1&limit=500kb` for a single sample or `/?demo=batch&limit=900kb` for a mixed batch. Run `node scripts/sample-previews.mjs` after replacing the sample assets. The video preview requires FFmpeg on PATH.
 
 ## Verification
 
@@ -86,7 +117,7 @@ The byte budget includes PDF structure. A retry reads the original samples again
 
 ## FileSmith PDF Viewer extension
 
-Run `npm run build:viewer` to generate both unpacked extensions. The website build stays separate. The reader uses FileSmith’s PDF pages, thumbnail rail and page counter with fit, zoom and original download controls. Press **S** to show or hide page thumbnails. Click the extension’s toolbar icon to pick a local PDF.
+Run `npm run build:viewer` to generate both unpacked extensions. The website build stays separate. The reader uses FileSmith’s PDF pages, thumbnail rail and page counter with fit, zoom, print and original download controls. Press **S** to show or hide page thumbnails and **Ctrl/Cmd+P** to print all pages. Click the extension’s toolbar icon to pick a local PDF.
 
 - **Chrome 151+** — Open `chrome://extensions`, enable Developer mode, select **Load unpacked** and choose `dist-extension/chrome`. Set Chrome’s PDF preference to open PDFs in Chrome if it currently downloads them. FileSmith handles PDF streams, including embedded documents, and requests the native viewer if opening fails.
 - **Firefox 140+** — Open `about:debugging#/runtime/this-firefox`, select **Load Temporary Add-on** and choose `dist-extension/firefox/manifest.json`. Allow site access for automatic opening. Temporary installs last until Firefox restarts. Permanent installation in standard Firefox requires a signed extension.

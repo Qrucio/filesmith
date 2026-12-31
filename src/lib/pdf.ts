@@ -1,6 +1,5 @@
 import { pdfResources } from "./pdf-resources";
 import { withPdf } from "./open-pdf";
-export { withPdf };
 import type * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { fitsCanvas, rasterDpi } from "./canvas-limits";
 import { runWorker } from "./worker";
@@ -313,14 +312,13 @@ async function processPdf(
   } else {
     if (!pending) progress("Optimizing PDF structure…");
     result = await (pending ?? optimize(file, pages, settings, signal, progress));
-    if (result.blob.size >= file.size && (!settings.ceiling || file.size <= settings.ceiling)) {
-      return {
-        blob: file,
-        original: true,
-        pdfNote: result.pdfMode === "lossless" ? result.pdfNote : undefined,
-        noEligibleImages: result.noEligibleImages,
-      };
-    }
+    const original = {
+      blob: file,
+      original: true,
+      pdfNote: result.pdfMode === "lossless" ? result.pdfNote : undefined,
+      noEligibleImages: result.noEligibleImages,
+    };
+    if (result.blob.size >= file.size && (!settings.ceiling || file.size <= settings.ceiling)) return original;
     if (settings.ceiling && result.blob.size > settings.ceiling) {
       const suggestion =
         settings.pdfMode === "lossless"
@@ -328,16 +326,7 @@ async function processPdf(
           : result.noEligibleImages
             ? "There are no photos to reduce safely. Raise the limit or split the PDF."
             : "Raise the limit or split the PDF.";
-      const best =
-        result.blob.size >= file.size
-          ? {
-              blob: file,
-              original: true,
-              pdfMode: result.pdfMode,
-              noEligibleImages: result.noEligibleImages,
-              pdfNote: result.pdfMode === "lossless" ? result.pdfNote : undefined,
-            }
-          : result;
+      const best = result.blob.size >= file.size ? { ...original, pdfMode: result.pdfMode } : result;
       return { ...best, blockedReason: `This PDF still exceeds the limit. ${suggestion}` };
     }
   }

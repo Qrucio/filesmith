@@ -7,7 +7,6 @@ import type { PageMetrics } from "./PdfPage";
 
 type Urls = Record<number, string>;
 const { constrained, renderers } = pdfResources(navigator);
-const IDLE_RELEASE_MS = 8_000;
 
 function encodePreviewBlob(canvas: HTMLCanvasElement, quality: number) {
   return new Promise<Blob>((resolve, reject) => {
@@ -54,17 +53,20 @@ async function paint(pdf: PDFDocumentProxy, n: number, signal: AbortSignal, near
 
 export function usePagePreviews(
   blob: Blob, count: number, current: number, active: boolean,
-  onMeasure: (n: number, value: PageMetrics) => void, first?: string,
+  onMeasure: (n: number, value: PageMetrics) => void,
+  options: { first?: string; readerHidden?: boolean },
 ) {
+  const { first, readerHidden } = options;
   const [rail, setRail] = useState(() => new Set([1, 2, 3, 4]));
   const [cache, setCache] = useState<{ blob: Blob; urls: Urls }>();
   const schedule = useRef<(pages: number[], center: number) => void>(undefined);
+  const standalone = readerHidden !== undefined;
   const skipFirst = !!first;
 
   useEffect(() => {
     if (count === 1 && skipFirst) return;
-    const controller = new AbortController();
-    const { signal } = controller;
+    let session: AbortController | undefined;
+    let idle: number | undefined;
     const ready = new Map<number, { url: string; pixels: number }>();
     const failed = new Set<number>();
     let cachedPixels = 0;
@@ -73,7 +75,6 @@ export function usePagePreviews(
     let center = 1;
     const measures = new Map<number, PageMetrics>();
     let frame = 0;
-    let idleTimer = 0;
     function publish() {
       frame = 0;
       for (const [n, metrics] of measures) onMeasure(n, metrics);
@@ -81,65 +82,40 @@ export function usePagePreviews(
       setCache({ blob, urls: Object.fromEntries(Array.from(ready, ([n, image]) => [n, image.url])) });
     }
     let pdf: PDFDocumentProxy | undefined;
-    let opening = false;
-    let releaseHandle: (() => void) | undefined;
-
-    const dropDocument = () => {
-      window.clearTimeout(idleTimer);
-      idleTimer = 0;
+    function close() {
+      clearTimeout(idle);
       pdf = undefined;
-      const done = releaseHandle;
-      releaseHandle = undefined;
-      done?.();
-    };
+      session?.abort();
+      session = undefined;
+      busy.clear();
+    }
 
-    const scheduleIdleRelease = () => {
-      window.clearTimeout(idleTimer);
-      idleTimer = window.setTimeout(() => {
-        if (!busy.size && !queue.some((n) => !ready.has(n) && !failed.has(n))) {
-          dropDocument();
-        }
-      }, IDLE_RELEASE_MS);
-    };
-
-    const ensureOpen = () => {
-      if (pdf || opening || signal.aborted) return;
-      opening = true;
-      const finished = new Promise<void>((resolve) => {
-        releaseHandle = resolve;
-      });
-      // Reuse the small-image worker already warmed by inspection. It can
-      // downsample during JPEG decode without affecting full-size pages.
-      void withPdf(blob, signal, async (opened) => {
+    // Keep the bounded image cache across idle periods. Reopen the second
+    // document only on a cache miss, never just because the tab regained focus.
+    function open() {
+      const controller = new AbortController();
+      session = controller;
+      const { signal } = controller;
+      void withPdf(blob, signal, async opened => {
         signal.throwIfAborted();
         pdf = opened;
-        opening = false;
+        const finished = new Promise<void>(resolve =>
+          signal.addEventListener("abort", () => resolve(), { once: true }));
         pump();
         await finished;
-      }, "inspect")
-        .catch(() => {})
-        .finally(() => {
-          opening = false;
-          if (!pdf) releaseHandle = undefined;
-        });
-    };
+      }, "inspect", standalone ? "document" : "shared").catch(() => {
+        if (session === controller) close();
+      });
+    }
 
     // Only reorder pending work on scroll. Canceling in-flight PDF.js tasks
     // on every intersection change used to starve fast scrolling.
     function pump() {
-      if (!queue.some((n) => !ready.has(n) && !busy.has(n) && !failed.has(n))) {
-        if (pdf && !busy.size) {
-          if (ready.size + failed.size >= count - Number(skipFirst)) dropDocument();
-          else scheduleIdleRelease();
-        }
+      if (!session) {
+        if (queue.length) open();
         return;
       }
-      if (!pdf) {
-        ensureOpen();
-        return;
-      }
-      window.clearTimeout(idleTimer);
-      idleTimer = 0;
+      const { signal } = session;
       // Leave room for the first two full-size pages while the viewer opens.
       const lanes = ready.size < 2 ? Math.min(2, renderers) : renderers;
       while (pdf && !signal.aborted && busy.size < lanes && queue.length) {
@@ -171,17 +147,25 @@ export function usePagePreviews(
           if (!signal.aborted) failed.add(n);
           // Full-resolution rendering is independent of optional previews.
         }).finally(() => {
+          // An old session may finish after a hide/show and a new render
+          // of the same page. It must not free the new session's lane.
+          if (signal.aborted) return;
           busy.delete(n);
-          if (!busy.size && ready.size + failed.size >= count - Number(skipFirst)) {
-            // Every preview is done (or failed). Drop the second PDF and its bytes.
-            dropDocument();
-          } else {
-            pump();
-          }
+          pump();
         });
+      }
+      if (!busy.size && !queue.length) {
+        if (ready.size === count - Number(skipFirst)) close();
+        else if (standalone) idle = window.setTimeout(close, 8000);
       }
     }
     schedule.current = (pages, page) => {
+      clearTimeout(idle);
+      if (!pages.length) {
+        queue = [];
+        close();
+        return;
+      }
       center = page;
       // Keep visible pages hot when older previews are evicted.
       for (const n of pages) {
@@ -191,20 +175,23 @@ export function usePagePreviews(
           ready.set(n, image);
         }
       }
-      queue = pages;
+      queue = pages.filter(n => !ready.has(n) && !busy.has(n));
       pump();
     };
     return () => {
       schedule.current = undefined;
       cancelAnimationFrame(frame);
-      controller.abort();
-      dropDocument();
+      close();
       for (const image of ready.values()) URL.revokeObjectURL(image.url);
       ready.clear();
     };
-  }, [blob, count, skipFirst, onMeasure]);
+  }, [blob, count, skipFirst, onMeasure, standalone]);
 
   useEffect(() => {
+    if (readerHidden) {
+      schedule.current?.([], current);
+      return;
+    }
     const pages = new Set([current]);
     if (active) for (const n of rail) pages.add(n);
     const warmAll = active && !constrained && count <= 48 && blob.size <= 32 * 1024 ** 2;
@@ -213,9 +200,9 @@ export function usePagePreviews(
       pages.add(current + i);
       pages.add(current - i);
     }
-    if (first) pages.delete(1);
+    if (first || (standalone && !active)) pages.delete(1);
     schedule.current?.([...pages].filter(n => n >= 1 && n <= count), current);
-  }, [blob, count, current, active, first, rail, onMeasure]);
+  }, [blob, count, current, active, first, rail, onMeasure, standalone, readerHidden]);
 
   // Never expose a cached page from a different revision, even for one frame.
   const urls = cache?.blob === blob ? cache.urls : undefined;

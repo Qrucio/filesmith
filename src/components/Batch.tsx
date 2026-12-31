@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Archive, AudioLines, Check, Film, ChevronRight, Download, File, PinOff, X } from "lucide-react";
-import { outputFormat, outputName, sourceLabel } from "../lib/conversion";
+import { changedFormat, outputFormat, outputName, sourceLabel } from "../lib/conversion";
 import { download, zipFiles } from "../lib/export";
 import { haptic } from "../lib/haptics";
 import { timecode } from "../lib/audio-edits";
@@ -216,9 +216,7 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
                         ? change(d.file.size, outSize)
                         : d.pdfEdits?.length || d.timeline?.past.length
                           ? "Edited"
-                          : d.kind !== "pdf" &&
-                              outputFormat(d) !==
-                                (d.info?.video?.format ?? d.info?.audio?.format ?? d.info?.sourceFormat)
+                          : changedFormat(d)
                             ? "Converted"
                             : "Re-encoded"}
               </span>
@@ -298,7 +296,7 @@ export function Batch({ docs, baseline, updateAll, onSelect, onSave, onRemove, o
           </div>
           {!!pending && (
             <div className="size-meter">
-              <i style={{ transform: `scaleX(${(docs.length - pending) / Math.max(1, docs.length)})` }} />
+              <i style={{ transform: `scaleX(${(docs.length - pending) / docs.length})` }} />
             </div>
           )}
           {input > 0 && (

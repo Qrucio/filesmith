@@ -20,9 +20,10 @@ async function source() {
   return { streamUrl: entry.url, originalUrl: entry.url };
 }
 
-export async function incomingPdf() {
+export async function incomingPdf(signal: AbortSignal) {
   const { streamUrl, originalUrl } = await source();
-  const response = await fetch(streamUrl, { credentials: "include" });
+  signal.throwIfAborted();
+  const response = await fetch(streamUrl, { signal, credentials: "include" });
   if (!response.ok || (!handler && !/^application\/pdf\b/i.test(response.headers.get("content-type") ?? ""))) {
     throw new Error("Couldn’t retrieve this PDF. Try opening a downloaded copy.");
   }

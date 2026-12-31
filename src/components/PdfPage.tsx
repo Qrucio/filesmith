@@ -1,12 +1,15 @@
+import { positioned } from "./pdfGeometry";
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { Check, LoaderCircle, Move, Trash2 } from "lucide-react";
 import { Util, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { takePainting, rememberPaint } from "../lib/pdf-paintings";
 import { canvasScale } from "../lib/canvas-limits";
 import type { PdfEdit, PdfRect } from "../lib/pdf-edits";
 
 export type Mode = "Read" | "Edit text" | "Add text" | "Fill forms" | "Redact";
 export type TextEdit = Extract<PdfEdit, { text: string }>;
-export type Draft = { edit: TextEdit; index?: number; width: number; height: number };
+type Replacement = TextEdit & { type: "replace" };
+export type Draft = { edit: Replacement; index?: number; width: number; height: number };
 export type ActiveText = TextEdit & { index?: number };
 export type PageMetrics = { ratio: number; width: number; height: number };
 type View = ReturnType<PDFPageProxy["getViewport"]>;
@@ -28,10 +31,6 @@ function rect(x1: number, y1: number, x2: number, y2: number): PdfRect {
     y = clamp(Math.min(y1, y2));
   return { x, y, w: clamp(Math.max(x1, x2)) - x, h: clamp(Math.max(y1, y2)) - y };
 }
-function positioned(r: PdfRect): CSSProperties {
-  return { left: r.x * 100 + "%", top: r.y * 100 + "%", width: r.w * 100 + "%", height: r.h * 100 + "%" };
-}
-
 // PDF.js reports widget rectangles in page coordinates. Use the same viewport
 // transformation as the rendered page so CropBox offsets and rotation agree.
 async function getFields(page: PDFPageProxy, view: View) {
@@ -64,7 +63,7 @@ async function getFields(page: PDFPageProxy, view: View) {
 
 // Remounting a nearby page after a scroll should not re-extract its text.
 // Keep the cache tied to this document and bound dense pages separately.
-const textCache = new WeakMap<PDFDocumentProxy, Map<number, TextEdit[]>>();
+const textCache = new WeakMap<PDFDocumentProxy, Map<number, Replacement[]>>();
 
 async function getRuns(pdf: PDFDocumentProxy, page: PDFPageProxy, view: View) {
   let cache = textCache.get(pdf);
@@ -75,7 +74,7 @@ async function getRuns(pdf: PDFDocumentProxy, page: PDFPageProxy, view: View) {
   const cached = cache.get(page.pageNumber);
   if (cached) return cached;
   const { items, styles } = await page.getTextContent();
-  const runs: TextEdit[] = [];
+  const runs: Replacement[] = [];
   for (const item of items) {
     if (!("str" in item) || !item.str.trim() || !item.width) continue;
     const style = styles[item.fontName];
@@ -185,14 +184,11 @@ function DraggableText({
     origY: number;
     pageW: number;
     pageH: number;
-    moved: boolean;
+    position?: { x: number; y: number };
   } | null>(null);
-  const pos = dragPos ?? edit;
+
   const style: CSSProperties = {
-    left: pos.x * 100 + "%",
-    top: pos.y * 100 + "%",
-    width: edit.w * 100 + "%",
-    height: edit.h * 100 + "%",
+    ...positioned({ ...edit, ...dragPos }),
     color: edit.color,
     fontSize: (edit.size * width) / viewWidth,
     background: "transparent",
@@ -218,7 +214,6 @@ function DraggableText({
           origY: edit.y,
           pageW: pageRect.width,
           pageH: pageRect.height,
-          moved: false,
         };
       }}
       onPointerMove={(e) => {
@@ -226,27 +221,22 @@ function DraggableText({
         if (!state || e.pointerId !== state.pointerId) return;
         const dx = e.clientX - state.startX;
         const dy = e.clientY - state.startY;
-        if (!state.moved && Math.hypot(dx, dy) < 4) return;
-        state.moved = true;
+        if (!state.position && Math.hypot(dx, dy) < 4) return;
         const maxX = Math.max(0, 1 - edit.w);
         const maxY = Math.max(0, 1 - edit.h);
-        setDragPos({
+        state.position = {
           x: Math.max(0, Math.min(maxX, state.origX + dx / state.pageW)),
           y: Math.max(0, Math.min(maxY, state.origY + dy / state.pageH)),
-        });
+        };
+        setDragPos(state.position);
       }}
       onPointerUp={(e) => {
         const state = drag.current;
         if (!state || e.pointerId !== state.pointerId) return;
         drag.current = null;
-        if (state.moved && dragPos) {
-          const { x, y } = dragPos;
-          setDragPos(undefined);
-          onMove(x, y);
-        } else {
-          setDragPos(undefined);
-          onActivate();
-        }
+        setDragPos(undefined);
+        if (state.position) onMove(state.position.x, state.position.y);
+        else onActivate();
       }}
       onPointerCancel={() => {
         drag.current = null;
@@ -465,30 +455,6 @@ interface Props {
   onMeasure: (n: number, metrics: PageMetrics) => void;
 }
 
-// Retain only finished, detached page paintings. The document proxy scopes
-// them to a single revision, including when switching to redacted output.
-const paintings = new WeakMap<PDFDocumentProxy, Map<number, HTMLCanvasElement>>();
-
-function rememberPaint(pdf: PDFDocumentProxy, number: number, canvas: HTMLCanvasElement) {
-  canvas.remove();
-  let cache = paintings.get(pdf);
-  if (!cache) {
-    cache = new Map();
-    paintings.set(pdf, cache);
-  }
-  cache.delete(number);
-  cache.set(number, canvas);
-  let pixels = 0;
-  for (const item of cache.values()) pixels += item.width * item.height;
-  const limit = innerWidth <= 760 ? 4_000_000 : 12_000_000;
-  for (const [key, item] of cache) {
-    if (cache.size <= 4 && pixels <= limit) break;
-    cache.delete(key);
-    pixels -= item.width * item.height;
-    item.width = item.height = 0;
-  }
-}
-
 export function PdfPage({
   pdf,
   number,
@@ -509,18 +475,18 @@ export function PdfPage({
   const layer = useRef<HTMLDivElement>(null);
   const [pageState, setPageState] = useState<{ pdf: PDFDocumentProxy; page: PDFPageProxy }>();
   const [fieldsState, setFieldsState] = useState<{ page: PDFPageProxy; list: Field[] }>();
-  const [runsState, setRunsState] = useState<{ page: PDFPageProxy; list: TextEdit[] }>();
+  const [runsState, setRunsState] = useState<{ page: PDFPageProxy; list: Replacement[] }>();
   const [errorPdf, setErrorPdf] = useState<PDFDocumentProxy>();
-  const [annotationErrorPage, setAnnotationErrorPage] = useState<PDFPageProxy>();
-  const [draw, setDraw] = useState<PdfRect>();
-  const origin = useRef<{ x: number; y: number } | null>(null);
+  const [fieldError, setFieldError] = useState<PDFPageProxy>();
+  const [textError, setTextError] = useState<PDFPageProxy>();
+
   const [loadedPage, setLoadedPage] = useState<PDFPageProxy>();
 
   const page = pageState?.pdf === pdf ? pageState.page : undefined;
   const fields = page && fieldsState?.page === page ? fieldsState.list : undefined;
   const runs = page && runsState?.page === page ? runsState.list : undefined;
   const error = errorPdf === pdf;
-  const annotationError = !!page && annotationErrorPage === page;
+  const annotationError = !!page && (mode === "Fill forms" ? !fields && fieldError === page : !runs && textError === page);
   const loaded = !!page && loadedPage === page;
 
   useEffect(() => {
@@ -559,13 +525,10 @@ export function PdfPage({
     const viewport = page.getViewport({ scale });
     const w = Math.max(1, Math.round(viewport.width));
     const h = Math.max(1, Math.round(viewport.height));
-    const cache = paintings.get(pdf);
-    const cached = cache?.get(number);
-    cache?.delete(number);
-    const reuse = cached && cached.width === w && cached.height === h;
-    const canvas = reuse ? cached : document.createElement("canvas");
+    const cached = takePainting(pdf, number, w, h);
+    const canvas = cached ?? document.createElement("canvas");
     let task: ReturnType<PDFPageProxy["render"]> | undefined;
-    if (!reuse) {
+    if (!cached) {
       canvas.width = w;
       canvas.height = h;
       task = page.render({ canvas, viewport, background: "#fff" });
@@ -574,11 +537,9 @@ export function PdfPage({
     (task?.promise ?? Promise.resolve())
       .then(() => {
         if (disposed) return;
-        const previous = target.firstElementChild as HTMLCanvasElement | null;
+        const previous = target.firstElementChild;
         target.replaceChildren(canvas);
-        if (previous && previous !== canvas && previous.tagName === "CANVAS") {
-          previous.width = previous.height = 0;
-        }
+        if (previous instanceof HTMLCanvasElement && previous !== canvas) previous.width = previous.height = 0;
         setLoadedPage(page);
       })
       .catch(() => {
@@ -589,7 +550,12 @@ export function PdfPage({
       if (!target.isConnected && canvas.parentNode === target) rememberPaint(pdf, number, canvas);
       else {
         task?.cancel();
-        if (!target.isConnected) canvas.width = canvas.height = 0;
+        // Keep the displayed canvas until its replacement is ready during zoom.
+        if (canvas.parentNode !== target) canvas.width = canvas.height = 0;
+        if (!target.isConnected) {
+          const previous = target.firstElementChild;
+          if (previous instanceof HTMLCanvasElement) previous.width = previous.height = 0;
+        }
       }
     };
   }, [pdf, page, number, rasterWidth]);
@@ -604,7 +570,7 @@ export function PdfPage({
         if (!disposed) setFieldsState({ page, list });
       })
       .catch(() => {
-        if (!disposed) setAnnotationErrorPage(page);
+        if (!disposed) setFieldError(page);
       });
     return () => {
       disposed = true;
@@ -619,7 +585,7 @@ export function PdfPage({
         if (!disposed) setRunsState({ page, list });
       })
       .catch(() => {
-        if (!disposed) setAnnotationErrorPage(page);
+        if (!disposed) setTextError(page);
       });
     return () => {
       disposed = true;
@@ -634,15 +600,6 @@ export function PdfPage({
     (e): e is Extract<PdfEdit, { type: "replace" | "redact" }> =>
       e.type === "replace" || e.type === "redact",
   );
-  function point(e: PointerEvent<HTMLDivElement>) {
-    const box = e.currentTarget.getBoundingClientRect();
-    return { x: clamp((e.clientX - box.left) / box.width), y: clamp((e.clientY - box.top) / box.height) };
-  }
-  function selection(e: PointerEvent<HTMLDivElement>) {
-    const start = origin.current!;
-    const last = point(e);
-    return rect(start.x, start.y, last.x, last.y);
-  }
   const empty =
     mode === "Edit text" ? runs?.length === 0 : mode === "Fill forms" ? fields?.length === 0 : false;
   const pageActiveText = activeText?.page === number ? activeText : undefined;
@@ -733,7 +690,7 @@ export function PdfPage({
                 key={index}
                 className="pdf-written pdf-run"
                 style={style}
-                onClick={() => open({ edit: e, index, width: view.width, height: view.height })}
+                onClick={() => open({ edit: { ...e, type: "replace" }, index, width: view.width, height: view.height })}
                 aria-label={"Edit " + e.text}
               >
                 {e.text}
@@ -799,32 +756,12 @@ export function PdfPage({
             (e, i) => e.type === "redact" && <span key={i} className="pdf-blackout" style={positioned(e)} />,
           )}
           {mode === "Redact" && (
-            <div
-              className="pdf-mask"
-              aria-label={"Redact page " + number}
-              onPointerDown={(e) => {
-                if (e.button !== 0 || !e.isPrimary) return;
-                e.currentTarget.setPointerCapture(e.pointerId);
-                origin.current = point(e);
-              }}
-              onPointerMove={(e) => {
-                if (origin.current && e.isPrimary) setDraw(selection(e));
-              }}
-              onPointerUp={(e) => {
-                if (!origin.current || !e.isPrimary) return;
-                const box = selection(e);
-                origin.current = null;
-                setDraw(undefined);
-                if (box.w * width >= 2 && (box.h * width * view.height) / view.width >= 2)
-                  commit({ type: "redact", page: number, ...box });
-              }}
-              onLostPointerCapture={() => {
-                origin.current = null;
-                setDraw(undefined);
-              }}
-            >
-              {draw && <span className="pdf-blackout drawing" style={positioned(draw)} />}
-            </div>
+            <RedactionMask
+              number={number}
+              width={width}
+              height={width * view.height / view.width}
+              onDraw={(box) => commit({ type: "redact", page: number, ...box })}
+            />
           )}
           {(empty || annotationError) && (mode === "Edit text" || mode === "Fill forms") && (
             <p className="pdf-page-note">
@@ -838,5 +775,51 @@ export function PdfPage({
         </>
       )}
     </>
+  );
+}
+
+function RedactionMask({ number, width, height, onDraw }: {
+  number: number;
+  width: number;
+  height: number;
+  onDraw: (box: PdfRect) => void;
+}) {
+  const [draw, setDraw] = useState<PdfRect>();
+  const origin = useRef<{ x: number; y: number } | null>(null);
+  function point(e: PointerEvent<HTMLDivElement>) {
+    const box = e.currentTarget.getBoundingClientRect();
+    return { x: clamp((e.clientX - box.left) / box.width), y: clamp((e.clientY - box.top) / box.height) };
+  }
+  function selection(e: PointerEvent<HTMLDivElement>) {
+    const start = origin.current!;
+    const last = point(e);
+    return rect(start.x, start.y, last.x, last.y);
+  }
+  return (
+    <div
+      className="pdf-mask"
+      aria-label={"Redact page " + number}
+      onPointerDown={(e) => {
+        if (e.button !== 0 || !e.isPrimary) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        origin.current = point(e);
+      }}
+      onPointerMove={(e) => {
+        if (origin.current && e.isPrimary) setDraw(selection(e));
+      }}
+      onPointerUp={(e) => {
+        if (!origin.current || !e.isPrimary) return;
+        const box = selection(e);
+        origin.current = null;
+        setDraw(undefined);
+        if (box.w * width >= 2 && box.h * height >= 2) onDraw(box);
+      }}
+      onLostPointerCapture={() => {
+        origin.current = null;
+        setDraw(undefined);
+      }}
+    >
+      {draw && <span className="pdf-blackout drawing" style={positioned(draw)} />}
+    </div>
   );
 }

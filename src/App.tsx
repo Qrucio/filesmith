@@ -202,11 +202,12 @@ export default function App() {
     if (!params.has("demo")) return;
     const controller = new AbortController();
     const names = ["fjord-export.png", "ridge-clip.mp4", "afterglow.flac", "scan-pack.pdf"];
+    const limit = parseSize(params.get("limit") ?? "");
     const timer = window.setTimeout(
       () =>
         loadDemo(
           params.get("demo") === "batch" ? names : names.slice(0, 1),
-          { ceiling: parseSize(params.get("limit") ?? "") },
+          limit ? { ceiling: limit } : undefined,
           controller.signal,
         ),
       0,
@@ -313,7 +314,7 @@ export default function App() {
       if (text.open) return;
       if (
         target instanceof HTMLElement &&
-        target.closest("input:not([type=range]), textarea, select, [contenteditable], [role=slider]")
+        target.closest("input, textarea, select, [contenteditable], [role=slider]")
       )
         return;
       const single = active && !batch;
@@ -425,7 +426,7 @@ export default function App() {
   function toggleLight() {
     const theme = light ? "dark" : "light";
     document.documentElement.dataset.theme = theme;
-    const themeColor = theme === "light" ? "#f6f6f5" : "#111214";
+    const themeColor = theme === "light" ? "#fff8ef" : "#07080f";
     document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
       meta.setAttribute("content", themeColor);
     });

@@ -1,3 +1,4 @@
+import { button, field } from "./controls";
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { unzipSync } from "fflate";
@@ -5,12 +6,6 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import sharp from "sharp";
 
 const samples = "public/samples/";
-const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
-const field = async (page: Page, name: string, value: string) => {
-  const input = page.getByLabel(name, { exact: true });
-  await input.fill(value);
-  await input.press("Enter");
-};
 async function save(page: Page, label = "Download", timeout?: number) {
   await expect(button(page, label)).toBeEnabled({ timeout });
   const [download] = await Promise.all([
@@ -58,6 +53,9 @@ test("landing page, help, comparison, native resolution and a real limit", async
   await button(page, "Compare").click();
   const slider = page.getByRole("slider", { name: "Compare original with output" });
   await slider.press("Home");
+  await expect(slider).toHaveValue("0");
+  await button(page, "Output").click();
+  await button(page, "Compare").click();
   await expect(slider).toHaveValue("0");
   await button(page, "JPEG").click();
   await field(page, "Size limit", "500 KB");
@@ -136,9 +134,18 @@ test("manual conversion, rename, metadata, preset reuse and clipboard", async ({
   await button(page, "Save preset").click();
   await page.keyboard.press("Escape");
   await button(page, "Close file").click();
+  await page.evaluate(() => {
+    const key = "filesmith.presets.v1";
+    const saved = JSON.parse(localStorage.getItem(key)!);
+    localStorage.setItem(key, JSON.stringify([null, ...saved, {
+      name: "Mixed", settings: { quality: 0.7, pdfMode: "smart" },
+    }]));
+  });
   await page.reload();
   await input.setInputFiles(file);
   await button(page, "Presets").click();
+  await expect(page.locator(".saved").filter({ hasText: "Mixed" })).toContainText("70% quality");
+  await expect(page.locator(".saved").filter({ hasText: "Mixed" })).not.toContainText("PDF quality");
   await page.getByText("Small web image").click();
   await expect(button(page, "Download")).toBeEnabled();
   await page.getByTitle("Rename output").click();
@@ -241,8 +248,16 @@ test("mobile layout, pasted files, rapid edits, cancellation and a new session",
   expect(metadata.format).toBe("jpeg");
   expect(metadata.width).toBe(600);
   await fits();
+  // Hold the codec download so even a fast machine closes during a live job.
+  const codec = "**/avif_enc-*.wasm";
+  await page.route(codec, () => {});
+  const loading = page.waitForRequest(codec);
+  const started = page.waitForEvent("worker", (worker) => worker.url().includes("image.worker"));
   await button(page, "AVIF").click();
+  const [worker] = await Promise.all([started, loading]);
   await button(page, "Close file").click();
+  await expect.poll(() => page.workers().includes(worker)).toBe(false);
+  await page.unroute(codec);
   await button(page, "Try a batch").click();
   await expect(page.getByText("4 of 4 ready")).toBeVisible();
   await fits();
@@ -266,6 +281,9 @@ test("pinned batch tab, scrolling, keyboard selection and adjacent tab close", a
   const last = button(page, files[6].name);
   await expect(last).toHaveAttribute("aria-current", "page");
   await expect(last).toBeInViewport({ ratio: 0.95 });
+  await button(page, "Adjust by percentage").click();
+  await page.getByRole("slider", { name: "Target size" }).press("ArrowLeft");
+  await expect(last).toHaveAttribute("aria-current", "page");
   await last.press("ArrowLeft");
   await expect(button(page, files[5].name)).toBeFocused();
   await button(page, "Close " + files[5].name).click();

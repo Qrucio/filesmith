@@ -203,7 +203,7 @@ export function repeatedPhoto() {
 export function partialRedactionPdf() {
   const fonts = "<< /Font << /F1 7 0 R >> >>";
   return assemble([
-    "<< /Type /Catalog /Pages 2 0 R /AcroForm 13 0 R >>",
+    "<< /Type /Catalog /Pages 2 0 R /AcroForm 13 0 R /StructTreeRoot 16 0 R >>",
     "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
     `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R
       /Resources << /Font << /F1 7 0 R >> /XObject << /Photo 8 0 R >> >>
@@ -218,8 +218,8 @@ export function partialRedactionPdf() {
       photo.toString("latin1"),
       "/Type /XObject /Subtype /Image /Width 3200 /Height 2133 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
     ),
-    "<< /Type /Annot /Subtype /Link /Rect [54 690 280 725] /Border [0 0 0] /A << /S /URI /URI (https://example.org/secret) >> >>",
-    "<< /Type /Annot /Subtype /Link /Rect [54 214 160 231] /Border [0 0 0] /A << /S /URI /URI (https://example.org/public) >> >>",
+    "<< /Type /Annot /Subtype /Link /StructParent 7 /Rect [54 690 280 725] /Border [0 0 0] /A << /S /URI /URI (https://example.org/secret) >> >>",
+    "<< /Type /Annot /Subtype /Link /StructParent 8 /Rect [54 214 160 231] /Border [0 0 0] /A << /S /URI /URI (https://example.org/public) >> >>",
     `<< /Type /Annot /Subtype /Widget /FT /Tx /T (SecretKey) /V (TOP-SECRET-KEY) /F 4 /Rect [130 270 400 296]
       /P 3 0 R /AP << /N 14 0 R >> >>`,
     `<< /Type /Annot /Subtype /Widget /FT /Tx /T (Reviewer) /V (Ada) /F 4 /Rect [130 270 400 296]
@@ -233,6 +233,9 @@ export function partialRedactionPdf() {
       "0.95 g 0 0 270 26 re f 0 g BT /F1 14 Tf 8 8 Td (Ada) Tj ET",
       `/Type /XObject /Subtype /Form /BBox [0 0 270 26] /Resources ${fonts}`,
     ),
+    "<< /Type /StructTreeRoot /K [17 0 R 18 0 R] /ParentTree << /Nums [7 17 0 R 8 18 0 R] >> >>",
+    "<< /Type /StructElem /P 16 0 R /S /Link /Pg 3 0 R /Alt (PRIVATE LINK LABEL) /K << /Type /OBJR /Obj 9 0 R >> >>",
+    "<< /Type /StructElem /P 16 0 R /S /Link /Pg 4 0 R /Alt (Public link label) /K << /Type /OBJR /Obj 10 0 R >> >>",
   ]);
 }
 

@@ -4,8 +4,8 @@ import type { Doc } from "../lib/types";
 import { outputFormat, sourceLabel } from "../lib/conversion";
 import { formatLabel } from "../lib/format";
 import { haptic } from "../lib/haptics";
-import { clampPanOffsets, computeZoomAt, MAX_ZOOM, MIN_ZOOM, type ZoomTransform } from "../lib/imageZoom";
-import { ImageLightbox, type LightboxMode } from "./ImageLightbox";
+import { useImageZoom } from "../lib/imageZoom";
+import { ImageLightbox } from "./ImageLightbox";
 
 interface Props {
   doc: Doc;
@@ -17,17 +17,18 @@ interface Props {
 function useUrl(blob?: Blob) {
   const [entry, setEntry] = useState<{ blob: Blob; url: string }>();
   useLayoutEffect(() => {
-    if (!blob) {
-      setEntry(undefined);
-      return;
-    }
-    const next = URL.createObjectURL(blob);
-    queueMicrotask(() => setEntry({ blob, url: next }));
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    let active = true;
+    queueMicrotask(() => {
+      if (active) setEntry({ blob, url });
+    });
     return () => {
-      window.setTimeout(() => URL.revokeObjectURL(next), 1000);
+      active = false;
+      URL.revokeObjectURL(url);
     };
   }, [blob]);
-  return blob ? entry?.url : undefined;
+  return entry?.blob === blob ? entry?.url : undefined;
 }
 
 const modes = ["Output", "Compare", "Difference"] as const;
@@ -37,13 +38,10 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
   const [mode, setMode] = useState<ViewMode>("Output");
   const [peeking, setPeeking] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [zoomPct, setZoomPct] = useState(100);
   const [panning, setPanning] = useState(false);
-  const [box, setBox] = useState({ w: 0, h: 0 });
   const [loaded, setLoaded] = useState(0);
   const [lastOutput, setLastOutput] = useState<Blob>();
   const touchMode = useRef(false);
-  const splitZone = useRef<"center" | "min" | "max" | null>("center");
   const tapState = useRef<{
     id: number;
     x: number;
@@ -51,64 +49,31 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
     baseX: number;
     baseY: number;
     moved: boolean;
-    wasPeeking: boolean;
   } | null>(null);
-  const txRef = useRef<ZoomTransform>({ scale: 1, x: 0, y: 0 });
   const suppressClick = useRef(false);
   const peekTimer = useRef(0);
-  const stage = useRef<HTMLDivElement>(null);
-  const frameRef = useRef<HTMLDivElement>(null);
   const source = useRef<HTMLImageElement>(null);
   const output = useRef<HTMLImageElement>(null);
-  const outputLayer = useRef<HTMLDivElement>(null);
-  const splitLine = useRef<HTMLDivElement>(null);
-  const leftBadge = useRef<HTMLSpanElement>(null);
-  const rightBadge = useRef<HTMLSpanElement>(null);
   const lens = useRef<HTMLCanvasElement>(null);
-  const splitValue = useRef(50);
+  const [split, setSplit] = useState(50);
   const pointerValue = useRef({ x: 0.5, y: 0.5 });
-  const wipeRaf = useRef(0);
   const loupeRaf = useRef(0);
   const { result, info } = doc;
-  const frame = info;
 
-  useLayoutEffect(() => {
-    if (doc.error || result?.original) setLastOutput(undefined);
-    else if (result?.blob) setLastOutput(result.blob);
-  }, [doc.error, result]);
-
-  const activeAfterBlob = result ? (result.original ? undefined : result.blob) : doc.error ? undefined : lastOutput;
+  const activeAfterBlob = doc.error || result?.original ? undefined : result?.blob ?? lastOutput;
+  if (activeAfterBlob !== lastOutput) setLastOutput(activeAfterBlob);
   const before = useUrl(info ? doc.file : undefined);
   const after = useUrl(activeAfterBlob);
   const current = after ? (diff ? "Difference" : mode) : "Output";
   const compare = current === "Compare";
   const magnify = loupe && !!after && current !== "Difference";
+  const { stage, frameRef, txRef, zoomPct, width, height, scale, clampOffsets, applyTransform } =
+    useImageZoom(info, { disabled: expanded || !before, magnify });
   const zoomed = !magnify && zoomPct > 102;
   const canPeek = current === "Output" && !magnify;
   const isPeeking = peeking && canPeek;
   const display = isPeeking ? "Original" : current;
-  const scale = frame ? Math.min(box.w / frame.width, box.h / frame.height) : 0;
-  const width = (frame?.width ?? 0) * scale;
-  const height = (frame?.height ?? 0) * scale;
   const failed = doc.error && !info;
-
-  const paintWipe = useCallback(
-    (pct: number) => {
-      if (outputLayer.current) {
-        outputLayer.current.style.clipPath = compare ? `inset(-1px -1px -1px ${pct}%)` : "";
-      }
-      if (splitLine.current) {
-        splitLine.current.style.transform = `translateX(${(pct / 100) * width}px)`;
-      }
-      if (leftBadge.current) {
-        leftBadge.current.style.opacity = String(Math.max(0, Math.min(1, (pct - 22) / 4)));
-      }
-      if (rightBadge.current) {
-        rightBadge.current.style.opacity = String(Math.max(0, Math.min(1, (78 - pct) / 4)));
-      }
-    },
-    [compare, width],
-  );
 
   const paintLoupe = useCallback(() => {
     const a = source.current,
@@ -140,131 +105,13 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
     ctx.fillRect(r, 0, 1, r * 2);
   }, [height, info, scale, width]);
 
-  useLayoutEffect(() => {
-    const resize = new ResizeObserver(([entry]) =>
-      setBox({ w: entry.contentRect.width, h: entry.contentRect.height }),
-    );
-    resize.observe(stage.current!);
-    return () => {
-      resize.disconnect();
-      cancelAnimationFrame(wipeRaf.current);
-      cancelAnimationFrame(loupeRaf.current);
-    };
-  }, []);
-
-  useLayoutEffect(() => {
-    paintWipe(splitValue.current);
-  }, [paintWipe]);
-
-  const applyTransform = (x: number, y: number, nextScale: number, animate: boolean) => {
-    txRef.current = { x, y, scale: nextScale };
-    const el = frameRef.current;
-    if (el) {
-      el.style.transition = animate ? "transform 220ms var(--ease-out)" : "none";
-      el.style.transform =
-        nextScale === 1 && x === 0 && y === 0 ? "" : `translate3d(${x}px, ${y}px, 0) scale(${nextScale})`;
-    }
-    setZoomPct(Math.round(nextScale * 100));
-  };
-
-  const setZoomAt = (nextScaleRaw: number, clientX?: number, clientY?: number, animate = true) => {
-    const el = stage.current;
-    if (!el || !width || !height) return;
-    const next = computeZoomAt(
-      txRef.current,
-      nextScaleRaw,
-      el.getBoundingClientRect(),
-      width,
-      height,
-      box.w,
-      box.h,
-      clientX,
-      clientY,
-    );
-    if (next.scale === MIN_ZOOM || next.scale === MAX_ZOOM) {
-      if (txRef.current.scale !== next.scale) haptic.snap();
-    }
-    applyTransform(next.x, next.y, next.scale, animate);
-  };
-
-  useLayoutEffect(() => {
-    if (magnify) {
-      txRef.current = { scale: 1, x: 0, y: 0 };
-      if (frameRef.current) {
-        frameRef.current.style.transition = "none";
-        frameRef.current.style.transform = "";
-      }
-      queueMicrotask(() => setZoomPct(100));
-      return;
-    }
-    const { scale: z, x, y } = txRef.current;
-    if (z <= 1 || !width || !height) return;
-    const clamped = clampPanOffsets(x, y, z, width, height, box.w, box.h);
-    if (clamped.x !== x || clamped.y !== y) {
-      txRef.current = { scale: z, x: clamped.x, y: clamped.y };
-      if (frameRef.current) {
-        frameRef.current.style.transition = "none";
-        frameRef.current.style.transform = `translate3d(${clamped.x}px, ${clamped.y}px, 0) scale(${z})`;
-      }
-    }
-  }, [magnify, box.w, box.h, width, height]);
-
-  const wheelRef = useRef<(e: WheelEvent) => void>(() => {});
-  useLayoutEffect(() => {
-    wheelRef.current = (e: WheelEvent) => {
-      if (expanded || failed || !before || !frame || magnify || !width || !height) return;
-      const zoomingOutAtMin = txRef.current.scale <= 1.01 && e.deltaY > 0 && !e.ctrlKey;
-      const mobileScroll = window.innerWidth <= 760 || window.innerHeight <= 520;
-      if (zoomingOutAtMin && mobileScroll) return;
-      e.preventDefault();
-      if (zoomingOutAtMin) return;
-      const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0025));
-      setZoomAt(txRef.current.scale * factor, e.clientX, e.clientY, false);
-    };
-  });
-
-  useEffect(() => {
-    const el = stage.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => wheelRef.current(e);
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, []);
-
-  const zoomKeyRef = useRef<(e: globalThis.KeyboardEvent) => void>(() => {});
-  useLayoutEffect(() => {
-    zoomKeyRef.current = (e: globalThis.KeyboardEvent) => {
-      if (expanded || magnify || failed || !before || !frame) return;
-      if (document.querySelector("dialog[open]") || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
-      if (
-        e.target instanceof HTMLElement &&
-        e.target.closest("input, textarea, select, [contenteditable], [role=slider]")
-      )
-        return;
-      if (e.key === "=" || e.key === "+") {
-        e.preventDefault();
-        setZoomAt(txRef.current.scale * 1.4);
-      } else if (e.key === "-" || e.key === "_") {
-        e.preventDefault();
-        setZoomAt(txRef.current.scale / 1.4);
-      } else if (e.key === "0" && txRef.current.scale > 1.02) {
-        e.preventDefault();
-        applyTransform(0, 0, 1, true);
-      }
-    };
-  });
-
-  useEffect(() => {
-    const onKeyDown = (e: globalThis.KeyboardEvent) => zoomKeyRef.current(e);
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  useLayoutEffect(() => () => cancelAnimationFrame(loupeRaf.current), []);
 
   useEffect(() => {
     if (magnify) paintLoupe();
   }, [magnify, loaded, paintLoupe]);
 
-  const stopPeek = () => {
+  const stopPeek = useCallback(() => {
     if (peekTimer.current) {
       window.clearTimeout(peekTimer.current);
       peekTimer.current = 0;
@@ -272,17 +119,11 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
     tapState.current = null;
     setPanning(false);
     setPeeking(false);
-  };
+  }, []);
 
   useEffect(() => {
     const end = () => {
-      if (peekTimer.current) {
-        window.clearTimeout(peekTimer.current);
-        peekTimer.current = 0;
-      }
-      tapState.current = null;
-      setPanning(false);
-      setPeeking(false);
+      stopPeek();
       if (suppressClick.current) {
         window.setTimeout(() => {
           suppressClick.current = false;
@@ -298,7 +139,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
       window.removeEventListener("pointercancel", end);
       window.removeEventListener("blur", end);
     };
-  }, []);
+  }, [stopPeek]);
 
   const updatePointer = (e: PointerEvent<HTMLDivElement>) => {
     if (!width || !height) return;
@@ -349,7 +190,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
             className="icon"
             title="Expand preview"
             aria-label="Expand preview"
-            disabled={!before || !frame || !!failed}
+            disabled={!before || !info}
             onClick={() => {
               haptic.tap();
               stopPeek();
@@ -376,7 +217,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
       <div className={`stage${zoomed ? " zoomed" : ""}`} ref={stage}>
         {failed ? (
           <FileWarning size={48} />
-        ) : !before || !frame ? (
+        ) : !before || !info ? (
           <LoaderCircle className="spin" size={24} />
         ) : (
           <div
@@ -384,7 +225,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
             className={`frame ${display.toLowerCase()}${after ? " has-output" : ""}${canPeek ? " peekable" : ""}${!magnify && !compare ? " expandable" : ""}${zoomed ? " zoomed" : ""}${panning ? " panning" : ""}`}
             style={{ width, height, touchAction: magnify ? "none" : undefined }}
             onContextMenu={(e) => {
-              if (canPeek || isPeeking) e.preventDefault();
+              if (canPeek) e.preventDefault();
             }}
             onPointerDown={(e) => {
               if (magnify && width && height) {
@@ -417,12 +258,10 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
                 baseX: txRef.current.x,
                 baseY: txRef.current.y,
                 moved: false,
-                wasPeeking: false,
               };
               if (canPeek) {
                 peekTimer.current = window.setTimeout(() => {
                   peekTimer.current = 0;
-                  if (tapState.current) tapState.current.wasPeeking = true;
                   suppressClick.current = true;
                   setPeeking(true);
                   haptic.tap();
@@ -455,30 +294,8 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
                 if (txRef.current.scale > 1.02) setPanning(true);
               }
               if (tap.moved && txRef.current.scale > 1.02 && width && height) {
-                const clamped = clampPanOffsets(
-                  tap.baseX + dx,
-                  tap.baseY + dy,
-                  txRef.current.scale,
-                  width,
-                  height,
-                  box.w,
-                  box.h,
-                );
-                txRef.current = { ...txRef.current, x: clamped.x, y: clamped.y };
-                if (frameRef.current) {
-                  frameRef.current.style.transition = "none";
-                  frameRef.current.style.transform = `translate3d(${clamped.x}px, ${clamped.y}px, 0) scale(${txRef.current.scale})`;
-                }
-              }
-            }}
-            onPointerUp={(e) => {
-              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                e.currentTarget.releasePointerCapture(e.pointerId);
-              }
-            }}
-            onPointerCancel={(e) => {
-              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                e.currentTarget.releasePointerCapture(e.pointerId);
+                const clamped = clampOffsets(tap.baseX + dx, tap.baseY + dy, txRef.current.scale);
+                applyTransform(clamped.x, clamped.y, txRef.current.scale, false);
               }
             }}
             onClick={() => {
@@ -502,9 +319,8 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
             </div>
             {after && (
               <div
-                ref={outputLayer}
                 className="layer output"
-                style={{ clipPath: compare ? `inset(-1px -1px -1px ${splitValue.current}%)` : undefined }}
+                style={{ clipPath: compare ? `inset(-1px -1px -1px ${split}%)` : undefined }}
               >
                 <img
                   ref={output}
@@ -517,16 +333,15 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
             )}
             {compare && (
               <>
-                <span ref={leftBadge} className="badge left" aria-hidden="true">
+                <span style={{ opacity: (split - 22) / 4 }} className="badge left" aria-hidden="true">
                   Original
                 </span>
-                <span ref={rightBadge} className="badge right" aria-hidden="true">
+                <span style={{ opacity: (78 - split) / 4 }} className="badge right" aria-hidden="true">
                   Output
                 </span>
                 <div
-                  ref={splitLine}
                   className="split"
-                  style={{ transform: `translateX(${(splitValue.current / 100) * width}px)` }}
+                  style={{ transform: `translateX(${(split / 100) * width}px)` }}
                 >
                   <ArrowLeftRight />
                 </div>
@@ -535,31 +350,17 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
                   min="0"
                   max="100"
                   step="0.1"
-                  defaultValue={50}
+                  value={split}
                   style={{ touchAction: magnify ? "none" : undefined }}
                   aria-label="Compare original with output"
-                  onPointerDown={() => {
-                    const cur = splitValue.current;
-                    splitZone.current =
-                      cur <= 0 ? "min" : cur >= 100 ? "max" : Math.abs(cur - 50) <= 1.5 ? "center" : null;
-                  }}
                   onChange={(e) => {
-                    const prev = splitValue.current;
-                    const next = Number(e.currentTarget.value);
-                    const crossedCenter = (prev < 50 && next >= 50) || (prev > 50 && next <= 50);
-                    const zone =
-                      next <= 0 ? "min" : next >= 100 ? "max" : Math.abs(next - 50) <= 1.5 ? "center" : null;
-                    if ((zone && zone !== splitZone.current) || (crossedCenter && splitZone.current !== "center")) {
+                    const next = e.currentTarget.valueAsNumber;
+                    const nearCenter = Math.abs(split - 50) <= 1.5;
+                    const crosses = (split - 50) * (next - 50) <= 0;
+                    if (next === 0 || next === 100 || (!nearCenter && (crosses || Math.abs(next - 50) <= 1.5))) {
                       haptic.snap();
                     }
-                    splitZone.current = zone;
-                    splitValue.current = next;
-                    if (!wipeRaf.current) {
-                      wipeRaf.current = requestAnimationFrame(() => {
-                        wipeRaf.current = 0;
-                        paintWipe(splitValue.current);
-                      });
-                    }
+                    setSplit(next);
                   }}
                 />
               </>
@@ -611,13 +412,13 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
           )
         )}
       </div>
-      {expanded && before && frame && (
+      {expanded && before && info && (
         <ImageLightbox
           before={before}
           after={after}
-          initialMode={(current === "Compare" ? "Output" : current) as LightboxMode}
+          initialMode={current === "Compare" ? "Output" : current}
           title={doc.file.name}
-          dimensions={{ width: frame.width, height: frame.height }}
+          dimensions={info}
           onClose={() => setExpanded(false)}
         />
       )}

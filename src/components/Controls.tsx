@@ -4,7 +4,7 @@ import { frames } from "../lib/audio-edits";
 import { AudioSettings } from "./AudioSettings";
 import { Presets } from "./Presets";
 import { ChevronDown, Percent, RotateCcw, X } from "lucide-react";
-import { bytes, formatLabel, KB, MB, parseSize, sliderLimit, type SizeUnit } from "../lib/format";
+import { bytes, formatLabel, mimeFor, KB, MB, parseSize, sliderLimit, type SizeUnit } from "../lib/format";
 import { haptic } from "../lib/haptics";
 import { imageBounds } from "../lib/image-fit";
 import { outputFormat, settingsFor } from "../lib/conversion";
@@ -283,17 +283,7 @@ export function Controls({
       indexedPng: !preferences.format && format === "png",
       keepDimensions: false,
     }).resizeReason;
-  const guessedFormat =
-    doc?.file.type === "image/png"
-      ? "png"
-      : doc?.file.type === "image/webp"
-        ? "webp"
-        : doc?.file.type === "image/avif"
-          ? "avif"
-          : doc?.file.type === "image/jpeg"
-            ? "jpeg"
-            : undefined;
-  const knownFormat = preferences.format ?? info?.format ?? guessedFormat;
+  const knownFormat = preferences.format ?? info?.format ?? formats.find((f) => mimeFor(f) === doc?.file.type);
   const extension = doc?.file.name.match(/^.+\.([^.]+)$/)?.[1].toUpperCase();
   const mixed = [images, pdfs, audio, video].filter(Boolean).length > 1;
   const pdfOnly = pdfs && !images && !audio && !video;

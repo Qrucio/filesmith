@@ -5,7 +5,6 @@
 .audio-top, .audio-details { justify-content: space-between; }
 .audio-group { gap: 3px; }
 .audio-group button { color: var(--muted); padding: 7px 9px; font-size: 13px; border-radius: 6px; }
-.audio-editor button { touch-action: manipulation; user-select: none; -webkit-user-select: none; }
 @media (hover: hover) and (pointer: fine) {
   .audio-group button:enabled:not([aria-pressed=true]):hover { background: var(--field); color: var(--ink); }
 }
@@ -79,7 +78,6 @@
   .audio-play { height: 40px; width: 40px; }
   .clock { flex-direction: column; gap: 0; font-size: 12px; }
   .wave { height: 168px; }
-  .audio-details { flex-wrap: wrap; }
   .time-ruler span:nth-child(even) { display: none; }
   .audio-body { padding: 16px 0; }
   .audio-body p { margin-top: 12px; }

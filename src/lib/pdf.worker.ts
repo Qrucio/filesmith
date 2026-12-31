@@ -283,11 +283,10 @@ async function optimize({ file, fileId, settings, pages: expected }: Job) {
           const source = readSource(doc, candidate);
           if (!source) return;
           const payload = payloadFor(candidate, encodeDpi, encodeQuality, budget, source);
+          let result;
           if (pool) {
             try {
-              const result = await pool.run(payload);
-              // Undefined means the image was checked and should stay as-is.
-              if (result !== "fallback") return result;
+              result = await pool.run(payload);
             } catch (error) {
               if (isMemoryError(error)) throw error;
               // A transferred buffer may have been detached before the failure.
@@ -296,9 +295,11 @@ async function optimize({ file, fileId, settings, pages: expected }: Job) {
                 if (!fresh) return;
                 payload.source = fresh;
               }
+              result = await encodeTask(payload);
             }
+          } else {
+            result = await encodeTask(payload);
           }
-          const result = await encodeTask(payload);
           if (result !== "fallback") return result;
           const samples = readSource(doc, candidate, true);
           if (!samples) return;
@@ -332,14 +333,14 @@ async function optimize({ file, fileId, settings, pages: expected }: Job) {
           cursor++;
         }
         if (!batch.length) break;
-        self.postMessage({ progress: `Optimizing image ${cursor - batch.length + 1} of ${candidates.length}…` });
+        const offset = cursor - batch.length;
         const outputs = new Array<Awaited<ReturnType<typeof encode>>>(batch.length);
         let next = 0;
         await Promise.all(Array.from({ length: lanes || batch.length }, async () => {
           while (next < batch.length) {
             const i = next++;
-            if (lanes && i && i % lanes === 0)
-              self.postMessage({progress: `Optimizing image ${i + 1} of ${candidates.length}…`});
+            if (i === 0 || (lanes && i % lanes === 0))
+              self.postMessage({ progress: `Optimizing image ${offset + i + 1} of ${candidates.length}…` });
             const candidate = batch[i];
             const budget = ceiling ? available * (candidate.image.streamLength / remaining) : Infinity;
             try {
@@ -396,7 +397,7 @@ async function optimize({ file, fileId, settings, pages: expected }: Job) {
       }
       if (direct && blob.size >= imageBytes) await restoreLossless();
       if (pass || !ceiling || blob.size <= ceiling) {
-        if (blob.size >= lossless.size) return await unchanged("The embedded images couldn’t be reduced further.");
+        if (!imagesOptimized || blob.size >= lossless.size) return await unchanged("The embedded images couldn’t be reduced further.");
         const pdfNote =
           skippedId !== undefined
             ? "One image skipped."

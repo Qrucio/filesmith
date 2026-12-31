@@ -1,12 +1,16 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { Download, Minus, PanelLeft, Plus } from "lucide-react";
+import { Download, LoaderCircle, Minus, PanelLeft, Plus, Printer } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { PageNumber } from "../components/PageNumber";
+import { releasePaintings } from "../lib/pdf-paintings";
 import { PdfPage, type PageMetrics } from "../components/PdfPage";
 import { usePagePreviews } from "../components/usePagePreviews";
 import { PdfThumbs } from "../components/PdfThumbs";
 import { pdfResources } from "../lib/pdf-resources";
+import { usePrintPdf } from "./usePrintPdf";
+
+const printShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘P" : "Ctrl+P";
 
 // Thumbnail arrivals and scroll counters should not rebuild selectable text.
 const ReaderPage = memo(PdfPage);
@@ -35,10 +39,33 @@ export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: num
     setPages((open) => !open);
   }, []);
 
+  const {
+    containerRef: printRef,
+    pages: printPages,
+    pageCss,
+    busy: printBusy,
+    progress: printProgress,
+    error: printError,
+    start: startPrint,
+    cancel: cancelPrint,
+    dismissError: dismissPrintError,
+  } = usePrintPdf(pdf);
+
   useEffect(() => {
     function key(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.repeat || event.isComposing || event.ctrlKey || event.metaKey ||
-          event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return;
+      if (event.defaultPrevented || event.isComposing) return;
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        if (!event.repeat) void startPrint();
+        return;
+      }
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (event.key === "Escape" && printBusy) {
+        event.preventDefault();
+        cancelPrint();
+        return;
+      }
+      if (event.key.toLowerCase() !== "s") return;
       if (event.target instanceof HTMLElement &&
           (event.target.isContentEditable || event.target.closest("input, textarea, select, [role=textbox]"))) return;
       event.preventDefault();
@@ -46,7 +73,7 @@ export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: num
     }
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [togglePages]);
+  }, [togglePages, startPrint, cancelPrint, printBusy]);
 
   const [metrics, setMetrics] = useState<Record<number, PageMetrics>>({});
   const [current, setCurrent] = useState(1);
@@ -58,7 +85,19 @@ export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: num
     setMetrics((old) => old[n] ? old : { ...old, [n]: next });
   }, []);
 
-  const { previews, setRail } = usePagePreviews(file, count, current, pages, measure);
+  const [hidden, setHidden] = useState(document.hidden);
+  useEffect(() => {
+    const update = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", update);
+    update();
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+
+  useEffect(() => {
+    if (hidden) releasePaintings(pdf);
+  }, [hidden, pdf]);
+
+  const { previews, setRail } = usePagePreviews(file, count, current, pages, measure, { readerHidden: hidden });
 
   useEffect(() => {
     const href = URL.createObjectURL(file);
@@ -118,14 +157,16 @@ export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: num
     return scroll.current!.firstElementChild!.children[n - 1] as HTMLElement;
   }
 
+  const anchor = useRef({ n: 1, fraction: 0 });
   function jump(n: number) {
+    // A resize or late measurement can run before the scroll event.
+    anchor.current = { n, fraction: 0 };
     scroll.current!.scrollTop = page(n).offsetTop - 16;
     setCurrent(n);
     if (innerWidth <= 600) setPages(false);
   }
 
   // Keep the same document position when resizing or changing zoom.
-  const anchor = useRef({ n: 1, fraction: 0 });
   const layout = useRef({ width, area: size.w, heights });
   useLayoutEffect(() => {
     const el = scroll.current!;
@@ -188,7 +229,7 @@ export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: num
           </button>
           <div className="brand">
             <img src="/favicon.svg" alt="" width="22" height="22" />
-            <span>filesmith</span>
+            <span>FileSmith</span>
           </div>
           <span className="reader-name" title={file.name}>{file.name}</span>
         </div>
@@ -203,6 +244,17 @@ export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: num
           </button>
           <button className="icon" aria-label="Zoom in" title="Zoom in" disabled={scale >= 3}
             onClick={() => setZoom(Math.min(3, scale + 0.25))}><Plus size={16} /></button>
+          <button
+            className="icon"
+            aria-label="Print"
+            aria-keyshortcuts="Control+P Meta+P"
+            aria-busy={printBusy || undefined}
+            title={printBusy ? "Preparing pages for printing…" : `Print (${printShortcut})`}
+            disabled={printBusy}
+            onClick={() => void startPrint()}
+          >
+            {printBusy ? <LoaderCircle className="spin" size={16} /> : <Printer size={16} />}
+          </button>
           <a ref={download} download={file.name} title="Download original PDF" aria-label="Download original PDF">
             <Download size={16} />
           </a>
@@ -225,12 +277,44 @@ export function Reader({ pdf, ratio, file }: { pdf: PDFDocumentProxy; ratio: num
             {heights.map((height, i) => (
               <div className="pdf-page" key={i} data-page={i + 1} aria-label={"Page " + (i + 1)} style={{ height }}>
                 {i > 0 && previews[i + 1] && <img className="reader-preview" src={previews[i + 1]} alt="" draggable={false} />}
-                {size.w > 0 && (visible.has(i + 1) || i + 1 === current || i === current) && <ReaderPage pdf={pdf} number={i + 1} width={width} rasterWidth={rasterWidth} mode="Read"
+                {size.w > 0 && (i + 1 === current || (!hidden && (visible.has(i + 1) || i === current))) && <ReaderPage pdf={pdf} number={i + 1} width={width} rasterWidth={rasterWidth} mode="Read"
                   hideOverlays onMeasure={measure} {...readOnly} />}
               </div>
             ))}
           </div>
         </div>
+      </div>
+      {printProgress && (
+        <div className="reader-print-status" role="status" aria-live="polite">
+          <span>Preparing page {Math.min(printProgress.total, printProgress.done + 1)} of {printProgress.total}…</span>
+          <button onClick={cancelPrint}>Cancel</button>
+        </div>
+      )}
+      {printError && (
+        <div className="reader-print-status error" role="alert">
+          <span>{printError}</span>
+          <button onClick={dismissPrintError}>Dismiss</button>
+        </div>
+      )}
+      {pageCss && <style media="print">{pageCss}</style>}
+      <div className="reader-print" ref={printRef} aria-hidden="true">
+        {printPages.map((item) => (
+          <div
+            className="reader-print-page"
+            key={item.number}
+            data-print-page={item.number}
+            style={{
+              page: item.pageName,
+              width: `${item.widthPt}pt`,
+              height: `${item.heightPt}pt`,
+            }}
+          >
+            <img src={item.url} alt="" draggable={false} />
+          </div>
+        ))}
+      </div>
+      <div className="reader-print-fallback" aria-hidden="true">
+        Use the Print button or press {printShortcut} to print all pages.
       </div>
     </main>
   );

@@ -1,13 +1,7 @@
-import { encodeTask, type EncodePayload, type EncodedImage } from "./pdf-encode";
+import { encodeTask, type EncodePayload, type EncodeReply } from "./pdf-encode";
 
 interface EncodeRequest extends EncodePayload {
   id: number;
-}
-
-interface EncodeReply {
-  id: number;
-  result?: EncodedImage | "fallback";
-  error?: string;
 }
 
 self.onmessage = async ({ data }: MessageEvent<EncodeRequest>) => {

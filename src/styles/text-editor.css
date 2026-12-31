@@ -35,7 +35,6 @@
   display: flex; flex-direction: column; caret-color: var(--accent);
 }
 .writing-content .tiptap { flex: 1; outline: none; }
-.writing-content .tiptap:focus-visible { outline: none; }
 .source-pane { display: flex; flex-direction: column; border-left: 1px solid var(--line); padding-left: 20px; }
 .source-pane .line { font-size: 13px; color: var(--soft); }
 .source-pane textarea {
@@ -225,7 +224,6 @@
 }
 @container (max-width: 325px) {
   .writing-tools.sized .text-style svg:last-child { display: none; }
-  .writing-tools.sized .text-style { min-width: 24px; }
   .writing-tools.sized > button { min-width: 24px; padding-inline: 2px; }
   .writing-tools.sized .text-style { min-width: 22px; }
   .writing-status .text-zoom .icon:not(:nth-child(2)) { width: 24px; }

@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, type Dispatch, type SetStateAction, type CSSProperties, type KeyboardEvent } from "react";
-import type { PdfEdit, PdfRect } from "../lib/pdf-edits";
+import { positioned } from "./pdfGeometry";
+import { useEffect, useLayoutEffect, useMemo, useRef, type Dispatch, type SetStateAction, type KeyboardEvent } from "react";
+import type { PdfEdit } from "../lib/pdf-edits";
 import { haptic } from "../lib/haptics";
 import type { PageMetrics } from "./PdfPage";
 
@@ -13,10 +14,6 @@ interface Props {
   edits: PdfEdit[];
   showUnbakedEdits: boolean;
   onSelect: (page: number) => void;
-}
-
-function positioned(r: PdfRect): CSSProperties {
-  return { left: r.x * 100 + "%", top: r.y * 100 + "%", width: r.w * 100 + "%", height: r.h * 100 + "%" };
 }
 
 export function PdfThumbs({
@@ -41,7 +38,6 @@ export function PdfThumbs({
           let changed = false;
           for (const entry of entries) {
             const n = Number((entry.target as HTMLElement).dataset.thumb);
-            if (!n) continue;
             if (entry.isIntersecting) {
               if (!next.has(n)) {
                 next.add(n);

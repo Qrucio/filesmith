@@ -1,3 +1,4 @@
+import { defaultBitrate, lossyRates, maxBitrate, sampleRates, selectableBitrates } from "../lib/audio-settings";
 import { frames } from "../lib/audio-edits";
 import { haptic } from "../lib/haptics";
 import { ChevronDown } from "lucide-react";
@@ -19,19 +20,19 @@ export function AudioSettings({
   const mono = prefs.mono || doc?.info?.audio?.channels === 1;
   const track = doc?.info?.audio;
   const duration = track ? frames((doc?.timeline ?? track.initial).clips) / track.sampleRate : 20;
-  const max = format === "m4a" ? (mono ? 192 : 256) : 320;
-  const allowedBitrates = [32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320].filter((b) => b <= max);
+  const max = maxBitrate(format, mono);
+  const allowedBitrates = selectableBitrates.filter((b) => b <= max);
   const rate = prefs.bitrate ? Math.min(max, prefs.bitrate) : undefined;
-  const defaultBitrate = mono ? 96 : 160;
-  const bitrateIndex = Math.max(0, allowedBitrates.indexOf(rate ?? defaultBitrate));
-  const sampleRates = lossy
-    ? [32000, 44100, 48000]
-    : [16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000];
+  const standard = defaultBitrate(mono);
+  const bitrateIndex = Math.max(0, allowedBitrates.indexOf(rate ?? standard));
+  const fadeMax = Math.min(10, Math.floor(duration * 5) / 10);
+  const fadeIn = Math.min(prefs.fadeIn ?? 0, fadeMax);
+  const fadeOut = Math.min(prefs.fadeOut ?? 0, fadeMax);
   const extras = [
     prefs.mono && "Mono",
     prefs.gainDb && `${prefs.gainDb > 0 ? "+" : ""}${prefs.gainDb} dB`,
-    prefs.fadeIn && `${prefs.fadeIn}s in`,
-    prefs.fadeOut && `${prefs.fadeOut}s out`,
+    fadeIn && `${fadeIn}s in`,
+    fadeOut && `${fadeOut}s out`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -60,7 +61,7 @@ export function AudioSettings({
                 set({
                   audioFormat: f === "auto" ? undefined : f,
                   bitrate: undefined,
-                  sampleRate: f === "wav" || f === "flac" || [32000, 44100, 48000].includes(prefs.sampleRate ?? 0)
+                  sampleRate: f === "wav" || f === "flac" || lossyRates.includes(prefs.sampleRate ?? 0)
                     ? prefs.sampleRate
                     : undefined,
                 });
@@ -84,7 +85,7 @@ export function AudioSettings({
                   set({ bitrate: Number(e.target.value) || undefined });
                 }}
               >
-                <option value="">Automatic · {defaultBitrate} kbps</option>
+                <option value="">Automatic · {standard} kbps</option>
                 {allowedBitrates.map((b) => (
                   <option key={b} value={b}>
                     {b} kbps
@@ -125,7 +126,7 @@ export function AudioSettings({
             }}
           >
             <option value="">Automatic</option>
-            {sampleRates.map((n) => (
+            {(lossy ? lossyRates : sampleRates).map((n) => (
               <option key={n} value={n}>
                 {n / 1000} kHz
               </option>
@@ -157,9 +158,9 @@ export function AudioSettings({
           </label>
           {(["gainDb", "fadeIn", "fadeOut"] as const).map((key) => {
             const gain = key === "gainDb";
-            const value = Math.min(prefs[key] ?? 0, gain ? 12 : duration / 2);
             const min = gain ? -24 : 0;
-            const maxValue = gain ? 12 : Math.min(10, Math.floor(duration * 5) / 10);
+            const maxValue = gain ? 12 : fadeMax;
+            const value = Math.min(prefs[key] ?? 0, maxValue);
             return (
               <div className="control" key={key}>
                 <div className="line">

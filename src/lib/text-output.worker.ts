@@ -37,7 +37,8 @@ function layout({ body, settings }: Job) {
       for (const item of children) {
         const marks = item.marks ?? [];
         const has = (type: string) => marks.some((m) => m.type === type);
-        const link = marks.find((m) => m.type === "link")?.attrs?.href;
+        const href = marks.find((m) => m.type === "link")?.attrs?.href;
+        const link = /^(https?:\/\/|mailto:|tel:)/i.test(href) ? href : undefined;
         runs.push({
           text: item.type === "hardBreak" ? "\n" : (item.text ?? ""),
           size: points(marks.find((m) => m.type === "textStyle")?.attrs?.fontSize),
@@ -47,7 +48,7 @@ function layout({ body, settings }: Job) {
           strike: has("strike"),
           highlight: has("highlight"),
           code: node.type === "codeBlock" || has("code"),
-          link: /^(https?:\/\/|mailto:|tel:)/i.test(link) ? link : undefined,
+          link,
         });
       }
       lines.push({ runs, level, size, indent, align: node.attrs?.textAlign ?? "left" });

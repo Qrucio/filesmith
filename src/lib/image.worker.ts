@@ -513,7 +513,7 @@ async function autoFit(bitmap: ImageBitmap, settings: ImageSettings, file?: File
   const { autoFormats, ceiling } = settings;
   if (!autoFormats || !ceiling) return convert(bitmap, settings, file);
 
-  const { dims } = imageBounds(bitmap.width, bitmap.height, settings);
+  const dims = outputSize(bitmap.width, bitmap.height, settings.maxEdge);
   const area = dims.w * dims.h;
   // Fit small images directly. For large photos, compare identical unscaled
   // crops at the target bytes per pixel before spending time on a full encode.
@@ -628,6 +628,18 @@ async function autoFit(bitmap: ImageBitmap, settings: ImageSettings, file?: File
   throw failure ?? new Error("No supported image encoder could produce an output.");
 }
 
+function decodeSize({ w, h }: Dims, settings: ImageSettings) {
+  if (!settings.autoFormats) return imageBounds(w, h, settings).dims;
+  // Decode once for the largest viable candidate. A tiled WebP may preserve
+  // pixels that JPEG and AVIF would discard to fit the canvas.
+  const candidates = settings.autoFormats.map((format) =>
+    imageBounds(w, h, { ...settings, format, keepDimensions: false }),
+  );
+  const largest = candidates.reduce((a, b) => (a.dims.w * a.dims.h >= b.dims.w * b.dims.h ? a : b));
+  if (settings.keepDimensions && largest.resizeReason) return imageBounds(w, h, settings).dims;
+  return largest.dims;
+}
+
 self.onmessage = async ({ data }: MessageEvent<ImageJob>) => {
   try {
     const source = data.type === "inspect" ? data.file : data.source;
@@ -638,27 +650,22 @@ self.onmessage = async ({ data }: MessageEvent<ImageJob>) => {
       resize =
         data.type === "inspect"
           ? outputSize(size.w, size.h, 144)
-          : imageBounds(size.w, size.h, data.settings).dims;
+          : decodeSize(size, data.settings);
       if (resize.w === size.w && resize.h === size.h) resize = undefined;
     } else {
       // At ordinary sizes the decoder is authoritative about orientation.
       delete metadata.jpegSize;
     }
-    const bitmap =
-      source instanceof ImageBitmap
-        ? source
-        : await createImageBitmap(
-            source,
-            resize ? { resizeWidth: resize.w, resizeHeight: resize.h, resizeQuality: "high" } : {},
-          ).catch(() => {
-            throw new Error(
-              resize ? "This browser couldn't decode the large image. Try a smaller source." : invalid,
-            );
-          });
+    const bitmap = await createImageBitmap(
+      source,
+      resize ? { resizeWidth: resize.w, resizeHeight: resize.h, resizeQuality: "high" } : {},
+    ).catch(() => {
+      throw new Error(resize ? "This browser couldn't decode the large image. Try a smaller source." : invalid);
+    });
     try {
       const result =
         data.type === "measure"
-          ? await autoFit(bitmap, data.settings, source instanceof File ? source : undefined)
+          ? await autoFit(bitmap, data.settings, source)
           : await inspect(bitmap, data.format, metadata);
       self.postMessage({ result });
     } finally {

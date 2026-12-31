@@ -26,6 +26,7 @@ export async function withPdf<T>(
   signal: AbortSignal,
   read: (pdf: pdfjs.PDFDocumentProxy) => Promise<T>,
   phase: "inspect" | "preview" | "render" | "verify",
+  workerLifetime: "shared" | "document" = "shared",
 ): Promise<T> {
   signal.throwIfAborted();
   // For previews, let PDF.js fetch just the sections needed for this page.
@@ -56,7 +57,8 @@ export async function withPdf<T>(
   }
   const thumbnail = phase === "inspect" || phase === "verify";
   const task = pdfjs.getDocument({
-    worker: pdfWorker(thumbnail),
+    // Without an external worker, PDF.js terminates its worker on task.destroy().
+    worker: workerLifetime === "shared" ? pdfWorker(thumbnail) : undefined,
     canvasMaxAreaInBytes: thumbnail ? 2 * 1024 * 1024 : -1,
     data,
     range,

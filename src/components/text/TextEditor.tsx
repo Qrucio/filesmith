@@ -120,6 +120,10 @@ export default function TextEditor({ text, focus, onFocus, onNotice }: Props) {
     const next =
       step === 0 ? null : step > 0 ? levels.find((v) => v > percent) : levels.findLast((v) => v < percent);
     if (next === undefined) return;
+    if ((next ?? (word ? wordZoom.fit : 100)) === percent) {
+      if (word) wordZoom.set(next);
+      return;
+    }
     const bounds = scroll.current!.getBoundingClientRect();
     const { top, bottom } = editor.view.coordsAtPos(editor.state.selection.head);
     caretTop.current = bottom > bounds.top && top < bounds.bottom ? top : null;

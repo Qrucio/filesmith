@@ -26,6 +26,12 @@ export interface EncodedImage {
   resolution: number;
 }
 
+export interface EncodeReply {
+  id: number;
+  result?: EncodedImage | "fallback";
+  error?: string;
+}
+
 export function encodeScales(width: number, height: number, encoding: string | undefined, nativeDpi: number, dpi: number) {
   const maxScale = canvasScale(width, height, Math.min(1, dpi / nativeDpi));
   // Small scans benefit from a single high-quality resize of the original.
@@ -118,7 +124,6 @@ export async function encodeTask(task: EncodePayload): Promise<EncodedImage | "f
       }
       source = await createImageBitmap(pixels);
     }
-    if (!source) return;
     const maxScale = task.maxScale;
     const canvas = new OffscreenCanvas(1, 1);
     const ctx = canvas.getContext("2d", { alpha: false });

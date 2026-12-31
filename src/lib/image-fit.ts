@@ -37,7 +37,7 @@ export type ImageSettings = Pick<
 };
 export type ImageJob =
   | { type: "inspect"; file: File; format: Format }
-  | { type: "measure"; source: File | ImageBitmap; settings: ImageSettings };
+  | { type: "measure"; source: File; settings: ImageSettings };
 
 export interface MeasureResult extends ImageChanges {
   blob: Blob;

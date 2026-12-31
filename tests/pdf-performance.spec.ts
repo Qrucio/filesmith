@@ -41,6 +41,13 @@ async function browserMiB(root: number) {
   return values.every(Number.isFinite) ? Math.round(values.reduce((a, b) => a + b, 0) / 1024) : null;
 }
 
+declare global {
+  interface Window {
+    inputPdf: File;
+    outputPdf: Blob;
+  }
+}
+
 async function load(page: Page, bytes: Buffer) {
   await page.route("**/fixture.pdf", route => route.fulfill({ body: bytes, contentType: "application/pdf" }));
   await page.goto("/");
@@ -54,7 +61,7 @@ async function convert(page: Page) {
   const asset = readdirSync("dist/assets").find(name => /^pdf-[\w-]{8}\.js$/.test(name));
   expect(asset).toBeTruthy();
   return page.evaluate(async url => {
-    const file = (window as Window & { inputPdf: File }).inputPdf;
+    const file = window.inputPdf;
     const start = performance.now();
     // Vite may group the dynamic PDF exports into a namespace when the
     // editor statically imports the shared page reader in the same chunk.
@@ -93,7 +100,11 @@ test.describe.serial("cold Automatic profile", () => {
         });
         await load(page, bytes);
         const pid = server.process().pid!;
-        const baselineMiB = await browserMiB(pid);
+        let baselineMiB = await browserMiB(pid);
+        for (let retry = 0; baselineMiB === null && process.platform === "linux" && retry < 4; retry++) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          baselineMiB = await browserMiB(pid);
+        }
         let peakMiB = baselineMiB;
         let samples = 0;
         let done = false;
@@ -144,7 +155,7 @@ test("Automatic preserves handwritten amounts, fine type and patent lines", asyn
   const result = await convert(page);
   expect(result.optimized).toBe(10);
   const output = Buffer.from(await page.evaluate(async () => {
-    const blob = (window as Window & { outputPdf: Blob }).outputPdf;
+    const blob = window.outputPdf;
     return new Uint8Array(await blob.arrayBuffer()).toBase64();
   }), "base64");
   for (const n of [1, 2, 3]) {

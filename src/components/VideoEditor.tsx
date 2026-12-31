@@ -180,13 +180,14 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
       let offset = 0;
       position.current = 0;
       for (const clip of timeline.clips) {
-        if (cursor >= clip.start && cursor < clip.end) {
+        if (cursor >= clip.start && cursor <= clip.end) {
           position.current = offset + cursor - clip.start;
           break;
         }
         offset += clip.end - clip.start;
       }
     } else position.current = here.source;
+    setCursor(position.current);
     setOriginal(!original);
   }
 

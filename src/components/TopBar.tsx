@@ -292,7 +292,7 @@ export function TopBar({
     <header className={working ? (multi ? "working multi" : "working") : ""}>
       <div className="brand">
         <img src="/favicon.svg" alt="" width="30" height="30" />
-        <span>filesmith</span>
+        <span>FileSmith</span>
       </div>
       {working &&
         (multi ? (

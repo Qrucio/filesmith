@@ -15,7 +15,6 @@ test("output names preserve interior dots and Unicode while removing unsafe path
 test("names stay within a 255-byte limit without cutting Unicode characters", () => {
   const name = safeName("🖼".repeat(100), "webp");
   assert.equal(name, "🖼".repeat(62) + ".webp");
-  assert.ok(Buffer.byteLength(name) <= 255);
 });
 
 test("ZIP entries are unique after sanitizing, normalizing Unicode and truncating", async () => {

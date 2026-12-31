@@ -4,8 +4,8 @@ import type { Preferences } from "./types";
 export const codecs = { avc: "H.264", vp9: "VP9", vp8: "VP8" };
 export type Codec = keyof typeof codecs;
 export type VideoFormat = "mp4" | "webm";
-export const AUTO_RESOLUTIONS = [1440, 1080, 720] as const;
-export const MIN_AUTO_RESOLUTION = 720;
+const AUTO_RESOLUTIONS = [1440, 1080, 720] as const;
+const MIN_AUTO_RESOLUTION = AUTO_RESOLUTIONS.at(-1)!;
 
 export type VideoSettings = {
   format?: VideoFormat;

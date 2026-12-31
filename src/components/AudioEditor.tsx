@@ -101,7 +101,7 @@ const Wave = memo(function Wave({ audio, clips, zoom }: { audio: AudioInfo; clip
       ctx.scale(px, px);
       const count = frames(clips);
       const { peaks, length } = audio;
-      ctx.fillStyle = "#ff965b";
+      ctx.fillStyle = "#ff8f2b";
       let offset = 0;
       const step = w > 3000 ? 2 : 3;
       for (const clip of clips) {
@@ -752,7 +752,10 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
                     setDropTarget(i);
                   }}
                   onDragOver={(e) => e.preventDefault()}
-                  onDragLeave={() => setDropTarget((prev) => (prev === i ? undefined : prev))}
+                  onDragLeave={(e) => {
+                    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+                    setDropTarget((prev) => (prev === i ? undefined : prev));
+                  }}
                   onDragEnd={() => setDropTarget(undefined)}
                   onDrop={(e) => {
                     setDropTarget(undefined);

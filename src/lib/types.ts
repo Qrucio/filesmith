@@ -83,7 +83,6 @@ export interface Result extends ImageChanges {
   dpi?: number;
   thumb?: string;
   psnr?: number;
-  verdict?: Verdict;
   original?: boolean;
   blockedReason?: string;
   blockedBytes?: number;
