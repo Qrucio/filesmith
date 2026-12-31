@@ -25,6 +25,9 @@ axum-extra = { version = "0.10", default-features = false, features = ["typed-he
 getrandom = "0.4"
 librqbit = { version = "9.1.0", default-features = false, features = ["default-tls", "disable-upload"] }
 tokio = { version = "1", features = ["rt-multi-thread","io-util","time","sync","macros"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+semver = "1"
+sha2 = "0.10"
 
 [profile.dev]
 debug = 0

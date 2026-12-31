@@ -1,0 +1,1086 @@
+//! Background OTA updater backed by GitHub Releases.
+//!
+//! Checks `latest.json` over HTTPS, verifies SHA-256 and executable headers,
+//! atomically swaps the binary in place, and asks Rune to relaunch through
+//! `on_quit_request` so unsaved documents are never lost.
+use super::*;
+use reqwest::redirect;
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    env,
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Component, Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const REPO: &str = "Qrucio/filesmith";
+const MANIFEST_URL: &str = "https://github.com/Qrucio/filesmith/releases/latest/download/latest.json";
+const CHECK_INTERVAL_SECS: u64 = 6 * 60 * 60;
+const STARTUP_DELAY: Duration = Duration::from_secs(8);
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+const MAX_ARCHIVE_BYTES: u64 = 200 * 1024 * 1024;
+const MAX_BINARY_BYTES: u64 = 250 * 1024 * 1024;
+const AUTO_CHECK_WAKE: rune::WakeKey = rune::WakeKey::new(5);
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Manifest {
+    pub version: String,
+    #[serde(default)]
+    pub notes_url: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    pub platforms: BTreeMap<String, PlatformAsset>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PlatformAsset {
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+    pub entry: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub version: String,
+    pub notes_url: String,
+    pub notes: Option<String>,
+    pub asset: Option<PlatformAsset>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Persisted {
+    #[serde(default)]
+    last_check: u64,
+    #[serde(default)]
+    skipped_version: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Updater {
+    pub phase: Phase,
+    scheduled_at: Option<f64>,
+    auto_started: bool,
+    checking: bool,
+    installing: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Idle,
+    Checking,
+    Available {
+        release: Release,
+        can_install: bool,
+    },
+    Downloading {
+        version: String,
+        percent: Option<u8>,
+    },
+    Installing {
+        version: String,
+    },
+    Ready {
+        version: String,
+    },
+    Error {
+        message: String,
+        release: Option<Release>,
+        can_install: bool,
+    },
+}
+
+pub fn platform_key() -> Option<&'static str> {
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("linux-x86_64")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("linux-aarch64")
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some("macos-aarch64")
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some("macos-x86_64")
+    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        Some("windows-x86_64")
+    } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+        Some("windows-aarch64")
+    } else {
+        None
+    }
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn state_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let base = env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
+        return Some(base.join("filesmith").join("update.json"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let base = env::var_os("HOME").map(PathBuf::from)?;
+        return Some(
+            base.join("Library/Application Support/filesmith")
+                .join("update.json"),
+        );
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let base = env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/state")))?;
+        Some(base.join("filesmith").join("update.json"))
+    }
+}
+
+fn load_persisted(path: &Path) -> Persisted {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_persisted(path: &Path, data: &Persisted) {
+    let Some(dir) = path.parent() else { return };
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(dir)
+        && serde_json::to_writer(&mut tmp, data).is_ok()
+    {
+        let _ = tmp.persist(path);
+    }
+}
+
+fn is_dev_binary(exe: &Path) -> bool {
+    let text = exe.to_string_lossy().replace('\\', "/");
+    text.contains("/target/debug/")
+}
+
+fn should_auto_check(persisted: &Persisted, now: u64) -> bool {
+    persisted.last_check == 0
+        || now < persisted.last_check
+        || now.saturating_sub(persisted.last_check) >= CHECK_INTERVAL_SECS
+}
+
+fn auto_checks_enabled() -> bool {
+    if rune::is_headless() {
+        return false;
+    }
+    if env::var("FILESMITH_NO_UPDATE_CHECK")
+        .is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0")
+    {
+        return false;
+    }
+    if let Ok(exe) = env::current_exe()
+        && is_dev_binary(&exe)
+    {
+        return false;
+    }
+    true
+}
+
+/// Remove any leftover `.old` binary from a prior Windows in-place swap.
+pub fn cleanup_old_binary() {
+    let Ok(exe) = env::current_exe() else {
+        return;
+    };
+    let old = backup_path(&exe);
+    if old.exists() {
+        let _ = fs::remove_file(old);
+    }
+}
+
+fn backup_path(exe: &Path) -> PathBuf {
+    let name = exe
+        .file_name()
+        .map(|n| format!("{}.old", n.to_string_lossy()))
+        .unwrap_or_else(|| "filesmith.old".into());
+    exe.with_file_name(name)
+}
+
+fn validate_release_url(raw: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(raw).map_err(|_| "Invalid update URL".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("Update URL must use HTTPS".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Update URL must not contain credentials".into());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "Update URL is missing a host".to_string())?
+        .to_ascii_lowercase();
+    let allowed = host == "github.com"
+        || host == "api.github.com"
+        || host == "objects.githubusercontent.com"
+        || host == "release-assets.githubusercontent.com"
+        || host.ends_with(".githubusercontent.com");
+    if !allowed {
+        return Err(format!("Untrusted update host: {host}"));
+    }
+    Ok(parsed)
+}
+
+fn validate_sha256(hex: &str) -> Result<String, String> {
+    let normalized = hex.trim().to_ascii_lowercase();
+    if normalized.len() != 64 || !normalized.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid SHA-256 checksum in update manifest".into());
+    }
+    Ok(normalized)
+}
+
+fn validate_entry_name(entry: &str) -> Result<&str, String> {
+    if entry.is_empty() || entry.contains('/') || entry.contains('\\') {
+        return Err("Invalid archive entry name".into());
+    }
+    let mut comps = Path::new(entry).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(entry),
+        _ => Err("Invalid archive entry name".into()),
+    }
+}
+
+fn parse_version(raw: &str) -> Result<Version, String> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    Version::parse(trimmed).map_err(|_| format!("Invalid version string: {raw}"))
+}
+
+fn eval_manifest(manifest: Manifest, current_raw: &str, platform: Option<&str>) -> Result<Option<Release>, String> {
+    let current = parse_version(current_raw)?;
+    let latest = parse_version(&manifest.version)?;
+    if latest <= current {
+        return Ok(None);
+    }
+    let version = latest.to_string();
+    let notes_url = manifest
+        .notes_url
+        .filter(|u| validate_release_url(u).is_ok())
+        .unwrap_or_else(|| format!("https://github.com/{REPO}/releases/tag/v{version}"));
+    let asset = platform
+        .and_then(|key| manifest.platforms.get(key))
+        .cloned()
+        .map(|mut a| {
+            validate_release_url(&a.url)?;
+            a.sha256 = validate_sha256(&a.sha256)?;
+            validate_entry_name(&a.entry)?;
+            if a.size == 0 || a.size > MAX_ARCHIVE_BYTES {
+                return Err("Update archive size is out of bounds".into());
+            }
+            Ok::<_, String>(a)
+        })
+        .transpose()?;
+    Ok(Some(Release {
+        version,
+        notes_url,
+        notes: manifest.notes.filter(|n| !n.trim().is_empty()),
+        asset,
+    }))
+}
+
+fn is_dir_writable(dir: &Path) -> bool {
+    tempfile::NamedTempFile::new_in(dir).is_ok()
+}
+
+fn can_replace_exe() -> bool {
+    env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .is_some_and(|dir| is_dir_writable(&dir))
+}
+
+fn verify_binary_magic(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 4 {
+        return Err("Downloaded executable is truncated".into());
+    }
+    #[cfg(target_os = "linux")]
+    let ok = &bytes[..4] == b"\x7fELF";
+    #[cfg(target_os = "windows")]
+    let ok = &bytes[..2] == b"MZ";
+    #[cfg(target_os = "macos")]
+    let ok = matches!(
+        &bytes[..4],
+        [0xfe, 0xed, 0xfa, 0xce]
+            | [0xce, 0xfa, 0xed, 0xfe]
+            | [0xfe, 0xed, 0xfa, 0xcf]
+            | [0xcf, 0xfa, 0xed, 0xfe]
+            | [0xca, 0xfe, 0xba, 0xbe]
+            | [0xbe, 0xba, 0xfe, 0xca]
+    );
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    let ok = true;
+    if ok {
+        Ok(())
+    } else {
+        Err("Downloaded file is not a valid executable for this platform".into())
+    }
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn build_client(timeout: Duration) -> Result<reqwest::Client, String> {
+    let policy = redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 6 {
+            return attempt.error("Too many redirects");
+        }
+        match validate_release_url(attempt.url().as_str()) {
+            Ok(_) => attempt.follow(),
+            Err(err) => attempt.error(err),
+        }
+    });
+    reqwest::Client::builder()
+        .user_agent(format!("filesmith-desktop/{CURRENT_VERSION}"))
+        .redirect(policy)
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("Could not initialize network client: {e}"))
+}
+
+async fn fetch_manifest() -> Result<Manifest, String> {
+    let client = build_client(Duration::from_secs(20))?;
+    let mut resp = client
+        .get(MANIFEST_URL)
+        .send()
+        .await
+        .map_err(|e| format!("Could not check for updates: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Update server returned HTTP {}", resp.status().as_u16()));
+    }
+    if let Some(len) = resp.content_length()
+        && len > MAX_MANIFEST_BYTES
+    {
+        return Err("Update manifest is too large".into());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Failed reading update manifest: {e}"))?
+    {
+        if body.len() as u64 + chunk.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err("Update manifest is too large".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|e| format!("Invalid update manifest: {e}"))
+}
+
+fn extract_entry_to_temp(archive_path: &Path, entry: &str, dest_dir: &Path) -> Result<tempfile::NamedTempFile, String> {
+    let file = File::open(archive_path).map_err(|e| format!("Could not open update archive: {e}"))?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|e| format!("Could not read update archive: {e}"))?;
+    let mut entry_file = zip
+        .by_name(entry)
+        .map_err(|_| format!("Update archive is missing {entry}"))?;
+    if !entry_file.is_file() {
+        return Err("Update entry is not a regular file".into());
+    }
+    if entry_file.size() == 0 || entry_file.size() > MAX_BINARY_BYTES {
+        return Err("Update binary size is out of bounds".into());
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(dest_dir)
+        .map_err(|e| format!("Could not create temp file in install folder: {e}"))?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut written: u64 = 0;
+    let mut header = Vec::with_capacity(4);
+    loop {
+        let n = entry_file
+            .read(&mut buf)
+            .map_err(|e| format!("Could not extract update: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        written += n as u64;
+        if written > MAX_BINARY_BYTES {
+            return Err("Update binary exceeded size limit".into());
+        }
+        if header.len() < 4 {
+            let take = (4 - header.len()).min(n);
+            header.extend_from_slice(&buf[..take]);
+        }
+        tmp.write_all(&buf[..n])
+            .map_err(|e| format!("Could not write update binary: {e}"))?;
+    }
+    verify_binary_magic(&header)?;
+    tmp.as_file()
+        .sync_all()
+        .map_err(|e| format!("Could not flush update binary: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(tmp.path(), perms)
+            .map_err(|e| format!("Could not mark update executable: {e}"))?;
+    }
+    Ok(tmp)
+}
+
+fn replace_executable(staged: tempfile::NamedTempFile, target: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let backup = backup_path(target);
+        if backup.exists() {
+            let _ = fs::remove_file(&backup);
+        }
+        fs::rename(target, &backup)
+            .map_err(|e| format!("Could not move current executable aside: {e}"))?;
+        if let Err(err) = staged.persist(target) {
+            let _ = fs::rename(&backup, target);
+            return Err(format!("Could not install update: {}", err.error));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        staged
+            .persist(target)
+            .map_err(|err| format!("Could not install update: {}", err.error))?;
+        Ok(())
+    }
+}
+
+async fn download_and_verify(
+    asset: &PlatformAsset,
+    dest_dir: &Path,
+    mut on_progress: impl FnMut(Option<u8>),
+) -> Result<tempfile::NamedTempFile, String> {
+    let url = validate_release_url(&asset.url)?;
+    let expected_sha = validate_sha256(&asset.sha256)?;
+    let client = build_client(Duration::from_secs(300))?;
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Download failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Download failed (HTTP {})", resp.status().as_u16()));
+    }
+    if let Some(len) = resp.content_length()
+        && len != asset.size
+    {
+        return Err("Download size did not match update manifest".into());
+    }
+    let mut archive = tempfile::NamedTempFile::new_in(dest_dir)
+        .map_err(|e| format!("Could not create download file: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut received: u64 = 0;
+    let mut last_pct: Option<u8> = None;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Download interrupted: {e}"))?
+    {
+        received += chunk.len() as u64;
+        if received > asset.size || received > MAX_ARCHIVE_BYTES {
+            return Err("Download exceeded expected size".into());
+        }
+        hasher.update(&chunk);
+        archive
+            .write_all(&chunk)
+            .map_err(|e| format!("Could not write download: {e}"))?;
+        let pct = ((received.saturating_mul(100)) / asset.size.max(1)).min(100) as u8;
+        if last_pct != Some(pct) {
+            last_pct = Some(pct);
+            on_progress(Some(pct));
+        }
+    }
+    if received != asset.size {
+        return Err("Download was incomplete".into());
+    }
+    let actual_sha = to_hex(&hasher.finalize());
+    if actual_sha != expected_sha {
+        return Err("Update checksum mismatch — download discarded".into());
+    }
+    archive
+        .as_file()
+        .sync_all()
+        .map_err(|e| format!("Could not flush download: {e}"))?;
+    Ok(archive)
+}
+
+pub fn schedule_startup(s: &mut State, tx: &mut Tx) {
+    if s.updater.auto_started || !auto_checks_enabled() {
+        return;
+    }
+    s.updater.auto_started = true;
+    let should = state_path()
+        .map(|p| should_auto_check(&load_persisted(&p), now_unix()))
+        .unwrap_or(true);
+    if !should {
+        return;
+    }
+    let when = tx.clock() + STARTUP_DELAY.as_secs_f64();
+    s.updater.scheduled_at = Some(when);
+    tx.wake_at_key(AUTO_CHECK_WAKE, when);
+}
+
+pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
+    if s.updater.scheduled_at.is_some_and(|when| now >= when) {
+        s.updater.scheduled_at = None;
+        start_check(s, false);
+        return true;
+    }
+    false
+}
+
+pub fn start_check(s: &mut State, manual: bool) {
+    if s.updater.checking || s.updater.installing {
+        return;
+    }
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
+    s.updater.checking = true;
+    s.updater.scheduled_at = None;
+    if manual {
+        s.updater.phase = Phase::Checking;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("update check".into())
+        .spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| format!("Could not start update checker: {e}"))
+                .and_then(|rt| rt.block_on(fetch_manifest()))
+                .and_then(|m| eval_manifest(m, CURRENT_VERSION, platform_key()));
+            if let Some(path) = state_path() {
+                let mut data = load_persisted(&path);
+                data.last_check = now_unix();
+                save_persisted(&path, &data);
+            }
+            let skipped = state_path()
+                .and_then(|p| load_persisted(&p).skipped_version)
+                .unwrap_or_default();
+            let can_install = can_replace_exe();
+            handle.update(move |s: &mut State, tx: &mut Tx| {
+                s.updater.checking = false;
+                match result {
+                    Ok(Some(release)) => {
+                        if !manual && skipped == release.version {
+                            return;
+                        }
+                        let installable = can_install && release.asset.is_some();
+                        s.updater.phase = Phase::Available {
+                            release,
+                            can_install: installable,
+                        };
+                        tx.animated();
+                    }
+                    Ok(None) => {
+                        s.updater.phase = Phase::Idle;
+                        if manual {
+                            feedback::copied(
+                                s,
+                                &format!("Up to date (v{CURRENT_VERSION})"),
+                                tx,
+                            );
+                        }
+                    }
+                    Err(message) => {
+                        if manual {
+                            s.updater.phase = Phase::Error {
+                                message,
+                                release: None,
+                                can_install: false,
+                            };
+                            tx.animated();
+                        } else {
+                            s.updater.phase = Phase::Idle;
+                        }
+                    }
+                }
+            });
+        });
+    if spawned.is_err() {
+        s.updater.checking = false;
+        if manual {
+            s.updater.phase = Phase::Error {
+                message: "Could not start update check".into(),
+                release: None,
+                can_install: false,
+            };
+        }
+    }
+}
+
+pub fn start_install(s: &mut State, release: Release) {
+    if s.updater.installing {
+        return;
+    }
+    let Some(asset) = release.asset.clone() else {
+        s.updater.phase = Phase::Available {
+            release,
+            can_install: false,
+        };
+        return;
+    };
+    let Ok(exe) = env::current_exe() else {
+        s.updater.phase = Phase::Error {
+            message: "Could not locate current executable".into(),
+            release: Some(release),
+            can_install: false,
+        };
+        return;
+    };
+    let Some(dir) = exe.parent().map(Path::to_path_buf) else {
+        return;
+    };
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
+    s.updater.installing = true;
+    s.updater.phase = Phase::Downloading {
+        version: release.version.clone(),
+        percent: Some(0),
+    };
+    let version = release.version.clone();
+    let thread_release = release.clone();
+    let spawned = std::thread::Builder::new()
+        .name("update download".into())
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| format!("Could not start downloader: {e}"));
+            let archive = rt.and_then(|rt| {
+                let progress_handle = handle.clone();
+                let progress_ver = version.clone();
+                rt.block_on(download_and_verify(&asset, &dir, |pct| {
+                    let v = progress_ver.clone();
+                    progress_handle.update(move |s: &mut State, _tx: &mut Tx| {
+                        s.updater.phase = Phase::Downloading {
+                            version: v,
+                            percent: pct,
+                        };
+                    });
+                }))
+            });
+            let result = archive.and_then(|archive| {
+                let h = handle.clone();
+                let v = version.clone();
+                h.update(move |s: &mut State, tx: &mut Tx| {
+                    s.updater.phase = Phase::Installing { version: v };
+                    tx.animated();
+                });
+                let staged = extract_entry_to_temp(archive.path(), &asset.entry, &dir)?;
+                drop(archive);
+                replace_executable(staged, &exe)
+            });
+            handle.update(move |s: &mut State, tx: &mut Tx| {
+                s.updater.installing = false;
+                match result {
+                    Ok(()) => {
+                        s.updater.phase = Phase::Ready { version };
+                    }
+                    Err(message) => {
+                        let can_install = can_replace_exe() && thread_release.asset.is_some();
+                        s.updater.phase = Phase::Error {
+                            message,
+                            release: Some(thread_release),
+                            can_install,
+                        };
+                    }
+                }
+                tx.animated();
+            });
+        });
+    if spawned.is_err() {
+        s.updater.installing = false;
+        s.updater.phase = Phase::Error {
+            message: "Could not start update download".into(),
+            release: Some(release),
+            can_install: false,
+        };
+    }
+}
+
+pub fn dismiss(s: &mut State, skip_version: Option<String>, tx: &mut Tx) {
+    if let Some(ver) = skip_version
+        && let Some(path) = state_path()
+    {
+        let mut data = load_persisted(&path);
+        data.skipped_version = Some(ver);
+        save_persisted(&path, &data);
+    }
+    s.updater.phase = Phase::Idle;
+    tx.animated();
+}
+
+pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
+    if matches!(s.updater.phase, Phase::Idle) {
+        return None;
+    }
+    let max_w = (w - 32.).clamp(240., 460.);
+    let mut card = ui::floating(row())
+        .key("update-banner")
+        .max_w(max_w)
+        .h(40.)
+        .pl(12.)
+        .pr(6.)
+        .gap(8.)
+        .center_y()
+        .radius(10.)
+        .fill(t.stage)
+        .border(1., t.edge)
+        .shadow(6., 20., t.paper_shadow);
+
+    match &s.updater.phase {
+        Phase::Idle => return None,
+        Phase::Checking => {
+            card = card
+                .pr(12.)
+                .child(t.icon(&s.icons.history, 14., t.soft))
+                .child(t.label("Checking for updates…", 13., 500., t.muted));
+        }
+        Phase::Available {
+            release,
+            can_install,
+        } => {
+            let rel_for_install = release.clone();
+            let url = release.notes_url.clone();
+            let ver_skip = release.version.clone();
+            card = card
+                .child(el().size(7., 7.).radius(4.).fill(t.accent))
+                .child(
+                    t.label(format!("v{} available", release.version), 13., 500., t.ink)
+                        .truncate_middle(),
+                );
+            if *can_install {
+                card = card.child(
+                    row()
+                        .key("update-install")
+                        .role("button")
+                        .label(format!("Update to v{}", release.version))
+                        .focusable(true)
+                        .cursor(Cursor::Pointer)
+                        .px(10.)
+                        .h(28.)
+                        .center()
+                        .radius(6.)
+                        .fill(t.action_bg)
+                        .hover(t.action_hover)
+                        .child(t.label("Update", 12.5, 600., t.action_ink))
+                        .on_press(move |s: &mut State| {
+                            start_install(s, rel_for_install.clone());
+                        }),
+                );
+            } else {
+                let open_url = url.clone();
+                card = card.child(
+                    row()
+                        .key("update-download")
+                        .role("button")
+                        .label("Open release page")
+                        .focusable(true)
+                        .cursor(Cursor::Pointer)
+                        .px(10.)
+                        .h(28.)
+                        .center()
+                        .radius(6.)
+                        .fill(t.action_bg)
+                        .hover(t.action_hover)
+                        .child(t.label("Get update", 12.5, 600., t.action_ink))
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            if let Err(err) = tx.open_url(&open_url) {
+                                s.message = format!("Could not open link: {err}");
+                            }
+                        }),
+                );
+            }
+            card = card
+                .child(
+                    row()
+                        .key("update-notes")
+                        .role("button")
+                        .label("Release notes")
+                        .focusable(true)
+                        .cursor(Cursor::Pointer)
+                        .px(7.)
+                        .h(28.)
+                        .center()
+                        .radius(6.)
+                        .hover(t.hover)
+                        .child(t.label("Notes", 12.5, 500., t.muted))
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            if let Err(err) = tx.open_url(&url) {
+                                s.message = format!("Could not open link: {err}");
+                            }
+                        }),
+                )
+                .child(
+                    t.icon_btn("update-dismiss", "Skip this version", &s.icons.x, false)
+                        .size(26., 26.)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            dismiss(s, Some(ver_skip.clone()), tx);
+                        }),
+                );
+        }
+        Phase::Downloading { version, percent } => {
+            let pct = percent.unwrap_or(0);
+            let bar_w = 64.;
+            let fill_w = (bar_w * (pct as f32 / 100.)).round().max(2.);
+            card = card
+                .pr(12.)
+                .child(t.label(format!("Downloading v{version}… {pct}%"), 13., 500., t.ink))
+                .child(
+                    el().size(bar_w, 5.)
+                        .radius(3.)
+                        .fill(t.field)
+                        .child(el().size(fill_w, 5.).radius(3.).fill(t.accent)),
+                );
+        }
+        Phase::Installing { version } => {
+            card = card
+                .pr(12.)
+                .child(t.label(format!("Installing v{version}…"), 13., 500., t.ink));
+        }
+        Phase::Ready { version } => {
+            card = card
+                .child(t.icon(&s.icons.check, 15., t.good))
+                .child(t.label(format!("v{version} ready"), 13., 500., t.ink))
+                .child(
+                    row()
+                        .key("update-restart")
+                        .role("button")
+                        .label("Restart to update")
+                        .focusable(true)
+                        .cursor(Cursor::Pointer)
+                        .px(10.)
+                        .h(28.)
+                        .center()
+                        .radius(6.)
+                        .fill(t.action_bg)
+                        .hover(t.action_hover)
+                        .child(t.label("Restart", 12.5, 600., t.action_ink))
+                        .on_press(|_: &mut State, tx: &mut Tx| {
+                            tx.request_relaunch_with_reason(rune::QuitReason::Update);
+                        }),
+                )
+                .child(
+                    t.icon_btn("update-later", "Restart later", &s.icons.x, false)
+                        .size(26., 26.)
+                        .on_press(|s: &mut State, tx: &mut Tx| dismiss(s, None, tx)),
+                );
+        }
+        Phase::Error {
+            message,
+            release,
+            can_install,
+        } => {
+            card = card.child(
+                t.label(message, 12.5, 500., t.bad)
+                    .max_w(max_w - 110.)
+                    .truncate_middle(),
+            );
+            if *can_install
+                && let Some(rel) = release.clone()
+            {
+                card = card.child(
+                    row()
+                        .key("update-retry")
+                        .role("button")
+                        .label("Retry update")
+                        .focusable(true)
+                        .cursor(Cursor::Pointer)
+                        .px(8.)
+                        .h(28.)
+                        .center()
+                        .radius(6.)
+                        .hover(t.hover)
+                        .child(t.label("Retry", 12.5, 600., t.ink))
+                        .on_press(move |s: &mut State| start_install(s, rel.clone())),
+                );
+            }
+            card = card.child(
+                t.icon_btn("update-error-dismiss", "Dismiss", &s.icons.x, false)
+                    .size(26., 26.)
+                    .on_press(|s: &mut State, tx: &mut Tx| dismiss(s, None, tx)),
+            );
+        }
+    }
+
+    // Anchor bottom-right so it never collides with bottom-left notices/toasts.
+    let est_w = (match &s.updater.phase {
+        Phase::Idle => 0.0_f32,
+        Phase::Checking => 196.,
+        Phase::Available { can_install, .. } => {
+            if *can_install { 294. } else { 318. }
+        }
+        Phase::Downloading { .. } => 274.,
+        Phase::Installing { .. } => 168.,
+        Phase::Ready { .. } => 232.,
+        Phase::Error { release, .. } => {
+            if release.is_some() { 360. } else { 320. }
+        }
+    })
+    .min(max_w);
+    Some(card.absolute((w - est_w - 16.).max(16.), h - 54.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_manifest(version: &str) -> Manifest {
+        let mut platforms = BTreeMap::new();
+        platforms.insert(
+            "linux-x86_64".into(),
+            PlatformAsset {
+                url: format!(
+                    "https://github.com/Qrucio/filesmith/releases/download/v{version}/filesmith-v{version}-linux-x86_64.zip"
+                ),
+                sha256: "a".repeat(64),
+                size: 1024,
+                entry: "filesmith".into(),
+            },
+        );
+        Manifest {
+            version: version.into(),
+            notes_url: None,
+            notes: Some("Bug fixes".into()),
+            platforms,
+        }
+    }
+
+    #[test]
+    fn validates_urls_hashes_and_entry_names() {
+        assert!(validate_release_url(
+            "https://github.com/Qrucio/filesmith/releases/download/v0.2.0/app.zip"
+        )
+        .is_ok());
+        assert!(validate_release_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/123"
+        )
+        .is_ok());
+        assert!(validate_release_url("http://github.com/Qrucio/filesmith").is_err());
+        assert!(validate_release_url("https://user:pass@github.com/a").is_err());
+        assert!(validate_release_url("https://evilgithub.com/a").is_err());
+        assert!(validate_release_url("https://example.com/app.zip").is_err());
+
+        assert!(validate_sha256(&"AB".repeat(32)).is_ok());
+        assert!(validate_sha256("abcd").is_err());
+        assert!(validate_sha256(&"z".repeat(64)).is_err());
+
+        assert!(validate_entry_name("filesmith").is_ok());
+        assert!(validate_entry_name("filesmith.exe").is_ok());
+        assert!(validate_entry_name("../filesmith").is_err());
+        assert!(validate_entry_name("dir/filesmith").is_err());
+        assert!(validate_entry_name("dir\\filesmith").is_err());
+        assert!(validate_entry_name("").is_err());
+        assert!(validate_entry_name(".").is_err());
+    }
+
+    #[test]
+    fn compares_semver_and_rejects_downgrades() {
+        let m = sample_manifest("0.2.0");
+        let res = eval_manifest(m, "0.1.0", Some("linux-x86_64"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(res.version, "0.2.0");
+        assert_eq!(
+            res.notes_url,
+            "https://github.com/Qrucio/filesmith/releases/tag/v0.2.0"
+        );
+        assert!(res.asset.is_some());
+
+        assert!(eval_manifest(sample_manifest("0.1.0"), "0.1.0", Some("linux-x86_64"))
+            .unwrap()
+            .is_none());
+        assert!(eval_manifest(sample_manifest("0.0.9"), "0.1.0", Some("linux-x86_64"))
+            .unwrap()
+            .is_none());
+        assert!(eval_manifest(sample_manifest("v0.1.1"), "0.1.0", Some("linux-x86_64"))
+            .unwrap()
+            .is_some());
+
+        // Unsupported platform still surfaces release notes without an installable asset.
+        let win = eval_manifest(sample_manifest("0.2.0"), "0.1.0", Some("windows-x86_64"))
+            .unwrap()
+            .unwrap();
+        assert!(win.asset.is_none());
+    }
+
+    #[test]
+    fn extracts_and_atomically_replaces_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("update.zip");
+        let target_path = dir.path().join("filesmith");
+        fs::write(&target_path, b"old-binary").unwrap();
+
+        #[cfg(target_os = "linux")]
+        let payload: &[u8] = b"\x7fELFnew-binary-contents";
+        #[cfg(target_os = "windows")]
+        let payload: &[u8] = b"MZnew-binary-contents";
+        #[cfg(target_os = "macos")]
+        let payload: &[u8] = &[0xcf, 0xfa, 0xed, 0xfe, 1, 2, 3, 4];
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        let payload: &[u8] = b"new-binary-contents";
+
+        {
+            let file = File::create(&archive_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            writer
+                .start_file("filesmith", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(payload).unwrap();
+            writer.finish().unwrap();
+        }
+
+        let staged = extract_entry_to_temp(&archive_path, "filesmith", dir.path()).unwrap();
+        replace_executable(staged, &target_path).unwrap();
+        assert_eq!(fs::read(&target_path).unwrap(), payload);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&target_path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_binary_magic() {
+        assert!(verify_binary_magic(b"not a binary").is_err());
+        assert!(verify_binary_magic(b"").is_err());
+    }
+
+    #[test]
+    fn persists_throttle_and_skip_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("update.json");
+        assert!(should_auto_check(&load_persisted(&file), 1_000));
+        save_persisted(
+            &file,
+            &Persisted {
+                last_check: 1_000,
+                skipped_version: Some("0.2.0".into()),
+            },
+        );
+        let loaded = load_persisted(&file);
+        assert_eq!(loaded.skipped_version.as_deref(), Some("0.2.0"));
+        assert!(!should_auto_check(&loaded, 1_000 + 60));
+        assert!(should_auto_check(&loaded, 1_000 + CHECK_INTERVAL_SECS));
+        assert!(is_dir_writable(dir.path()));
+        assert!(is_dev_binary(Path::new("/tmp/app/target/debug/filesmith")));
+        assert!(!is_dev_binary(Path::new("/home/user/.local/share/filesmith/filesmith")));
+    }
+}

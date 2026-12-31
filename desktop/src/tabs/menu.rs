@@ -55,6 +55,7 @@ enum Action {
     CloseRight(u64),
     CloseLeft(u64),
     ReopenClosed,
+    CheckUpdates,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +116,10 @@ fn entries(s: &State, target: Option<u64>) -> Vec<Entry> {
         if !s.closed.is_empty() {
             items.extend([Entry::Separator, reopen]);
         }
+        items.extend([
+            Entry::Separator,
+            item(Action::CheckUpdates, "Check for updates…", "", true),
+        ]);
         return items;
     };
     let Some(idx) = s.docs.iter().position(|d| d.id == id) else {
@@ -263,6 +268,9 @@ fn run(s: &mut State, action: Action, tx: &mut Tx) {
                 s.reopen_tab();
                 s.reveal(tx);
             }
+        }
+        Action::CheckUpdates => {
+            updater::start_check(s, true);
         }
     }
 }

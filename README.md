@@ -29,6 +29,10 @@ On Linux, run `npm run desktop:install` to update the application launcher. **Op
 
 Use `npm run desktop:build` to build in `desktop/target/release` and `cargo test --locked --manifest-path desktop/Cargo.toml` to run native tests. For an offscreen layout check, use `npm run desktop -- --open sample:2 --open sample:4 --settle --size 1060x680 --scale 1 --snap /tmp/filesmith.png`.
 
+### Downloads & Auto-Updates
+
+Grab the latest Linux `x86_64` build from [GitHub Releases](https://github.com/Qrucio/filesmith/releases/latest), extract it, and run `sh install-linux.sh` (or run `./filesmith` directly). Installed copies automatically check for updates and can be updated in place from the app. Set `FILESMITH_NO_UPDATE_CHECK=1` to disable automatic background checks.
+
 ### Measuring PDF startup
 
 Run `desktop/bench/pdf-open.sh` after a release build on Linux with KWin Wayland, Xwayland, D-Bus, libX11 and Python 3 installed. Pass a binary path to test a different release. The script runs in a private virtual desktop and measures the time from launching FileSmith to seeing a colored marker on the first page of a copy of the bundled scan. It reports seven runs and the median for a new process and a second open in the running window. These timings include the first preview. Full-resolution rendering and text indexing can finish later. Use `PAGES=2000 RUNS=5 desktop/bench/pdf-open.sh` to test startup with additional blank pages.

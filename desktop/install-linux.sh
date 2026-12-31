@@ -1,15 +1,38 @@
 #!/bin/sh
-# Install the release build for this user, without modifying system file associations.
+# Install FileSmith for this user, without modifying system file associations.
+# Works from either an extracted release bundle or desktop/ after `npm run desktop:build`.
 set -eu
 cd "$(dirname "$0")"
 data=${XDG_DATA_HOME:-"$HOME/.local/share"}
 app="$data/filesmith"
 id=dev.filesmith.Filesmith
+
+if [ -x "./filesmith" ]; then
+    bin="./filesmith"
+elif [ -x "target/release/filesmith" ]; then
+    bin="target/release/filesmith"
+else
+    echo "Could not find filesmith binary. Build it first or run from an extracted release folder." >&2
+    exit 1
+fi
+
+if [ -d "./samples" ]; then
+    samples="./samples"
+else
+    samples="../public/samples"
+fi
+
+if [ -f "./OFL.txt" ]; then
+    ofl="./OFL.txt"
+else
+    ofl="fonts/OFL.txt"
+fi
+
 install -d "$app/samples" "$data/applications" "$data/icons/hicolor/scalable/apps" "$data/icons/hicolor/256x256/apps"
-install -m 755 target/release/filesmith "$app/filesmith.new"
+install -m 755 "$bin" "$app/filesmith.new"
 mv -f "$app/filesmith.new" "$app/filesmith"
-install -m 644 ../public/samples/* "$app/samples/"
-install -m 644 fonts/OFL.txt MEDIA-LICENSES.txt "$app/"
+install -m 644 "$samples"/* "$app/samples/"
+install -m 644 "$ofl" MEDIA-LICENSES.txt "$app/"
 install -m 644 art/app-icon.svg "$data/icons/hicolor/scalable/apps/$id.svg"
 install -m 644 art/app-icon.png "$data/icons/hicolor/256x256/apps/$id.png"
 entry="$data/applications/$id.desktop"
@@ -33,3 +56,4 @@ if command -v gtk-update-icon-cache >/dev/null && [ -f "$data/icons/hicolor/inde
     gtk-update-icon-cache -f -t "$data/icons/hicolor"
 fi
 if command -v kbuildsycoca6 >/dev/null; then kbuildsycoca6 --noincremental; fi
+echo "Installed FileSmith to $app/filesmith"

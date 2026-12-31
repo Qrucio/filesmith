@@ -20,6 +20,7 @@ mod session;
 mod syntax;
 mod text_view;
 mod ui;
+mod updater;
 mod viewer;
 mod writing;
 
@@ -384,6 +385,7 @@ struct State {
     shortcuts: bool,
     light: bool,
     message: String,
+    updater: updater::Updater,
 }
 
 impl State {
@@ -425,6 +427,7 @@ impl State {
             shortcuts: false,
             light: false,
             message: String::new(),
+            updater: Default::default(),
         }
     }
 
@@ -1484,6 +1487,27 @@ fn home_view(s: &State, t: &Theme, width: f32, height: f32) -> El {
             .absolute(width - 48., 14.)
             .on_press(|s: &mut State| s.shortcuts = true),
     );
+    if matches!(s.updater.phase, updater::Phase::Idle) {
+        let version_label = format!("v{}", updater::CURRENT_VERSION);
+        home = home.child(
+            row()
+                .key("check-updates-home")
+                .role("button")
+                .label(format!("FileSmith {version_label} — Check for updates"))
+                .help("Check for updates")
+                .help_delay(0.45)
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .h(26.)
+                .px(8.)
+                .center()
+                .radius(6.)
+                .hover(t.hover)
+                .absolute(width - 68., height - 38.)
+                .child(t.mono(version_label, 11.5, 400., t.soft))
+                .on_press(|s: &mut State| updater::start_check(s, true)),
+        );
+    }
     if s.samples_open {
         home = home.child(sample_picker(s, t, width, height));
     }
@@ -1508,7 +1532,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.animated();
     }
     let notice_changed = feedback::poll(s, now, tx);
-    viewer::poll(s, now, tx) || saved_elapsed || notice_changed
+    let update_changed = updater::poll(s, now, tx);
+    viewer::poll(s, now, tx) || saved_elapsed || notice_changed || update_changed
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -1648,6 +1673,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(notice) = feedback::view(s, &t, h) {
         root = root.child(notice);
+    }
+    if let Some(update) = updater::view(s, &t, w, h) {
+        root = root.child(update);
     }
     if let Some(menu) = tabs::menu::overlay(s, &t, w, h) {
         root = root.child(menu);
@@ -1933,6 +1961,14 @@ fn launch_files(
     (paths, light)
 }
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "--version" || a == "-V")
+    {
+        println!("filesmith {}", updater::CURRENT_VERSION);
+        return;
+    }
+    updater::cleanup_old_binary();
     const ID: &str = "dev.filesmith.Filesmith";
     rune::set_app_id(ID);
     if !rune::is_headless() && !rune::single_instance(ID) {
@@ -1981,6 +2017,7 @@ fn main() {
             handle.update(|s: &mut State, tx| {
                 if s.starting {
                     s.starting = false;
+                    updater::schedule_startup(s, tx);
                     if let Some(d) = s
                         .doc()
                         .filter(|d| matches!(d.kind(), Kind::Audio | Kind::Video))
