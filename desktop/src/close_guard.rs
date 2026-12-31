@@ -22,6 +22,7 @@ impl Request {
 impl Doc {
     pub fn dirty(&self) -> bool {
         self.text_meta.as_ref().is_some_and(|m| m.dirty)
+            || self.pdf_annots.as_ref().is_some_and(|a| a.dirty)
     }
 }
 
@@ -77,6 +78,9 @@ fn discard(s: &mut State, tx: &mut Tx) {
             if let Some(m) = d.text_meta.as_mut() {
                 m.dirty = false;
             }
+            if let Some(a) = d.pdf_annots.as_mut() {
+                a.dirty = false;
+            }
         }
     }
     finish(s, tx);
@@ -95,9 +99,10 @@ fn review(s: &mut State, id: u64, tx: &mut Tx) {
 fn can_save_all(req: &Request, s: &State) -> bool {
     let mut paths = HashSet::new();
     req.edited(s).all(|d| {
-        d.body.is_some()
-            && d.text_meta.as_ref().is_some_and(|m| m.baseline.is_some())
-            && d.path.as_ref().is_some_and(|path| paths.insert(path))
+        let text_ok = d.body.is_some()
+            && d.text_meta.as_ref().is_some_and(|m| m.baseline.is_some());
+        let pdf_ok = d.kind() == Kind::Pdf && d.pdf_annots.is_some();
+        (text_ok || pdf_ok) && d.path.as_ref().is_some_and(|path| paths.insert(path))
     })
 }
 
@@ -121,6 +126,10 @@ fn save_all(s: &mut State) -> Result<(), (u64, String)> {
         if !paths.insert(dest) {
             return Err(problem("is edited in two tabs. Save them separately."));
         }
+        if d.kind() == Kind::Pdf {
+            files.push((d.id, path.clone(), true));
+            continue;
+        }
         let disk = writing::read_text(path, &engine::extension(path))
             .map_err(|_| problem("couldn’t be read. Check the file before saving."))?;
         let meta = d.text_meta.as_ref().unwrap();
@@ -129,11 +138,15 @@ fn save_all(s: &mut State) -> Result<(), (u64, String)> {
         {
             return Err(problem("changed on disk. Review before saving."));
         }
-        files.push((d.id, path.clone()));
+        files.push((d.id, path.clone(), false));
     }
-    for (id, path) in files {
-        text_view::save_to_path(s, id, path, false)
-            .map_err(|e| (id, format!("Couldn’t save changes. {e}")))?;
+    for (id, path, is_pdf) in files {
+        let res = if is_pdf {
+            pdf_annot::ui::save_pdf_to_path(s, id, path, false).map_err(|e| e.to_string())
+        } else {
+            text_view::save_to_path(s, id, path, false)
+        };
+        res.map_err(|e| (id, format!("Couldn’t save changes. {e}")))?;
     }
     Ok(())
 }
@@ -145,6 +158,7 @@ fn primary(s: &mut State, tx: &mut Tx) {
         return;
     };
     let id = doc.id;
+    let is_pdf = doc.kind() == Kind::Pdf;
     let result = if req.edited(s).nth(1).is_some() {
         if !can_save_all(req, s) {
             review(s, id, tx);
@@ -160,8 +174,12 @@ fn primary(s: &mut State, tx: &mut Tx) {
         text_view::save(s, true, tx);
         return;
     } else if let Some(path) = doc.path.clone() {
-        text_view::save_to_path(s, id, path, false)
-            .map_err(|e| (id, format!("Couldn’t save changes. {e}")))
+        let res = if is_pdf {
+            pdf_annot::ui::save_pdf_to_path(s, id, path, false).map_err(|e| e.to_string())
+        } else {
+            text_view::save_to_path(s, id, path, false)
+        };
+        res.map_err(|e| (id, format!("Couldn’t save changes. {e}")))
     } else {
         review(s, id, tx);
         return;
@@ -187,7 +205,10 @@ pub fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
     let mut docs = request.edited(s);
     let first = docs.next()?;
     let count = 1 + docs.count();
-    let copy = first.text_meta.as_ref()?.format == writing::TextFormat::Docx;
+    let copy = first
+        .text_meta
+        .as_ref()
+        .is_some_and(|m| m.format == writing::TextFormat::Docx);
     let title = if count > 1 {
         format!("{count} files have unsaved changes")
     } else {

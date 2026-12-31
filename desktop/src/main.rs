@@ -10,6 +10,7 @@ mod large_text;
 mod media;
 mod music;
 mod pdf;
+mod pdf_annot;
 mod pdf_raster;
 mod pdf_scan;
 mod pdf_view;
@@ -203,6 +204,8 @@ struct Doc {
     pdf_texts: Vec<String>,
     pdf_ratios: Vec<f32>,
     pdf_runs: Vec<Vec<pdf_text::PdfTextRun>>,
+    pdf_annots: Option<pdf_annot::PdfAnnotState>,
+    pdf_annot_overlays: std::cell::RefCell<pdf_annot::ui::OverlayCache>,
     pdf_page_input: TextEdit,
     pdf_page_renders: BTreeMap<(u32, u8), (Pixels, u32)>,
     pdf_render_lru: VecDeque<(u32, u8)>,
@@ -469,6 +472,10 @@ impl State {
             d.pdf_page_renders.retain(|key, _| Some(key) == visible);
             d.pdf_render_lru.retain(|key| Some(key) == visible);
             d.pdf_renderers = Default::default();
+            if let Some(ann) = d.pdf_annots.as_mut() {
+                ann.release_caches();
+            }
+            d.pdf_annot_overlays.borrow_mut().clear();
             #[cfg(target_os = "linux")]
             {
                 d.tiles = Default::default();
@@ -528,6 +535,8 @@ impl State {
             pdf_texts: Vec::new(),
             pdf_ratios: Vec::new(),
             pdf_runs: Vec::new(),
+            pdf_annots: None,
+            pdf_annot_overlays: Default::default(),
             pdf_page_input: TextEdit::new("1"),
             pdf_page_renders: BTreeMap::new(),
             pdf_render_lru: VecDeque::new(),
@@ -1051,7 +1060,7 @@ impl State {
                     break;
                 };
                 let d = &mut self.docs[pos];
-                let Some(path) = d.path.clone() else { break };
+                let Some(path) = pdf_annot::ui::render_path(d) else { break };
                 let id = d.id;
                 let queue = if small {
                     &mut d.thumb_queue
@@ -1180,6 +1189,7 @@ impl State {
         self.dispatch_pdf();
         if self.doc().is_some_and(|d| d.id == id) {
             self.index_pdf(id);
+            pdf_annot::ui::ensure_loaded(self, id);
         }
     }
 }
@@ -1796,6 +1806,15 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
         {
             text_view::close_history(s, tx);
         }
+        Key::Escape
+            if s.doc().and_then(|d| d.pdf_annots.as_ref()).is_some_and(|a| {
+                a.pending_selection.is_some()
+                    || a.selected.is_some()
+                    || a.tool != pdf_annot::AnnotTool::Select
+            }) =>
+        {
+            pdf_annot::ui::key(s, key, mods, tx);
+        }
         Key::Escape => tx.set_full_screen(false),
         Key::Function(11) => s.toggle_focus(tx),
         Key::Command('/') | Key::Function(1) => s.shortcuts = true,
@@ -1804,6 +1823,7 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
             s.shortcuts = true
         }
         Key::Command('l') => s.light = !s.light,
+        _ if pdf_annot::ui::key(s, key, mods, tx) => {}
         _ if pdf_view::key(s, key, tx) => {}
         _ => return s.viewer_key(key, tx),
     }

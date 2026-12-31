@@ -68,6 +68,90 @@ impl PdfTextRun {
             ..self.rect
         }
     }
+
+    /// Compute a tight normalized bounding rect for an arbitrary byte selection
+    /// `[start..end)` in `self.text`, interpolating linearly within partial words.
+    pub fn selection_rect(&self, start: usize, end: usize) -> Option<PdfRect> {
+        let len = self.text.len();
+        if len == 0 {
+            return None;
+        }
+        let s = start.min(len);
+        let e = end.min(len);
+        if s >= e {
+            return None;
+        }
+        if self.words.is_empty() {
+            let f0 = s as f32 / len as f32;
+            let f1 = e as f32 / len as f32;
+            return Some(PdfRect {
+                x: (self.rect.x + self.rect.w * f0).clamp(0.0, 1.0),
+                w: (self.rect.w * (f1 - f0)).max(0.001),
+                ..self.rect
+            });
+        }
+        let word_end_byte = |idx: usize| -> usize {
+            self.words
+                .get(idx + 1)
+                .map(|w| (w.0 as usize).saturating_sub(1))
+                .unwrap_or(len)
+                .max(self.words[idx].0 as usize)
+        };
+        let interp_word_x = |idx: usize, byte_pos: usize, clamp_end: bool| -> f32 {
+            let (ws_u32, x0, x1) = self.words[idx];
+            let ws = ws_u32 as usize;
+            let we = word_end_byte(idx);
+            if byte_pos <= ws {
+                return x0;
+            }
+            if byte_pos >= we {
+                return x1;
+            }
+            if we <= ws {
+                return if clamp_end { x1 } else { x0 };
+            }
+            let frac = (byte_pos - ws) as f32 / (we - ws) as f32;
+            x0 + (x1 - x0) * frac
+        };
+        // Skip leading/trailing whitespace between words.
+        let trim_start = self
+            .text
+            .get(s..e)
+            .and_then(|sl| sl.find(|c: char| !c.is_whitespace()).map(|o| s + o))
+            .unwrap_or(s);
+        let trim_end = self
+            .text
+            .get(trim_start..e)
+            .and_then(|sl| {
+                sl.rfind(|c: char| !c.is_whitespace())
+                    .map(|o| trim_start + o + sl[o..].chars().next().map_or(1, char::len_utf8))
+            })
+            .unwrap_or(e);
+        if trim_start >= trim_end {
+            return None;
+        }
+        let first = self
+            .words
+            .partition_point(|w| w.0 as usize <= trim_start)
+            .saturating_sub(1);
+        let last = self
+            .words
+            .partition_point(|w| (w.0 as usize) < trim_end)
+            .saturating_sub(1)
+            .max(first);
+        let x0 = interp_word_x(first, trim_start, false);
+        let x1 = interp_word_x(last, trim_end, true);
+        let left = x0.min(x1).clamp(0.0, 1.0);
+        let right = x0.max(x1).clamp(0.0, 1.0);
+        if right <= left {
+            return Some(self.rect);
+        }
+        Some(PdfRect {
+            x: left,
+            w: (right - left).max(0.001),
+            ..self.rect
+        })
+    }
 }
 /// Extract per-page text lines with exact bounding boxes using Poppler's `pdftotext -bbox-layout`.
 pub fn extract_text_runs(path: &Path) -> Vec<Vec<PdfTextRun>> {

@@ -116,7 +116,7 @@ fn dispatch(s: &mut State) {
             break;
         };
         let renderers = d.pdf_renderers.clone();
-        let Some(path) = d.path.clone() else { return };
+        let Some(path) = pdf_annot::ui::render_path(d) else { return };
         let id = d.id;
         let handle = handle.clone();
         if rune::task::spawn("PDF detail", move || {

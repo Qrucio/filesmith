@@ -1013,6 +1013,10 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
 
     let show_sidebar = d.pdf_sidebar_open && d.pdf_mode == PdfViewMode::Read && !fullscreen;
     let sidebar_target = if show_sidebar { SIDEBAR_W } else { 0.0 };
+    let annot_bar_open = d.pdf_mode == PdfViewMode::Read
+        && !fullscreen
+        && d.pdf_annots.as_ref().is_some_and(|a| a.toolbar_open);
+    let annot_dirty = d.pdf_annots.as_ref().is_some_and(|a| a.dirty);
 
     let (find_results, active_hit_idx) = if d.find_open {
         let (_, res, active) = current_find_results(d);
@@ -1026,7 +1030,10 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
         .unwrap_or(&[]);
     let avail_w = width - sidebar_target;
     let show_toolbar = !fullscreen || d.find_open || d.pdf_jump_edit;
-    let avail_h = height - if show_toolbar { TOOLBAR_H } else { 0. };
+    // Annotation bar floats over the stage so toggling Edit never resizes,
+    // re-anchors, scrolls, or flashes any PDF page.
+    let toolbar_h = if show_toolbar { TOOLBAR_H } else { 0. };
+    let avail_h = height - toolbar_h;
     let total = d.data.pages.len();
     let counter_w = 28. + 16. * total.to_string().len() as f32;
     let zoom_label = format!("{:.0}%", scale(d, avail_w, avail_h) * 100.);
@@ -1244,10 +1251,28 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
             .child(t.vdivider(16.))
             .child(fit_segment);
         if !d.find_open {
-            right_group = row()
+            let mut view_actions = row()
                 .key("pdf-view-actions")
                 .center_y()
-                .gap(side_gap)
+                .gap(side_gap);
+            if annot_dirty && !annot_bar_open {
+                view_actions = view_actions.child(
+                    t.ghost_icon_label("pdf-quick-save", "Save", &ic.save, false)
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            crate::pdf_annot::ui::save_pdf(s, false, tx);
+                        }),
+                );
+            }
+            right_group = view_actions
+                .child(
+                    t.icon_btn(
+                        "pdf-annotate",
+                        "Annotate & highlight (A)",
+                        &ic.pen,
+                        annot_bar_open,
+                    )
+                    .on_press(crate::pdf_annot::ui::toggle_toolbar),
+                )
                 .child(
                     t.icon_btn("pdf-rotate", "Rotate clockwise (R)", &ic.rotate_cw, false)
                         .on_press(rotate),
@@ -1340,7 +1365,7 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
 
     // Keep closed panels out of the layout and raster queue. A width animation
     // would request a different page resolution on every intermediate frame.
-    let mut body_row = row().w_full().grow(1.);
+    let mut body_row = row().key("pdf-body").w_full().grow(1.);
     if show_sidebar {
         body_row = body_row.child(pdf_sidebar(d, t, ic, avail_w, avail_h).key("pdf-sidebar"));
     }
@@ -1350,6 +1375,42 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
         root = root.child(toolbar);
     }
     root = root.child(body_row);
+    if annot_bar_open {
+        for overlay in crate::pdf_annot::ui::floating_toolbar(
+            s,
+            d,
+            t,
+            ic,
+            sidebar_target,
+            toolbar_h,
+            avail_w,
+            avail_h,
+        ) {
+            root = root.child(overlay);
+        }
+    }
+    if d.pdf_mode == PdfViewMode::Read
+        && let Some(picker) = crate::pdf_annot::ui::selection_picker(d, t, ic)
+            .or_else(|| crate::pdf_annot::ui::selected_annot_bar(d, t, ic))
+    {
+        let top_docked = annot_bar_open
+            && d.pdf_annots
+                .as_ref()
+                .is_some_and(|a| a.bar_dock == crate::pdf_annot::DockEdge::Top);
+        let top_y = toolbar_h
+            + if top_docked {
+                crate::pdf_annot::ui::BAR_INSET + crate::pdf_annot::ui::BAR_THICKNESS + 8.0
+            } else {
+                14.0
+            };
+        let left_x = sidebar_target + (avail_w - 280.0).max(0.0) * 0.5;
+        root = root.child(
+            row()
+                .key("pdf-annot-float-wrap")
+                .absolute(left_x, top_y)
+                .child(picker),
+        );
+    }
     if !hits.is_empty()
         && PDF_FIND_CACHE.with(|cache| cache.borrow_mut().doc_state_mut(d.id).results_open)
     {
@@ -1811,6 +1872,17 @@ fn read_stage(
                     .absolute((dr.x * pw - 1.).max(0.), dr.y * ph),
             );
         }
+        // Layer 1.5: Cached per-page annotation overlays (at most 2 Els: Multiply + Normal)
+        // plus active live stroke buffer while drawing.
+        sheet = crate::pdf_annot::ui::render_page_overlays(
+            sheet,
+            d,
+            orig_n.saturating_sub(1) as usize,
+            orig_n,
+            rot,
+            pw,
+            ph,
+        );
         // Layer 2: Selectable text layer in Read mode (real cross-line Rune selection_group!)
         // Raster overscan is wider than the area that can contain a pointer
         // selection. Avoid shaping invisible text on the outer prefetch pages.
@@ -1824,6 +1896,13 @@ fn read_stage(
                     .key(format!("pdf-sel-{orig_n}"))
                     .size(text_w, text_h)
                     .selection_group(true)
+                    .on_selection_change(move |s: &mut State, change, tx| {
+                        crate::pdf_annot::ui::on_text_selection_change(s, orig_n, idx, change, tx);
+                    })
+                    .selection_menu(
+                        crate::pdf_annot::ui::build_selection_menu,
+                        crate::pdf_annot::ui::on_selection_menu_pick,
+                    )
                     .rotate(rot as f32 * std::f32::consts::FRAC_PI_2)
                     .absolute((pw - text_w) * 0.5, (ph - text_h) * 0.5);
                 let widths = page_run_widths(d.id, orig_n, runs);
@@ -1847,6 +1926,7 @@ fn read_stage(
                             .h(rh)
                             .child(
                                 rune::text(run.text.clone())
+                                    .key(format!("pt-{orig_n}-{ri}"))
                                     .font(sans(fs, 400.).tracking(0.).lh(rh))
                                     .color(Color::TRANSPARENT)
                                     .selectable(true)
@@ -1858,6 +1938,7 @@ fn read_stage(
                 sheet = sheet.child(sel_layer);
             }
         }
+        sheet = crate::pdf_annot::ui::attach_sheet_handlers(sheet, d, idx, orig_n, rot, pw, ph);
 
         stack = stack.child(
             el().key(format!("pdf-slot-{idx}"))

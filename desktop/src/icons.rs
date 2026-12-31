@@ -55,6 +55,14 @@ pub struct Icons {
     pub check: Pixels,
     pub save: Pixels,
     pub history: Pixels,
+    pub pen: Pixels,
+    pub highlighter: Pixels,
+    pub eraser: Pixels,
+    pub pointer: Pixels,
+    pub underline: Pixels,
+    pub strikethrough: Pixels,
+    pub trash: Pixels,
+    pub grip: Pixels,
 }
 
 impl Icons {
@@ -102,6 +110,14 @@ impl Icons {
             check: Pixels::new(),
             save: Pixels::new(),
             history: Pixels::new(),
+            pen: Pixels::new(),
+            highlighter: Pixels::new(),
+            eraser: Pixels::new(),
+            pointer: Pixels::new(),
+            underline: Pixels::new(),
+            strikethrough: Pixels::new(),
+            trash: Pixels::new(),
+            grip: Pixels::new(),
         }
     }
 
@@ -204,6 +220,30 @@ impl Icons {
             ),
             history: raster(
                 r#"<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>"#,
+            ),
+            pen: raster(
+                r#"<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>"#,
+            ),
+            highlighter: raster(
+                r#"<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>"#,
+            ),
+            eraser: raster(
+                r#"<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/>"#,
+            ),
+            pointer: raster(
+                r#"<path d="m4 4 7.07 17 2.51-7.39L21 11.07Z"/>"#,
+            ),
+            underline: raster(
+                r#"<path d="M6 4v6a6 6 0 0 0 12 0V4"/><line x1="4" x2="20" y1="20" y2="20"/>"#,
+            ),
+            strikethrough: raster(
+                r#"<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" x2="20" y1="12" y2="12"/>"#,
+            ),
+            trash: raster(
+                r#"<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>"#,
+            ),
+            grip: raster(
+                r##"<circle cx="9" cy="6" r="1.35" fill="#ffffff" stroke="none"/><circle cx="15" cy="6" r="1.35" fill="#ffffff" stroke="none"/><circle cx="9" cy="12" r="1.35" fill="#ffffff" stroke="none"/><circle cx="15" cy="12" r="1.35" fill="#ffffff" stroke="none"/><circle cx="9" cy="18" r="1.35" fill="#ffffff" stroke="none"/><circle cx="15" cy="18" r="1.35" fill="#ffffff" stroke="none"/>"##,
             ),
         }
     }
