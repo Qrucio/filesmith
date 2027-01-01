@@ -9,6 +9,9 @@ const IDLE: f64 = 2.2;
 const HIDE_CONTROLS: rune::WakeKey = rune::WakeKey::new(1);
 
 const HIDE_READOUT: rune::WakeKey = rune::WakeKey::new(71);
+const HIDE_RESUME: rune::WakeKey = rune::WakeKey::new(72);
+const RESUME_PROMPT_SECS: f64 = 14.0;
+const RESUME_MIN_SECS: f64 = 5.0;
 
 #[derive(Clone, Copy)]
 enum Readout {
@@ -19,6 +22,11 @@ enum Readout {
     Repeat,
     SubtitleTime,
     Loop,
+    AudioTrack,
+    SubTrack,
+    SubVisibility,
+    Shuffle,
+    Waveform,
 }
 
 // These marks belong to the current mpv instance. Leaving the tab drops both.
@@ -55,6 +63,7 @@ pub(super) struct Player {
     readout: Option<(Readout, f64)>,
     marks: Loop,
     fine_seek: bool,
+    sub_hidden: bool,
 }
 
 impl Default for Player {
@@ -74,6 +83,7 @@ impl Default for Player {
             readout: None,
             marks: Loop::Off,
             fine_seek: false,
+            sub_hidden: false,
         }
     }
 }
@@ -89,6 +99,7 @@ impl Player {
         self.readout = None;
         self.marks = Loop::Off;
         self.fine_seek = false;
+        self.sub_hidden = false;
     }
 
     fn controls_visible(&self, d: &Doc) -> bool {
@@ -97,6 +108,7 @@ impl Player {
             || self.over_controls
             || self.keyboard_controls
             || d.scrubbing
+            || d.video.buffering
             || self.hide_at.is_some()
     }
 
@@ -131,6 +143,15 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= s.doc().is_some_and(|d| {
             !s.player.controls_visible(d) && matches!(d.kind(), Kind::Image | Kind::Video)
         });
+    }
+    if let Some(d) = s
+        .doc_mut()
+        .filter(|d| d.kind() == Kind::Video && !d.video.resume_dismissed)
+        && d.video.resume_hide_at.is_some_and(|deadline| now >= deadline)
+    {
+        d.video.resume_dismissed = true;
+        d.video.resume_hide_at = None;
+        changed = true;
     }
     if changed {
         tx.animated();
@@ -177,16 +198,39 @@ impl State {
         }
         self.command(&format!("set speed {value}"));
     }
-    fn rate_next(&mut self) {
+    fn rate_step(&mut self, forward: bool) {
+        const STOPS: &[f32] = &[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
         if let Some(d) = self.doc() {
-            self.rate(match d.playback_rate {
-                1. => 1.25,
-                1.25 => 1.5,
-                1.5 => 2.,
-                2. => 0.5,
-                0.5 => 0.75,
-                _ => 1.,
-            });
+            let current = d.playback_rate;
+            let next = if forward {
+                STOPS
+                    .iter()
+                    .copied()
+                    .find(|&v| v > current + 1e-4)
+                    .unwrap_or(STOPS[0])
+            } else {
+                STOPS
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&v| v < current - 1e-4)
+                    .unwrap_or(*STOPS.last().unwrap())
+            };
+            self.rate(next);
+        }
+    }
+    fn rate_next(&mut self) {
+        self.rate_step(true);
+    }
+    fn toggle_shuffle(&mut self, tx: &mut Tx) {
+        self.shuffle = if self.shuffle.is_some() {
+            None
+        } else {
+            self.queue_selected()
+                .map(|id| (id, std::hash::RandomState::new()))
+        };
+        if let Some(id) = self.queue_selected() {
+            tx.scroll_into_view(format!("song-{id}"));
         }
     }
     fn repeat(&mut self) {
@@ -233,6 +277,10 @@ impl State {
         if let Some(d) = self.doc_mut() {
             d.scrubbing = !released;
             d.time = time;
+            if released && video && !drag.cancelled() && !d.video.resume_dismissed {
+                d.video.resume_dismissed = true;
+                d.video.resume_hide_at = None;
+            }
         }
         // Fine adjustments need the actual frame, even across a long GOP.
         self.player.fine_seek = !released && video && drag.dy <= -56.;
@@ -280,14 +328,21 @@ impl State {
         // Keep the picture clear on repeated keyboard adjustments. The pointer
         // still reveals the complete transport and owns its own idle timer.
         let video = d.kind() == Kind::Video;
-        if video && d.video.items.len() > 1 {
+        let audio = d.kind() == Kind::Audio;
+        let has_episodes = video && d.video.items.len() > 1;
+        let visible = self.player.controls_visible(d);
+        let playback_rate = d.playback_rate;
+        let time = d.time;
+        if has_episodes {
             match key {
-                Key::Text(c) if c == "e" => {
+                Key::Text(c) if c.eq_ignore_ascii_case("e") => {
                     episodes::toggle(self, tx);
                     return true;
                 }
-                Key::Text(c) if c == "n" || c == "p" => {
-                    self.episode_by(if c == "n" { 1 } else { -1 });
+                Key::Text(c)
+                    if c.eq_ignore_ascii_case("n") || c.eq_ignore_ascii_case("p") =>
+                {
+                    self.episode_by(if c.eq_ignore_ascii_case("n") { 1 } else { -1 });
                     self.reveal(tx);
                     return true;
                 }
@@ -297,12 +352,54 @@ impl State {
                     } else {
                         -1
                     });
+                    self.reveal(tx);
                     return true;
                 }
                 _ => {}
             }
         }
-        let visible = self.player.controls_visible(d);
+        if audio {
+            let queue_len = self.queue().len();
+            match key {
+                Key::Text(c)
+                    if queue_len > 1
+                        && (c.eq_ignore_ascii_case("n") || c.eq_ignore_ascii_case("p")) =>
+                {
+                    self.step_song(c.eq_ignore_ascii_case("n"), true, tx);
+                    return true;
+                }
+                Key::Text(c) if queue_len > 1 && c.eq_ignore_ascii_case("s") => {
+                    self.toggle_shuffle(tx);
+                    self.player.flash(Readout::Shuffle, tx);
+                    return true;
+                }
+                Key::Text(c) if c.eq_ignore_ascii_case("w") => {
+                    self.player.waveform = !self.player.waveform;
+                    if self.player.waveform {
+                        self.request_wave();
+                    }
+                    self.player.flash(Readout::Waveform, tx);
+                    return true;
+                }
+                Key::Text(c) if queue_len > 1 && c.eq_ignore_ascii_case("q") => {
+                    self.player.queue_hidden = !self.player.queue_hidden;
+                    tx.animated();
+                    if !self.player.queue_hidden
+                        && let Some(id) = self.queue_selected()
+                    {
+                        tx.scroll_into_view(format!("song-{id}"));
+                    }
+                    return true;
+                }
+                Key::Media(rune::MediaKey::Next | rune::MediaKey::Previous)
+                    if queue_len > 1 =>
+                {
+                    self.step_song(matches!(key, Key::Media(rune::MediaKey::Next)), true, tx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
         let feedback = match key {
             Key::Text(c) if c.eq_ignore_ascii_case("f") => {
                 self.toggle_focus(tx);
@@ -321,12 +418,6 @@ impl State {
                 return true;
             }
             _ if image => return image_view::key(self, key, tx),
-            Key::Media(rune::MediaKey::Next | rune::MediaKey::Previous)
-                if d.kind() == Kind::Audio && self.queue().len() > 1 =>
-            {
-                self.step_song(matches!(key, Key::Media(rune::MediaKey::Next)), true, tx);
-                return true;
-            }
             Key::Left | Key::Right => {
                 self.skip(if matches!(key, Key::Left) { -5. } else { 5. });
                 Readout::Seek
@@ -363,7 +454,7 @@ impl State {
                 Readout::Speed
             }
             Key::Text(c) => match c.as_str() {
-                " " | "k" => {
+                " " | "k" | "K" => {
                     self.toggle_play();
                     Readout::Playback
                 }
@@ -380,7 +471,7 @@ impl State {
                     Readout::Seek
                 }
                 "[" | "]" => {
-                    self.rate(d.playback_rate + if c == "[" { -0.25 } else { 0.25 });
+                    self.rate(playback_rate + if c == "[" { -0.25 } else { 0.25 });
                     Readout::Speed
                 }
                 "l" => {
@@ -388,7 +479,7 @@ impl State {
                     Readout::Repeat
                 }
                 "L" => {
-                    self.mark_loop(d.time);
+                    self.mark_loop(time);
                     self.player.flash(Readout::Loop, tx);
                     self.player.show_controls(tx);
                     return true;
@@ -397,21 +488,28 @@ impl State {
                     self.command(&format!("seek {c}0 absolute-percent"));
                     Readout::Seek
                 }
-                _ => {
-                    self.command(match c.as_str() {
-                        "j" => "cycle sub",
-                        "v" => "cycle sub-visibility",
-                        "#" => "cycle audio",
-                        "z" | "x" => {
-                            self.sync_sub(if c == "x" { 1 } else { -1 });
-                            self.player.flash(Readout::SubtitleTime, tx);
-                            return true;
-                        }
-                        _ => return false,
-                    });
-                    self.player.show_controls(tx);
+                _ if c.eq_ignore_ascii_case("j") => {
+                    self.command("cycle sub");
+                    self.player.flash(Readout::SubTrack, tx);
                     return true;
                 }
+                _ if c.eq_ignore_ascii_case("v") => {
+                    self.player.sub_hidden = !self.player.sub_hidden;
+                    self.command("cycle sub-visibility");
+                    self.player.flash(Readout::SubVisibility, tx);
+                    return true;
+                }
+                "#" => {
+                    self.command("cycle audio");
+                    self.player.flash(Readout::AudioTrack, tx);
+                    return true;
+                }
+                _ if c.eq_ignore_ascii_case("z") || c.eq_ignore_ascii_case("x") => {
+                    self.sync_sub(if c.eq_ignore_ascii_case("x") { 1 } else { -1 });
+                    self.player.flash(Readout::SubtitleTime, tx);
+                    return true;
+                }
+                _ => return false,
             },
             _ => return false,
         };
@@ -710,7 +808,7 @@ fn transport(s: &State, d: &Doc, t: &Theme, w: f32, fullscreen: bool) -> El {
         .child(
             button(
                 "viewer-rate",
-                "Playback speed ([ / ]) · Right-click to reset",
+                "Playback speed ([ / ]) · Shift-click slower · Right-click to reset",
             )
             .w(42.)
             .h(28.)
@@ -721,6 +819,7 @@ fn transport(s: &State, d: &Doc, t: &Theme, w: f32, fullscreen: bool) -> El {
                 Color::TRANSPARENT
             })
             .on_secondary_press(|s: &mut State, _, _| s.rate(1.))
+            .on_press_with(rune::Mods::SHIFT, |s: &mut State| s.rate_step(false))
             .on_press(State::rate_next)
             .child(t.label(
                 format!("{}×", d.playback_rate),
@@ -796,6 +895,94 @@ fn scrub_delta(dx: f32, dy: f32) -> f32 {
     dx * 2_f32.powf(((dy + 24.) / 32.).clamp(-6., 0.))
 }
 
+fn valid_resume_time(d: &Doc) -> Option<f64> {
+    let at = d.video.resume_at?;
+    let dur = d.data.duration();
+    if at < RESUME_MIN_SECS || (dur > 0. && at >= dur - RESUME_MIN_SECS) {
+        return None;
+    }
+    Some(at)
+}
+
+fn resume_prompt(d: &Doc, t: &Theme, ic: &Icons, h: f32, controls_shown: bool) -> El {
+    let Some(at) = valid_resume_time(d) else {
+        return el().size(0., 0.);
+    };
+    let bottom = if controls_shown {
+        TRANSPORT_HEIGHT + 24.
+    } else {
+        24.
+    };
+    let top = (h - bottom - 42.).max(16.);
+    let doc_id = d.id;
+    let stamp = clock(at);
+    row()
+        .key(format!("video-resume-prompt-{doc_id}"))
+        .absolute(20., top)
+        .h(42.)
+        .pl(14.)
+        .pr(6.)
+        .gap(10.)
+        .center_y()
+        .radius(12.)
+        .fill(color("#121319f0"))
+        .border(1., color("#ffffff22"))
+        .shadow(8., 28., color("#00000055"))
+        .on_mount(move |s: &mut State, tx: &mut Tx| {
+            let now = tx.clock();
+            if let Some(d) = s.doc_mut().filter(|d| d.id == doc_id)
+                && d.video.resume_hide_at.is_none()
+            {
+                let deadline = now + RESUME_PROMPT_SECS;
+                d.video.resume_hide_at = Some(deadline);
+                tx.wake_at_key(HIDE_RESUME, deadline);
+            }
+            tx.live_only();
+        })
+        .child(el().size(6., 6.).radius(3.).fill(t.accent))
+        .child(t.label(format!("Last left at {stamp}"), 13., 500., color("#f5f5f7")))
+        .child(
+            row()
+                .key("video-resume-btn")
+                .role("button")
+                .label(format!("Resume at {stamp}"))
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .h(28.)
+                .px(11.)
+                .center()
+                .radius(7.)
+                .fill(t.accent)
+                .hover(color("#85a8ff"))
+                .press_scale(0.96)
+                .press_motion(ease(0.08), ease(0.14))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(d) = s.doc_mut().filter(|d| d.id == doc_id) {
+                        d.time = at;
+                        d.video.resume_dismissed = true;
+                        d.video.resume_hide_at = None;
+                    }
+                    s.command(&format!("seek {at:.4} absolute+exact"));
+                    s.player.flash(Readout::Seek, tx);
+                    tx.cancel_wake(HIDE_RESUME);
+                    tx.animated();
+                })
+                .child(t.label("Resume", 12.5, 600., t.action_ink)),
+        )
+        .child(
+            t.icon_btn("video-resume-dismiss", "Dismiss", &ic.x, false)
+                .size(26., 26.)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(d) = s.doc_mut().filter(|d| d.id == doc_id) {
+                        d.video.resume_dismissed = true;
+                        d.video.resume_hide_at = None;
+                    }
+                    tx.cancel_wake(HIDE_RESUME);
+                    tx.animated();
+                }),
+        )
+}
+
 fn seek(mut surface: El, s: &State, d: &Doc, t: &Theme, width: f32) -> El {
     let span = d.data.duration();
     let video = d.kind() == Kind::Video;
@@ -810,8 +997,22 @@ fn seek(mut surface: El, s: &State, d: &Doc, t: &Theme, width: f32) -> El {
             });
     }
     if span > 0. {
+        let x_at = |at: f64| inset + (width - 2. * inset) * (at / span).clamp(0., 1.) as f32;
+        if video && let Some(at) = valid_resume_time(d) {
+            let rx = x_at(at).round();
+            surface = surface.child(
+                el().key("seek-last-left")
+                    .size(3., 12.)
+                    .radius(1.5)
+                    .absolute(rx - 1.5, 7.)
+                    .fill(t.accent)
+                    .border(0.5, color("#00000070"))
+                    .help(format!("Last left at {}", clock(at)))
+                    .inert(),
+            );
+        }
         let mark = |at: f64| {
-            let x = inset + (width - 2. * inset) * (at / span).clamp(0., 1.) as f32;
+            let x = x_at(at);
             el().size(2., 12.)
                 .radius(1.)
                 .absolute(x.round() - 1., 7.)
@@ -820,7 +1021,21 @@ fn seek(mut surface: El, s: &State, d: &Doc, t: &Theme, width: f32) -> El {
         surface = match s.player.marks {
             Loop::Off => surface,
             Loop::Start(a) => surface.child(mark(a)),
-            Loop::Range(a, b) => surface.child(mark(a)).child(mark(b)),
+            Loop::Range(a, b) => {
+                let x0 = x_at(a.min(b)).round();
+                let x1 = x_at(a.max(b)).round();
+                let band_h = if video { 6. } else { 26. };
+                let band_y = if video { 10. } else { 0. };
+                surface
+                    .child(
+                        el().size((x1 - x0).max(2.), band_h)
+                            .radius(2.)
+                            .absolute(x0, band_y)
+                            .fill(Color { a: 0.28, ..t.accent }),
+                    )
+                    .child(mark(a))
+                    .child(mark(b))
+            }
         };
     }
     let preview = if d.scrubbing {
@@ -839,7 +1054,12 @@ fn seek(mut surface: El, s: &State, d: &Doc, t: &Theme, width: f32) -> El {
         };
         if video {
             tag_w += 20.;
-            if s.player.fine_seek {
+            if let Some(at) = valid_resume_time(d)
+                && ((x - x_at_val(inset, width, span, at)).abs() <= 7.)
+            {
+                tag_w += 72.;
+                stamp += "   Last left";
+            } else if s.player.fine_seek {
                 tag_w += 72.;
                 stamp += "   Fine seek";
             }
@@ -891,6 +1111,10 @@ fn seek(mut surface: El, s: &State, d: &Doc, t: &Theme, width: f32) -> El {
         })
 }
 
+fn x_at_val(inset: f32, width: f32, span: f64, at: f64) -> f32 {
+    inset + (width - 2. * inset) * (at / span.max(0.001)).clamp(0., 1.) as f32
+}
+
 fn fraction(d: &Doc) -> f32 {
     (d.time / d.data.duration().max(0.001)).clamp(0., 1.) as f32
 }
@@ -898,6 +1122,42 @@ fn fraction(d: &Doc) -> f32 {
 fn precise_clock(time: f64) -> String {
     let ticks = (time.max(0.) * 100.).round() as u64;
     format!("{}.{:02}", clock((ticks / 100) as f64), ticks % 100)
+}
+
+fn split_track_title(title: &str) -> (&str, &str) {
+    title
+        .rsplit_once("  ·  ")
+        .filter(|(_, codec)| {
+            codec.len() <= 8
+                && codec
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        })
+        .unwrap_or((title, ""))
+}
+
+fn track_label(d: &Doc, subtitle: bool) -> String {
+    let current = &d.tracks[subtitle as usize];
+    if subtitle && current == "no" {
+        return "Subtitles off".into();
+    }
+    if let Some(tr) = d
+        .available_tracks
+        .iter()
+        .find(|tr| tr.subtitle == subtitle && tr.id.to_string() == *current)
+    {
+        let (name, _) = split_track_title(&tr.title);
+        let kind = if subtitle { "Subtitles" } else { "Audio" };
+        format!("{kind}: {name}")
+    } else if subtitle {
+        if d.available_tracks.iter().any(|tr| tr.subtitle) {
+            "Subtitles off".into()
+        } else {
+            "No subtitles".into()
+        }
+    } else {
+        "No audio track".into()
+    }
 }
 
 fn readout(s: &State, d: &Doc, t: &Theme, kind: Readout, width: f32, height: f32) -> El {
@@ -938,6 +1198,36 @@ fn readout(s: &State, d: &Doc, t: &Theme, kind: Readout, width: f32, height: f32
                 Loop::Range(a, b) => format!("{}  –  {}", precise_clock(a), precise_clock(b)),
             },
         ),
+        Readout::AudioTrack => (None, track_label(d, false)),
+        Readout::SubTrack => (None, track_label(d, true)),
+        Readout::SubVisibility => (
+            None,
+            if !d.available_tracks.iter().any(|tr| tr.subtitle) {
+                "No subtitles".into()
+            } else if s.player.sub_hidden || d.tracks[1] == "no" {
+                "Subtitles off".into()
+            } else {
+                track_label(d, true)
+            },
+        ),
+        Readout::Shuffle => (
+            Some(&ic.shuffle),
+            if s.shuffle.is_some() {
+                "Shuffle on"
+            } else {
+                "Shuffle off"
+            }
+            .into(),
+        ),
+        Readout::Waveform => (
+            Some(&ic.audio_lines),
+            if s.player.waveform {
+                "Waveform on"
+            } else {
+                "Waveform off"
+            }
+            .into(),
+        ),
     };
     let mut label = row()
         .h(32.)
@@ -955,7 +1245,7 @@ fn readout(s: &State, d: &Doc, t: &Theme, kind: Readout, width: f32, height: f32
         _ => 0.,
     };
     let top = if d.kind() == Kind::Audio {
-        8.
+        48.
     } else if bar >= 38. {
         ((bar - 32.) / 2.).round().min(20.)
     } else {
@@ -976,7 +1266,7 @@ fn live(t: &Theme, width: f32, height: f32, time: f64) -> El {
         .size(width, height)
         .gap(8.)
         .center()
-        .child(el().size(7., 7.).radius(4.).fill(t.orange))
+        .child(el().size(7., 7.).radius(4.).fill(t.bad))
         .child(t.label("Live", 13., 500., t.ink))
         .child(t.number(clock(time), t.muted))
 }
@@ -993,6 +1283,16 @@ fn video(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, show: bool, fullscreen: 
         })
         .on_double_press(State::toggle_focus)
         .on_wheel(|s: &mut State, e: rune::WheelEvent, tx| {
+            if e.dx.abs() > e.dy.abs() && e.dx != 0. {
+                let secs = if e.notch {
+                    -e.dx.signum() as f64 * 5.
+                } else {
+                    (-e.dx as f64 / 20.).clamp(-30., 30.)
+                };
+                s.skip(secs);
+                s.player.flash(Readout::Seek, tx);
+                return true;
+            }
             if e.dy == 0. {
                 return false;
             }
@@ -1023,9 +1323,6 @@ fn video(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, show: bool, fullscreen: 
     if show {
         if d.video.items.len() > 1 && !s.player.tracks_open {
             canvas = canvas.child(episodes::header(s, d, t));
-        }
-        if s.player.episodes_open {
-            return canvas;
         }
         let width = transport_width(w) - 32.;
         let dur = d.data.duration();
@@ -1156,6 +1453,9 @@ pub(super) fn stage(
             );
         }
     }
+    if d.kind() == Kind::Video && !d.video.resume_dismissed && valid_resume_time(d).is_some() {
+        canvas = canvas.child(resume_prompt(d, &dark, &s.icons, h, show));
+    }
     if let Some((kind, _)) = s.player.readout {
         canvas = canvas.child(readout(s, d, &dark, kind, width, h));
     }
@@ -1216,15 +1516,7 @@ fn tracks(ic: &Icons, d: &Doc, t: &Theme, w: f32, h: f32) -> El {
             let selected = d.tracks[subtitle as usize] == id;
             let prop = if subtitle { "sid" } else { "aid" };
             // Keep the language readable and line up the short codec suffixes.
-            let (name, codec) = title
-                .rsplit_once("  ·  ")
-                .filter(|(_, codec)| {
-                    codec.len() <= 8
-                        && codec
-                            .bytes()
-                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                })
-                .unwrap_or((&title, ""));
+            let (name, codec) = split_track_title(&title);
             let mut option = row().center_y().gap(8.).child(
                 t.label(
                     name,
@@ -1266,14 +1558,17 @@ fn tracks(ic: &Icons, d: &Doc, t: &Theme, w: f32, h: f32) -> El {
                     .press_scale(0.98)
                     .press_motion(ease(0.09), ease(0.16))
                     .on_press(move |s: &mut State| {
-                        if subtitle
-                            && id == "no"
-                            && let Some(d) = s.doc_mut()
-                        {
-                            d.video.languages[1] = "no".into();
+                        if subtitle {
+                            if id == "no" {
+                                if let Some(d) = s.doc_mut() {
+                                    d.video.languages[1] = "no".into();
+                                }
+                            } else if s.player.sub_hidden {
+                                s.player.sub_hidden = false;
+                                s.command("set sub-visibility yes");
+                            }
                         }
                         s.command(&format!("set {prop} {id}"));
-                        s.player.tracks_open = false;
                     })
                     .child(tick),
             );
@@ -1320,10 +1615,11 @@ fn tracks(ic: &Icons, d: &Doc, t: &Theme, w: f32, h: f32) -> El {
                     .child(t.label("Subtitle timing", 13., 500., t.muted))
                     .child(el().grow(1.))
                     .child(
-                        button("sub-earlier", "Earlier (Z)")
+                        button("sub-earlier", "Earlier 0.1 s (Z) · Shift-click 1.0 s")
                             .size(28., 28.)
                             .child(t.icon(&ic.minus, 14., t.ink))
-                            .on_press(|s: &mut State| s.sync_sub(-1)),
+                            .on_press(|s: &mut State| s.sync_sub(-1))
+                            .on_press_with(rune::Mods::SHIFT, |s: &mut State| s.sync_sub(-10)),
                     )
                     .child(
                         button("sub-reset", "Reset timing")
@@ -1339,10 +1635,11 @@ fn tracks(ic: &Icons, d: &Doc, t: &Theme, w: f32, h: f32) -> El {
                             .on_press(|s: &mut State| s.sync_sub(0)),
                     )
                     .child(
-                        button("sub-later", "Later (X)")
+                        button("sub-later", "Later 0.1 s (X) · Shift-click 1.0 s")
                             .size(28., 28.)
                             .child(t.icon(&ic.plus, 14., t.ink))
-                            .on_press(|s: &mut State| s.sync_sub(1)),
+                            .on_press(|s: &mut State| s.sync_sub(1))
+                            .on_press_with(rune::Mods::SHIFT, |s: &mut State| s.sync_sub(10)),
                     ),
             );
         }

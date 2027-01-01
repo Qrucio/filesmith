@@ -42,6 +42,7 @@ enum Zoom {
     By(f32),
     Pan(f32, f32),
     Rotate,
+    RotateCCW,
 }
 
 // Layout and gestures use window points. Only stored pan and zoom use physical pixels.
@@ -166,6 +167,12 @@ impl Viewport {
                 d.view_pan = [-y, x];
                 return;
             }
+            Zoom::RotateCCW => {
+                d.view_rotation = (d.view_rotation + 3) % 4;
+                let [x, y] = d.view_pan;
+                d.view_pan = [y, -x];
+                return;
+            }
             Zoom::Actual => 1.,
             Zoom::In => self.step(old, true),
             Zoom::Out => self.step(old, false),
@@ -209,7 +216,7 @@ fn percent(scale: f32) -> String {
     }
 }
 
-fn zoom(tx: &mut Tx, action: Zoom) {
+fn zoom(tx: &mut Tx, action: Zoom, animated: bool) {
     // Rune provides the window scale on the input event, before the layout callback.
     let dpi = tx.scale();
     tx.read_layout("image-viewer", move |s: &mut State, rect, tx| {
@@ -222,32 +229,143 @@ fn zoom(tx: &mut Tx, action: Zoom) {
         };
         let viewport = Viewport { w, h, dpi, iw, ih }.oriented(d.view_rotation);
         viewport.change(d, action, w / 2., h / 2.);
-        tx.instant();
+        if animated {
+            tx.animated();
+        } else {
+            tx.instant();
+        }
     });
 }
 
+fn has_alpha_format(d: &Doc) -> bool {
+    let Some(path) = d.path.as_ref() else {
+        return true;
+    };
+    matches!(
+        engine::extension(path).as_str(),
+        "png" | "webp" | "gif" | "svg" | "ico" | "avif" | "tif" | "tiff" | "bmp"
+    )
+}
+
+fn checkerboard() -> Pixels {
+    thread_local! {
+        static TILE: Pixels = {
+            let px = Pixels::new();
+            px.set(
+                2,
+                2,
+                vec![
+                    0x28, 0x2a, 0x31, 0xff, 0x36, 0x39, 0x42, 0xff,
+                    0x36, 0x39, 0x42, 0xff, 0x28, 0x2a, 0x31, 0xff,
+                ],
+            );
+            px
+        };
+    }
+    TILE.with(Clone::clone)
+}
+
+fn step_sibling(s: &mut State, delta: isize, tx: &mut Tx) -> bool {
+    let Some(slot) = s.active else { return false };
+    let Some(current_path) = s.docs.get(slot).and_then(|d| d.path.clone()) else {
+        return false;
+    };
+    let Some(dir) = current_path.parent() else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let mut siblings: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path != current_path
+                && (entry.file_name().as_encoded_bytes().starts_with(b".")
+                    || !entry.file_type().is_ok_and(|t| t.is_file())
+                    || Kind::of(&path).ok() != Some(Kind::Image))
+            {
+                return None;
+            }
+            Some(path)
+        })
+        .collect();
+    if siblings.len() < 2 {
+        return false;
+    }
+    siblings.sort_by_cached_key(|p| {
+        (
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase(),
+            p.clone(),
+        )
+    });
+    let Some(idx) = siblings.iter().position(|p| p == &current_path) else {
+        return false;
+    };
+    let next_idx = (idx as isize + delta).rem_euclid(siblings.len() as isize) as usize;
+    let next_path = siblings.swap_remove(next_idx);
+    if let Some(existing) = s
+        .docs
+        .iter()
+        .position(|d| d.path.as_ref() == Some(&next_path))
+    {
+        s.select_tab(existing);
+        s.reveal(tx);
+        return true;
+    }
+    if let Some(tab) = session::Tab::capture(&s.docs[slot]) {
+        s.remembered.remember(&tab);
+    }
+    s.leave_tab();
+    let mut doc = State::make_doc(
+        s.next_id,
+        Some(next_path.clone()),
+        file_stem_of(&next_path),
+        Kind::Image,
+    );
+    s.next_id += 1;
+    s.remembered.apply(&mut doc);
+    s.docs[slot] = doc;
+    s.tab_labels.take();
+    s.activate();
+    s.reveal(tx);
+    true
+}
+
 pub(super) fn key(s: &mut State, key: &Key, tx: &mut Tx) -> bool {
+    let at_fit = s.doc().is_some_and(|d| d.view_zoom == 0.);
+    match key {
+        Key::PageUp => return step_sibling(s, -1, tx),
+        Key::PageDown => return step_sibling(s, 1, tx),
+        Key::Left if at_fit => return step_sibling(s, -1, tx),
+        Key::Right if at_fit => return step_sibling(s, 1, tx),
+        _ => {}
+    }
     let pan = 48.;
-    let action = match key {
-        Key::Left => Zoom::Pan(pan, 0.),
-        Key::Right => Zoom::Pan(-pan, 0.),
-        Key::Up => Zoom::Pan(0., pan),
-        Key::Down => Zoom::Pan(0., -pan),
-        Key::Command('+' | '=') => Zoom::In,
-        Key::Command('-') => Zoom::Out,
-        Key::Command('0') => Zoom::Fit,
+    let (action, animated) = match key {
+        Key::Left => (Zoom::Pan(pan, 0.), false),
+        Key::Right => (Zoom::Pan(-pan, 0.), false),
+        Key::Up => (Zoom::Pan(0., pan), false),
+        Key::Down => (Zoom::Pan(0., -pan), false),
+        Key::Command('+' | '=') => (Zoom::In, true),
+        Key::Command('-') => (Zoom::Out, true),
+        Key::Command('0') => (Zoom::Fit, true),
         Key::Text(c) => match c.as_str() {
-            "+" | "=" => Zoom::In,
-            "-" => Zoom::Out,
-            "0" => Zoom::Fit,
-            "1" => Zoom::Actual,
-            "r" | "R" => Zoom::Rotate,
+            "+" | "=" => (Zoom::In, true),
+            "-" => (Zoom::Out, true),
+            "0" => (Zoom::Fit, true),
+            "1" => (Zoom::Actual, true),
+            "r" => (Zoom::Rotate, true),
+            "R" => (Zoom::RotateCCW, true),
             _ => return false,
         },
         _ => return false,
     };
     s.player.show_controls(tx);
-    zoom(tx, action);
+    zoom(tx, action, animated);
     true
 }
 
@@ -280,24 +398,44 @@ pub(super) fn view(
     } else {
         (dh, dw)
     };
+    let mut frame = el()
+        .key(format!("image-frame-{}", d.id))
+        .size(tw, th)
+        .rotate(d.view_rotation as f32 * std::f32::consts::FRAC_PI_2)
+        .absolute(
+            v.snap((w - dw) * 0.5 + x) + (dw - tw) * 0.5,
+            v.snap((h - dh) * 0.5 + y) + (dh - th) * 0.5,
+        )
+        .animated_changes()
+        .frame_motion(ease(0.16))
+        .offset_motion(ease(0.16))
+        .rotate_motion(ease(0.18));
+    if has_alpha_format(d) {
+        let tile = checkerboard();
+        frame = frame.child(
+            el().w_full()
+                .h_full()
+                .absolute(0., 0.)
+                .pixels_wrap(&tile, [0., 0., 16., 16.], rune::PixelsWrap::Repeat)
+                .image_filter(rune::ImageFilter::Nearest),
+        );
+    }
+    frame = frame.child(
+        el().w_full()
+            .h_full()
+            .absolute(0., 0.)
+            .pixels(px)
+            .image_filter(if scale >= 4. {
+                rune::ImageFilter::Nearest
+            } else {
+                rune::ImageFilter::Linear
+            }),
+    );
     let mut canvas = el()
         .key("image-viewer")
         .size(w, h)
         .clip_rounded(0.)
-        .child(
-            el().size(tw, th)
-                .pixels(px)
-                .rotate(d.view_rotation as f32 * std::f32::consts::FRAC_PI_2)
-                .image_filter(if scale >= 4. {
-                    rune::ImageFilter::Nearest
-                } else {
-                    rune::ImageFilter::Linear
-                })
-                .absolute(
-                    v.snap((w - dw) * 0.5 + x) + (dw - tw) * 0.5,
-                    v.snap((h - dh) * 0.5 + y) + (dh - th) * 0.5,
-                ),
-        )
+        .child(frame)
         .cursor(if dw > w || dh > h {
             Cursor::Grab
         } else if scale > 1. {
@@ -388,7 +526,7 @@ pub(super) fn view(
         let target = |el: El| el.size(HIT, HIT).radius(8.);
         let button = |id, label| target(super::button(id, label));
         let dims = if d.view_rotation % 2 == 1 {
-            format!("{} × {} px", v.iw, v.ih)
+            format!("{} × {} px", v.iw.round() as u32, v.ih.round() as u32)
         } else {
             dims.clone()
         };
@@ -407,7 +545,7 @@ pub(super) fn view(
             .child(
                 button("viewer-minus", "Zoom out (−)")
                     .disabled(at_min)
-                    .on_press(|_: &mut State, tx: &mut Tx| zoom(tx, Zoom::Out))
+                    .on_press(|_: &mut State, tx: &mut Tx| zoom(tx, Zoom::Out, true))
                     .child(t.icon(&ic.minus, 18., if at_min { t.soft } else { t.ink })),
             )
             .child(
@@ -440,13 +578,13 @@ pub(super) fn view(
                     } else {
                         Color::TRANSPARENT
                     })
-                    .on_press(|_: &mut State, tx: &mut Tx| zoom(tx, Zoom::Actual))
+                    .on_press(|_: &mut State, tx: &mut Tx| zoom(tx, Zoom::Actual, true))
                     .child(t.number(percent, if actual { t.active_ink } else { t.ink })),
             )
             .child(
                 button("viewer-plus", "Zoom in (+)")
                     .disabled(at_max)
-                    .on_press(|_: &mut State, tx: &mut Tx| zoom(tx, Zoom::In))
+                    .on_press(|_: &mut State, tx: &mut Tx| zoom(tx, Zoom::In, true))
                     .child(t.icon(&ic.plus, 18., if at_max { t.soft } else { t.ink })),
             )
             .child(
@@ -454,14 +592,20 @@ pub(super) fn view(
                     .w(FIT)
                     .checked(fit)
                     .fill(if fit { t.active_bg } else { Color::TRANSPARENT })
-                    .on_press(|_: &mut State, tx: &mut Tx| zoom(tx, Zoom::Fit))
+                    .on_press(|_: &mut State, tx: &mut Tx| zoom(tx, Zoom::Fit, true))
                     .child(t.label("Fit", 13., 500., if fit { t.active_ink } else { t.muted })),
             )
             .child(separator())
             .child(
-                button("viewer-rotate", "Rotate clockwise (R)")
-                    .on_press(|_: &mut State, tx: &mut Tx| zoom(tx, Zoom::Rotate))
-                    .child(t.icon(&ic.rotate_cw, 17., t.ink)),
+                button(
+                    "viewer-rotate",
+                    "Rotate (R clockwise · Shift+R counter-clockwise)",
+                )
+                .on_press(|_: &mut State, tx: &mut Tx| zoom(tx, Zoom::Rotate, true))
+                .on_press_with(rune::Mods::SHIFT, |_: &mut State, tx: &mut Tx| {
+                    zoom(tx, Zoom::RotateCCW, true)
+                })
+                .child(t.icon(&ic.rotate_cw, 17., t.ink)),
             )
             .child(target(focus_button(s, t, fullscreen)));
         let width = dims_w + 2. * DIVIDER + 4. * HIT + READOUT + FIT + 2. * INSET;
@@ -600,5 +744,22 @@ mod tests {
         assert_eq!(d.view_zoom, 0.);
         PHOTO.change(&mut d, Zoom::Actual, PHOTO.w / 2., PHOTO.h / 2.);
         assert_eq!(d.view_pan, [0., 0.]);
+    }
+
+    #[test]
+    fn counter_clockwise_rotate_inverts_clockwise_rotation_and_pan() {
+        let mut d = State::make_doc(1, None, String::new(), Kind::Image);
+        PHOTO.change(&mut d, Zoom::Actual, PHOTO.w / 2., PHOTO.h / 2.);
+        PHOTO.change(&mut d, Zoom::Pan(120., -48.), 0., 0.);
+        let original_pan = d.view_pan;
+        PHOTO.change(&mut d, Zoom::Rotate, 0., 0.);
+        assert_eq!(d.view_rotation, 1);
+        PHOTO
+            .oriented(1)
+            .change(&mut d, Zoom::RotateCCW, 0., 0.);
+        assert_eq!(d.view_rotation, 0);
+        assert_eq!(d.view_pan, original_pan);
+        PHOTO.change(&mut d, Zoom::RotateCCW, 0., 0.);
+        assert_eq!(d.view_rotation, 3);
     }
 }

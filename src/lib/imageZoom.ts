@@ -122,6 +122,17 @@ export function useImageZoom(
     if (!expanded && document.querySelector("dialog[open]")) return;
     if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable], [role=slider]")) return;
     const z = txRef.current.scale;
+    if (z > 1.02 && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+      const step = e.shiftKey ? 160 : 60;
+      const dx = e.key === "ArrowLeft" ? step : e.key === "ArrowRight" ? -step : 0;
+      const dy = e.key === "ArrowUp" ? step : e.key === "ArrowDown" ? -step : 0;
+      const clamped = clampOffsets(txRef.current.x + dx, txRef.current.y + dy, z);
+      if (clamped.x !== txRef.current.x || clamped.y !== txRef.current.y) {
+        applyTransform(clamped.x, clamped.y, z, true);
+      }
+      e.preventDefault();
+      return;
+    }
     if (e.key === "=" || e.key === "+") setZoomAt(z * 1.4);
     else if (e.key === "-" || e.key === "_") setZoomAt(z / 1.4);
     else if (e.key === "0" && z > 1) setZoomAt(1);

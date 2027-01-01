@@ -11,6 +11,8 @@ import {
   SkipBack,
   Trash2,
   Undo2,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import {
   editTimeline,
@@ -40,10 +42,16 @@ function locate(clips: Clip[], cursor: number) {
   throw new Error("Empty timeline");
 }
 
+const speeds = [0.5, 1, 1.25, 1.5, 2];
+
 function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
   const monitor = useRef<HTMLVideoElement>(null);
+  const cancelDraft = useRef(false);
   const [original, setOriginal] = useState(false);
   const [loop, setLoop] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [hover, setHover] = useState<{ pct: number; time: number }>();
   const [playing, setPlaying] = useState(false);
   const [cursor, setCursor] = useState(0);
   const [mark, setMark] = useState<number>();
@@ -56,12 +64,15 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
   const output = doc.result?.video && !original ? doc.result.blob : undefined;
   const media = output ?? doc.file;
   const draftPreview = !original && !output && !doc.result?.original;
+  const forceMuted = draftPreview && !!settings?.mute;
+  const effectiveMuted = muted || forceMuted;
   const crop = draftPreview && geometry(info, settings ?? {}).crop;
   useLayoutEffect(() => {
     const el = monitor.current!;
-    el.muted = draftPreview && !!settings?.mute;
+    el.muted = effectiveMuted;
     el.volume = draftPreview ? (settings?.volume ?? 100) / 100 : 1;
-  }, [draftPreview, settings?.mute, settings?.volume]);
+    el.playbackRate = speed;
+  }, [effectiveMuted, draftPreview, settings?.volume, speed]);
   const clips = original ? initial : timeline.clips;
   const total = frames(clips);
   const here = locate(clips, cursor);
@@ -111,6 +122,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
   const sourceReady = useRef(true);
   const loaded = useEffectEvent(() => {
     sourceReady.current = true;
+    if (monitor.current) monitor.current.playbackRate = speed;
     setWarning("");
     seek(position.current);
     if (resume.current) {
@@ -210,20 +222,79 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
     edit(reordered, cursor + direction * (adjacent.end - adjacent.start));
   }
 
+  const from = Math.min(mark ?? cursor, cursor);
+  const to = Math.max(mark ?? cursor, cursor);
+  const before = cursor - here.offset >= step * 0.99;
+  const after = here.end - cursor >= step * 0.99;
+  const split = () => edit([...sliceClips(clips, 0, cursor), ...sliceClips(clips, cursor, total)]);
+
   const handleKey = useEffectEvent((e: KeyboardEvent) => {
     if (
       e.defaultPrevented ||
+      e.altKey ||
       document.querySelector("dialog[open]") ||
       (e.target instanceof HTMLElement &&
         e.target.closest("select,textarea,[contenteditable],input:not(.video-seek)"))
     )
       return;
-    if (e.key === " ") {
+    if (e.ctrlKey || e.metaKey) {
+      if (e.key.toLowerCase() === "z" && !original) {
+        e.preventDefault();
+        edit(e.shiftKey ? "redo" : "undo");
+      }
+      return;
+    }
+    const lower = e.key.toLowerCase();
+    if (e.key === " " || lower === "k") {
       e.preventDefault();
       if (!e.repeat) play();
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !original) {
+    } else if (lower === "j") {
       e.preventDefault();
-      edit(e.shiftKey ? "redo" : "undo");
+      seek(cursor - 1);
+    } else if (lower === "l") {
+      e.preventDefault();
+      seek(cursor + 1);
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      if (e.target instanceof HTMLElement && e.target.classList.contains("video-seek")) return;
+      e.preventDefault();
+      const delta = e.shiftKey ? 1 : step;
+      seek(cursor + (e.key === "ArrowLeft" ? -delta : delta));
+    } else if (lower === "m" && !e.repeat && !forceMuted) {
+      e.preventDefault();
+      haptic.tap();
+      setMuted((v) => !v);
+    } else if (lower === "s" && !e.repeat && !original && before && after) {
+      e.preventDefault();
+      split();
+    } else if (lower === "i" && !e.repeat && !original) {
+      e.preventDefault();
+      haptic.tap();
+      monitor.current?.pause();
+      setMark(cursor);
+    } else if (lower === "o" && !e.repeat && !original) {
+      e.preventDefault();
+      if (mark !== undefined && to - from >= step && total - (to - from) >= step) {
+        edit([...sliceClips(clips, 0, from), ...sliceClips(clips, to, total)], from);
+      } else {
+        haptic.tap();
+        monitor.current?.pause();
+        setMark(cursor);
+      }
+    } else if ((e.key === "Delete" || e.key === "Backspace") && !e.repeat && !original) {
+      if (mark !== undefined && to - from >= step && total - (to - from) >= step) {
+        e.preventDefault();
+        edit([...sliceClips(clips, 0, from), ...sliceClips(clips, to, total)], from);
+      } else if (clips.length > 1) {
+        e.preventDefault();
+        edit(
+          clips.filter((_, i) => i !== here.index),
+          here.offset,
+        );
+      }
+    } else if (e.key === "Escape" && mark !== undefined) {
+      e.preventDefault();
+      haptic.tap();
+      setMark(undefined);
     }
   });
   useEffect(() => {
@@ -231,10 +302,6 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
     return () => window.removeEventListener("keydown", handleKey);
   }, []);
 
-  const from = Math.min(mark ?? cursor, cursor);
-  const to = Math.max(mark ?? cursor, cursor);
-  const before = cursor - here.offset >= step * 0.99;
-  const after = here.end - cursor >= step * 0.99;
   const boundaries = [0];
   for (const clip of clips) boundaries.push(boundaries.at(-1)! + clip.end - clip.start);
   const scrub = (next: number) => {
@@ -259,7 +326,6 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
     }
     seek(next);
   };
-  const split = () => edit([...sliceClips(clips, 0, cursor), ...sliceClips(clips, cursor, total)]);
   const active = doc.result?.video && !original ? doc.result : undefined;
   const codec = active?.video?.codec ?? info.codec;
   return (
@@ -350,19 +416,60 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
         >
           <Repeat />
         </button>
+        <button
+          className="icon"
+          title={forceMuted ? "Muted by output settings" : effectiveMuted ? "Unmute (M)" : "Mute (M)"}
+          aria-label={effectiveMuted ? "Unmute" : "Mute"}
+          aria-pressed={effectiveMuted}
+          disabled={forceMuted}
+          onClick={() => {
+            haptic.tap();
+            setMuted((v) => !v);
+          }}
+        >
+          {effectiveMuted ? <VolumeX /> : <Volume2 />}
+        </button>
+        <select
+          className="video-speed"
+          aria-label="Playback speed"
+          title="Playback speed"
+          value={speed}
+          onChange={(e) => {
+            haptic.tap();
+            setSpeed(Number(e.target.value));
+          }}
+        >
+          {speeds.map((s) => (
+            <option key={s} value={s}>
+              {s}×
+            </option>
+          ))}
+        </select>
         <label>
           <input
             aria-label="Playhead time"
             value={draft ?? timecode(cursor)}
             onFocus={(e) => {
+              cancelDraft.current = false;
               monitor.current?.pause();
               e.target.select();
             }}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") e.currentTarget.blur();
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                cancelDraft.current = true;
+                setDraft(undefined);
+                e.currentTarget.blur();
+              }
             }}
             onBlur={() => {
+              if (cancelDraft.current) {
+                cancelDraft.current = false;
+                return;
+              }
               const value = parseTime(draft ?? "");
               if (Number.isFinite(value)) seek(value);
               setDraft(undefined);
@@ -409,6 +516,15 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
             style={{ left: (from / total) * 100 + "%", width: ((to - from) / total) * 100 + "%" }}
           />
         )}
+        {hover && (
+          <span
+            className="video-hover-time"
+            style={{ left: `${Math.max(4, Math.min(96, hover.pct))}%` }}
+            aria-hidden="true"
+          >
+            {timecode(hover.time)}
+          </span>
+        )}
         <i style={{ left: (cursor / total) * 100 + "%" }} />
         <input
           type="range"
@@ -419,6 +535,14 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
           step="any"
           value={cursor}
           aria-valuetext={timecode(cursor)}
+          onPointerMove={(e) => {
+            if (e.pointerType !== "mouse") return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const frac = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 0;
+            setHover({ pct: frac * 100, time: frac * total });
+          }}
+          onPointerLeave={() => setHover(undefined)}
+          onPointerCancel={() => setHover(undefined)}
           onPointerDown={() => {
             const tol = Math.max(step, total * 0.005);
             lastSnap.current = boundaries.find((b) => Math.abs(position.current - b) <= tol) ?? null;
@@ -427,7 +551,8 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
           onKeyDown={(e) => {
             if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
               e.preventDefault();
-              seek(cursor + (e.key === "ArrowLeft" ? -step : step));
+              const delta = e.shiftKey ? 1 : step;
+              seek(cursor + (e.key === "ArrowLeft" ? -delta : delta));
             }
           }}
         />

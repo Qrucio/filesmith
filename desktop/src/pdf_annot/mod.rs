@@ -1,5 +1,5 @@
 //! Chrome-style PDF annotation model, coordinate transforms, simplification,
-//! hit-testing, undo/redo, cached overlay state, and PDF persistence.
+//! hit-testing, undo/redo, live stroke state, and PDF persistence.
 //!
 //! Canonical coordinates are normalized `[0..=1] × [0..=1]` in upright, visible
 //! (CropBox + PDF `/Rotate`) page space with origin at the top-left and +Y down,
@@ -7,6 +7,7 @@
 
 pub mod pdf_io;
 pub mod raster;
+pub mod shape;
 #[cfg(test)]
 mod tests;
 pub mod ui;
@@ -14,19 +15,20 @@ pub mod ui;
 use crate::pdf_text::{PdfRect, rotate_rect_cw};
 use lopdf::ObjectId;
 use rune::Pixels;
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 /// Maximum number of undo/redo commands kept per document.
 pub const MAX_UNDO_STEPS: usize = 200;
-/// Maximum number of per-page overlay caches kept resident per document.
-pub const MAX_OVERLAY_CACHE_PAGES: usize = 12;
-/// Maximum overlay width/height pixel budget (~3.5 MP) to keep memory tight.
-pub const MAX_OVERLAY_PIXELS: f64 = 3_500_000.0;
-/// Default RDP simplification tolerance in normalized page coordinates (~0.3 pt on Letter).
-pub const RDP_EPSILON_NORM: f32 = 0.0005;
-/// Minimum pointer distance in normalized coords while sampling live ink (~0.7 pt on Letter).
-pub const SAMPLE_MIN_DIST_NORM: f32 = 0.0011;
+/// Maximum live-stroke working bitmap budget (~2.2 MP) so pen-down allocation is instant.
+/// Committed strokes are re-rasterized into tight-bbox high-DPI masks on pointer up.
+pub const MAX_LIVE_PIXELS: f64 = 2_200_000.0;
+/// Maximum live-stroke edge in pixels.
+pub const MAX_LIVE_EDGE: f64 = 2048.0;
+/// Default RDP simplification tolerance in normalized page coordinates (~0.27 pt on Letter).
+pub const RDP_EPSILON_NORM: f32 = 0.00045;
+/// Minimum pointer distance in normalized coords while sampling live ink (~0.45 pt on Letter).
+pub const SAMPLE_MIN_DIST_NORM: f32 = 0.00075;
 /// Default highlighter opacity (matches Chrome/Acrobat vibrancy under Multiply blend).
 pub const HIGHLIGHT_OPACITY: f32 = 0.55;
 /// Default highlighter brush stroke opacity under Multiply blend.
@@ -52,10 +54,11 @@ impl DockEdge {
 }
 
 /// Active drag state for repositioning the floating annotation bar.
-/// Matches Apple Notes / PencilKit: the outer anchor tracks the pointer continuously
-/// from pointer-down (zero jump on collapse), the single persistent pill smoothly
-/// collapses into a `42×42` active-tool orb once dragged past the threshold, previews
-/// the target horizontal or vertical edge capsule, and blooms open on release.
+/// Matches Apple Notes / PencilKit: clicking empty space without moving does
+/// nothing (no flash, no drop zone, no cursor jump). Once dragged past
+/// `BAR_DRAG_THRESHOLD` it lifts smoothly; past `BAR_COLLAPSE_THRESHOLD` it
+/// collapses into a `42×42` active-tool orb, previews the target edge capsule,
+/// and blooms open on release.
 #[derive(Clone, Copy, Debug)]
 pub struct BarDrag {
     /// Dock edge where the drag started (locks pre-collapse orientation).
@@ -66,6 +69,8 @@ pub struct BarDrag {
     pub grab_offset: [f32; 2],
     /// Current continuous anchor (pointer position while dragging, stage-local).
     pub current_anchor: [f32; 2],
+    /// True only after pointer has actually moved past `BAR_DRAG_THRESHOLD`.
+    pub started: bool,
     /// Whether the dragged pill has collapsed into the single active-tool orb.
     pub collapsed: bool,
     /// Smoothed pointer velocity in points/sec for effortless flick snapping.
@@ -344,6 +349,12 @@ pub struct Annotation {
     pub color: AnnotColor,
     pub opacity: f32,
     pub kind: AnnotKind,
+    /// Optional note text (`/Contents`).
+    pub contents: Option<String>,
+    /// Optional author/title (`/T`).
+    pub author: Option<String>,
+    /// Optional modification timestamp (`/M`, PDF date string `D:YYYYMMDDHHmmSSZ`).
+    pub modified: Option<String>,
     /// Cached normalized upright axis-aligned bounding box for O(1) hit-test rejection.
     pub bbox: PdfRect,
 }
@@ -484,6 +495,34 @@ pub fn pick_annotation(
         .rposition(|a| hit_test_annot(a, p, tol_pt, upright_page_pt))
 }
 
+/// Find ALL annotation ids intersecting the swept segment `a -> b` (topmost first) so fast
+/// eraser swipes never jump over thin pen strokes between pointer samples.
+pub fn pick_annotations_along_segment(
+    annots: &[Annotation],
+    a: NormPoint,
+    b: NormPoint,
+    tol_pt: f32,
+    upright_page_pt: (f32, f32),
+) -> Vec<u64> {
+    let sx = upright_page_pt.0.max(1.0);
+    let sy = upright_page_pt.1.max(1.0);
+    let dist_pt = ((b.x - a.x) * sx).hypot((b.y - a.y) * sy);
+    let step_pt = (tol_pt * 0.65).max(3.0);
+    let steps = ((dist_pt / step_pt).ceil() as usize).clamp(1, 24);
+    let mut hits = Vec::new();
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let p = NormPoint::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+        if let Some(idx) = pick_annotation(annots, p, tol_pt, upright_page_pt) {
+            let id = annots[idx].id;
+            if !hits.contains(&id) {
+                hits.push(id);
+            }
+        }
+    }
+    hits
+}
+
 /// Iterative Ramer-Douglas-Peucker polyline simplification.
 /// Safe on arbitrarily long strokes (no recursion stack overflow risk).
 pub fn simplify_rdp(points: &[NormPoint], epsilon: f32) -> Box<[NormPoint]> {
@@ -587,22 +626,6 @@ pub struct PendingSelection {
     pub text_preview: String,
 }
 
-/// Cached per-page overlay bitmaps (separate Multiply highlight layer & Normal ink/markup layer).
-pub struct CachedOverlay {
-    /// Committed highlights + highlighter brush strokes (`BlendMode::Multiply`).
-    pub multiply_px: Option<Pixels>,
-    /// Committed pen strokes + underline/strikeout + selection ring (`BlendMode::Normal`).
-    pub normal_px: Option<Pixels>,
-    /// Pixel dimensions of the cached overlay buffers.
-    pub size: (u32, u32),
-    /// Page revision rendered into these buffers.
-    pub rev: u64,
-    /// UI rotation rendered into these buffers (`0..4`).
-    pub ui_rot: u8,
-    /// Selected annotation id baked into the selection ring (if on this page).
-    pub selected_id: Option<u64>,
-}
-
 /// In-progress freehand stroke rasterized incrementally at display refresh rate.
 pub struct LiveStroke {
     pub page_slot: usize,
@@ -614,12 +637,18 @@ pub struct LiveStroke {
     pub upright_page_pt: (f32, f32),
     /// Raw (distance-filtered) points in normalized upright page coords.
     pub points: Vec<NormPoint>,
+    /// Last committed midpoint of the quadratic Bezier smoothing spline.
+    pub last_mid: NormPoint,
     /// Incremental RGBA bitmap buffer (straight alpha).
     pub rgba: Vec<u8>,
     /// Per-pixel coverage buffer for highlighter strokes (prevents dark joint overlapping).
     pub coverage: Vec<u8>,
     pub size: (u32, u32),
     pub px: Pixels,
+    /// Bounding pixel rect currently painted into `rgba` (for fast partial clear/redraw).
+    pub last_dirty: Option<[u32; 4]>,
+    /// Hold-to-snap recognition, morph animation, and live reshape state.
+    pub shape: Option<shape::ShapeLiveState>,
 }
 
 /// Per-document annotation state attached to `Doc`.
@@ -638,10 +667,10 @@ pub struct PdfAnnotState {
     pub loading: bool,
     /// Per-page annotations indexed by `orig_n - 1` (`page_slot`).
     pub pages: BTreeMap<usize, Vec<Annotation>>,
-    /// Per-page monotonic revision counter for overlay cache invalidation.
-    pub page_rev: BTreeMap<usize, u64>,
     /// Original PDF objects removed/modified so saving removes them cleanly.
     pub deleted_source_objs: HashSet<ObjectId>,
+    /// Page slots (`orig_n - 1`) whose base raster must be refreshed after a save or clean-base rebuild.
+    pub dirty_base_pages: HashSet<usize>,
     /// Clean-base temp PDF used by Poppler when an `in_base_raster` annotation was edited/erased.
     pub clean_base_path: Option<PathBuf>,
     pub clean_base_gen: u64,
@@ -652,11 +681,10 @@ pub struct PdfAnnotState {
     pub pending_selection: Option<PendingSelection>,
     /// Active drag-erase batch (grouped into a single Undo entry on pointer up).
     pub erase_batch: Vec<UndoAction>,
+    /// Previous eraser point `(page_slot, norm)` for segment-swept hit testing.
+    pub erase_last_pt: Option<(usize, NormPoint)>,
     /// Active drag-erase already-hit page guard & stroke state.
     pub live_stroke: Option<LiveStroke>,
-    /// Per-page committed overlay bitmap cache with LRU eviction.
-    pub overlays: BTreeMap<usize, CachedOverlay>,
-    pub overlay_lru: VecDeque<usize>,
     /// Undo & redo stacks.
     pub undo: Vec<UndoAction>,
     pub redo: Vec<UndoAction>,
@@ -684,17 +712,16 @@ impl PdfAnnotState {
             loaded: false,
             loading: false,
             pages: BTreeMap::new(),
-            page_rev: BTreeMap::new(),
             deleted_source_objs: HashSet::new(),
+            dirty_base_pages: HashSet::new(),
             clean_base_path: None,
             clean_base_gen: 0,
             clean_base_dirty: false,
             selected: None,
             pending_selection: None,
             erase_batch: Vec::new(),
+            erase_last_pt: None,
             live_stroke: None,
-            overlays: BTreeMap::new(),
-            overlay_lru: VecDeque::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             next_id: 1,
@@ -714,25 +741,6 @@ impl PdfAnnotState {
 
     pub fn page_annots(&self, page_slot: usize) -> &[Annotation] {
         self.pages.get(&page_slot).map(Vec::as_slice).unwrap_or(&[])
-    }
-
-    pub fn has_overlay_annots(&self, page_slot: usize) -> bool {
-        let sel_id = self
-            .selected
-            .filter(|&(slot, _)| slot == page_slot)
-            .map(|(_, id)| id);
-        self.page_annots(page_slot)
-            .iter()
-            .any(|a| !a.in_base_raster || sel_id == Some(a.id))
-    }
-
-    pub fn page_revision(&self, page_slot: usize) -> u64 {
-        self.page_rev.get(&page_slot).copied().unwrap_or(0)
-    }
-
-    fn bump_page(&mut self, page_slot: usize) {
-        let rev = self.page_rev.entry(page_slot).or_insert(0);
-        *rev = rev.wrapping_add(1);
     }
 
     pub fn selected_annot(&self) -> Option<(usize, &Annotation)> {
@@ -770,13 +778,15 @@ impl PdfAnnotState {
             color,
             opacity,
             kind,
+            contents: None,
+            author: None,
+            modified: Some(pdf_io::now_pdf_date()),
             bbox,
         };
         self.pages
             .entry(page_slot)
             .or_default()
             .push(annot.clone());
-        self.bump_page(page_slot);
         self.dirty = true;
         self.push_undo(UndoAction::Add { page_slot, annot });
         id
@@ -795,12 +805,12 @@ impl PdfAnnotState {
             && let Some(obj) = annot.source_obj
         {
             self.deleted_source_objs.insert(obj);
+            self.dirty_base_pages.insert(page_slot);
             self.clean_base_dirty = true;
         }
         if self.selected == Some((page_slot, id)) {
             self.selected = None;
         }
-        self.bump_page(page_slot);
         self.dirty = true;
         let action = UndoAction::Remove {
             page_slot,
@@ -870,13 +880,14 @@ impl PdfAnnotState {
                 }
                 a.in_base_raster = false;
             }
+            a.modified = Some(pdf_io::now_pdf_date());
             (before, a.clone())
         };
         if let Some(obj) = need_clean {
             self.deleted_source_objs.insert(obj);
+            self.dirty_base_pages.insert(page_slot);
             self.clean_base_dirty = true;
         }
-        self.bump_page(page_slot);
         self.dirty = true;
         self.push_undo(UndoAction::Update {
             page_slot,
@@ -905,7 +916,6 @@ impl PdfAnnotState {
                         .or_default()
                         .push(annot.clone());
                 }
-                self.bump_page(*page_slot);
             }
             UndoAction::Remove {
                 page_slot,
@@ -920,6 +930,7 @@ impl PdfAnnotState {
                         && let Some(obj) = restored.source_obj
                     {
                         self.deleted_source_objs.remove(&obj);
+                        self.dirty_base_pages.insert(*page_slot);
                         self.clean_base_dirty = true;
                         restored.in_base_raster = true;
                     }
@@ -935,13 +946,13 @@ impl PdfAnnotState {
                         && let Some(obj) = annot.source_obj
                     {
                         self.deleted_source_objs.insert(obj);
+                        self.dirty_base_pages.insert(*page_slot);
                         self.clean_base_dirty = true;
                     }
                     if self.selected == Some((*page_slot, annot.id)) {
                         self.selected = None;
                     }
                 }
-                self.bump_page(*page_slot);
             }
             UndoAction::Update {
                 page_slot,
@@ -958,14 +969,15 @@ impl PdfAnnotState {
                     && let Some(obj) = before.source_obj
                 {
                     self.deleted_source_objs.remove(&obj);
+                    self.dirty_base_pages.insert(*page_slot);
                     self.clean_base_dirty = true;
                 } else if !undo && before.in_base_raster
                     && let Some(obj) = before.source_obj
                 {
                     self.deleted_source_objs.insert(obj);
+                    self.dirty_base_pages.insert(*page_slot);
                     self.clean_base_dirty = true;
                 }
-                self.bump_page(*page_slot);
             }
             UndoAction::Batch(items) => {
                 if undo {
@@ -1013,10 +1025,6 @@ impl PdfAnnotState {
         if self.pages.is_empty() && !self.dirty {
             self.pages = pages;
             self.next_id = max_id;
-            let slots: Vec<usize> = self.pages.keys().copied().collect();
-            for slot in slots {
-                self.bump_page(slot);
-            }
         } else {
             for (slot, mut list) in pages {
                 for a in &mut list {
@@ -1027,7 +1035,6 @@ impl PdfAnnotState {
                 let mut combined = list;
                 combined.append(entry);
                 *entry = combined;
-                self.bump_page(slot);
             }
             self.next_id = max_id;
         }
@@ -1040,9 +1047,9 @@ impl PdfAnnotState {
     pub fn mark_saved(&mut self, written: &std::collections::HashMap<u64, ObjectId>) {
         self.dirty = false;
         self.deleted_source_objs.clear();
+        self.dirty_base_pages.clear();
         self.drop_clean_base();
         self.clean_base_dirty = false;
-        let touched: Vec<usize> = self.pages.keys().copied().collect();
         for list in self.pages.values_mut() {
             for a in list {
                 if let Some(&oid) = written.get(&a.id) {
@@ -1051,95 +1058,32 @@ impl PdfAnnotState {
                 a.in_base_raster = true;
             }
         }
-        for slot in touched {
-            self.bump_page(slot);
-        }
-        self.overlays.clear();
-        self.overlay_lru.clear();
     }
 
-    /// Compute the overlay raster pixel dimensions matching the displayed sheet size and HiDPI scale.
-    pub fn overlay_size(pw: f32, ph: f32, scale: f32) -> (u32, u32) {
+    /// Compute the lightweight working bitmap dimensions for an active `LiveStroke`.
+    pub fn live_stroke_size(pw: f32, ph: f32, scale: f32) -> (u32, u32) {
         let s = scale.clamp(1.0, 2.0) as f64;
         let mut w = (pw.max(1.0) as f64) * s;
         let mut h = (ph.max(1.0) as f64) * s;
         let pixels = w * h;
-        if pixels > MAX_OVERLAY_PIXELS {
-            let k = (MAX_OVERLAY_PIXELS / pixels).sqrt();
+        if pixels > MAX_LIVE_PIXELS {
+            let k = (MAX_LIVE_PIXELS / pixels).sqrt();
             w *= k;
             h *= k;
         }
-        (w.round().clamp(64.0, 2400.0) as u32, h.round().clamp(64.0, 2400.0) as u32)
+        let max_dim = w.max(h);
+        if max_dim > MAX_LIVE_EDGE {
+            let k = MAX_LIVE_EDGE / max_dim;
+            w *= k;
+            h *= k;
+        }
+        (w.round().clamp(64.0, MAX_LIVE_EDGE) as u32, h.round().clamp(64.0, MAX_LIVE_EDGE) as u32)
     }
 
-    /// Fetch or lazily rebuild the cached overlay `Pixels` for a single page.
-    /// Returns `(multiply_px, normal_px)`.
-    #[cfg(test)]
-    pub fn ensure_overlay(
-        &mut self,
-        page_slot: usize,
-        ui_rot: u8,
-        pw: f32,
-        ph: f32,
-        scale: f32,
-        upright_page_pt: (f32, f32),
-    ) -> (Option<Pixels>, Option<Pixels>) {
-        if !self.has_overlay_annots(page_slot) {
-            self.overlays.remove(&page_slot);
-            self.overlay_lru.retain(|&s| s != page_slot);
-            return (None, None);
-        }
-        let target = Self::overlay_size(pw, ph, scale);
-        let rev = self.page_revision(page_slot);
-        let selected_id = self
-            .selected
-            .filter(|&(slot, _)| slot == page_slot)
-            .map(|(_, id)| id);
-        let rot = ui_rot % 4;
-
-        let fresh = self.overlays.get(&page_slot).is_some_and(|c| {
-            let size_ok = c.size.0.abs_diff(target.0) * 10 <= target.0.max(1)
-                && c.size.1.abs_diff(target.1) * 10 <= target.1.max(1);
-            c.rev == rev && c.ui_rot == rot && c.selected_id == selected_id && size_ok
-        });
-        if fresh {
-            self.overlay_lru.retain(|&s| s != page_slot);
-            self.overlay_lru.push_back(page_slot);
-            let c = &self.overlays[&page_slot];
-            return (c.multiply_px.clone(), c.normal_px.clone());
-        }
-
-        let annots = self.page_annots(page_slot);
-        let (mul_buf, norm_buf) =
-            raster::raster_page_overlays(annots, target, rot, upright_page_pt, selected_id);
-        let multiply_px = mul_buf.map(|buf| Pixels::from_rgba(target.0, target.1, buf));
-        let normal_px = norm_buf.map(|buf| Pixels::from_rgba(target.0, target.1, buf));
-        let entry = CachedOverlay {
-            multiply_px: multiply_px.clone(),
-            normal_px: normal_px.clone(),
-            size: target,
-            rev,
-            ui_rot: rot,
-            selected_id,
-        };
-        self.overlays.insert(page_slot, entry);
-        self.overlay_lru.retain(|&s| s != page_slot);
-        self.overlay_lru.push_back(page_slot);
-        while self.overlays.len() > MAX_OVERLAY_CACHE_PAGES {
-            if let Some(evict) = self.overlay_lru.pop_front() {
-                self.overlays.remove(&evict);
-            } else {
-                break;
-            }
-        }
-        (multiply_px, normal_px)
-    }
-
-    /// Release GPU/CPU overlay buffers when leaving a tab.
+    /// Discard transient editing state when leaving a tab.
     pub fn release_caches(&mut self) {
-        self.overlays.clear();
-        self.overlay_lru.clear();
         self.live_stroke = None;
+        self.erase_last_pt = None;
         self.bar_drag = None;
     }
 

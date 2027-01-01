@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { useEditor } from "@tiptap/react";
+import { useEditor, useEditorState } from "@tiptap/react";
 import { Placeholder } from "@tiptap/extensions";
 import { SuggestionPluginKey } from "@tiptap/suggestion";
 import { Check, CheckCheck, CodeXml, Copy, Maximize, Minimize, Minus, Plus, X } from "lucide-react";
@@ -45,6 +45,17 @@ const zoomShortcuts = new Map<string, -1 | 0 | 1>([
   ["-", -1],
   ["0", 0],
 ]);
+
+function countWords(text: string) {
+  let words = 0;
+  let inWord = false;
+  for (const char of text) {
+    const space = /\s/u.test(char);
+    if (!space && !inWord) words++;
+    inWord = !space;
+  }
+  return words;
+}
 
 export default function TextEditor({ text, focus, onFocus, onNotice }: Props) {
   const draft = text.drafts[0];
@@ -159,17 +170,17 @@ export default function TextEditor({ text, focus, onFocus, onNotice }: Props) {
   const output = useOutput(doc, draft, source);
   const { words, characters } = useMemo(() => {
     const body = doc.textBetween(0, doc.content.size, "\n", "\n");
-    let characters = 0;
-    let words = 0;
-    let inWord = false;
-    for (const char of body) {
-      const space = /\s/u.test(char);
-      if (!space && !inWord) words++;
-      inWord = !space;
-      characters++;
-    }
-    return { words, characters };
+    return { words: countWords(body), characters: body.length };
   }, [doc]);
+  const selectionWords = useEditorState({
+    editor,
+    selector: ({ editor: ed }) => {
+      const { from, to, empty } = ed.state.selection;
+      if (empty) return 0;
+      return countWords(ed.state.doc.textBetween(from, to, "\n", "\n"));
+    },
+  });
+  const readMinutes = words > 0 ? Math.max(1, Math.ceil(words / 220)) : 0;
   const saveStatus = text.saved === false ? "In memory only" : text.saved ? "Saved in this tab" : "Saving…";
   const sourceLabel = format === "md" ? "Markdown" : format === "txt" ? "Plain text" : "HTML";
 
@@ -383,11 +394,14 @@ export default function TextEditor({ text, focus, onFocus, onNotice }: Props) {
         <footer className="writing-status">
           <div className="text-counts">
             <span>
-              {words.toLocaleString()} {words === 1 ? "word" : "words"}
+              {selectionWords > 0
+                ? `${selectionWords.toLocaleString()} / ${words.toLocaleString()} words`
+                : `${words.toLocaleString()} ${words === 1 ? "word" : "words"}`}
             </span>
             <span>
               {characters.toLocaleString()} {characters === 1 ? "character" : "characters"}
             </span>
+            {readMinutes > 0 && <span>~{readMinutes} min read</span>}
           </div>
           <div
             className={text.saved === false ? "unsaved" : ""}

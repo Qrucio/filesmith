@@ -82,6 +82,7 @@ pub(crate) fn opening_dimensions(
     };
     let width = match fit {
         PdfFitMode::Custom(z) => custom_width(size, rotation, z),
+        PdfFitMode::Grid(n) => grid_cell_width(stage_w, n.clamp(2, 16)),
         // The actual window height is not known on the worker. Fit width is
         // an upper bound for both fit modes, so the first page stays sharp.
         PdfFitMode::Width | PdfFitMode::Page => (stage_w - STACK_PAD_X * 2.).max(240.),
@@ -123,6 +124,31 @@ mod tests {
         s.active = Some(0);
         restore_pdf_anchor(&mut s, 1024., 768., &mut Tx::default());
         assert_eq!(s.doc().unwrap().pdf_scroll, [600., 300.]);
+    }
+
+    #[test]
+    fn saved_reading_zoom_and_overview_are_distinct_on_a_wider_screen() {
+        for mode in [
+            PdfFitMode::Custom(1.08),
+            PdfFitMode::Page,
+            PdfFitMode::Grid(4),
+        ] {
+            let mut d = State::make_doc(1, None, "book".into(), Kind::Pdf);
+            d.pdf_fit_mode = mode;
+            let saved = serde_json::to_string(&Preferences::capture(&d)).unwrap();
+            let mut restored = State::make_doc(2, None, "book".into(), Kind::Pdf);
+            serde_json::from_str::<Preferences>(&saved)
+                .unwrap()
+                .apply(&mut restored);
+            restored.data.pages = (1..=40).map(|n| (n, 0)).collect();
+            restored.pdf_last_stage_w = 2560.;
+            restored.pdf_height = 840.;
+            assert_eq!(restored.pdf_fit_mode, mode);
+            assert_eq!(
+                grid_columns(&restored),
+                if mode == PdfFitMode::Grid(4) { 4 } else { 1 }
+            );
+        }
     }
 
     #[test]

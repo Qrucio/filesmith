@@ -152,6 +152,63 @@ impl PdfTextRun {
             ..self.rect
         })
     }
+
+    /// Snap a horizontal sweep `[x0, x1]` (normalized `[0..=1]`) onto the tight union of
+    /// words overlapped by the sweep (with `pad_x` tolerance). Falls back to clamping the
+    /// line rect when word boxes are unavailable.
+    pub fn snap_span_rect(&self, x0: f32, x1: f32, pad_x: f32) -> Option<PdfRect> {
+        let lo = x0.min(x1) - pad_x;
+        let hi = x0.max(x1) + pad_x;
+        if hi < self.rect.x || lo > self.rect.x + self.rect.w {
+            return None;
+        }
+        if self.words.is_empty() {
+            let left = lo.max(self.rect.x).clamp(0.0, 1.0);
+            let right = hi.min(self.rect.x + self.rect.w).clamp(0.0, 1.0);
+            return (right > left).then_some(PdfRect {
+                x: left,
+                w: (right - left).max(0.001),
+                ..self.rect
+            });
+        }
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        for &(_, wx0, wx1) in self.words.iter() {
+            if wx1 >= lo && wx0 <= hi {
+                min_x = min_x.min(wx0);
+                max_x = max_x.max(wx1);
+            }
+        }
+        if !min_x.is_finite() || max_x <= min_x {
+            return None;
+        }
+        Some(PdfRect {
+            x: min_x.clamp(0.0, 1.0),
+            w: (max_x - min_x).clamp(0.001, 1.0),
+            ..self.rect
+        })
+    }
+
+    /// Build a `PdfTextRun` from explicit word `(x0, x1)` spans (primarily for unit tests).
+    #[cfg(test)]
+    pub fn from_words_for_test(rect: PdfRect, words: &[(f32, f32)], page_w: f32) -> Self {
+        let mut text = String::new();
+        let mut bounds = Vec::with_capacity(words.len());
+        for (i, &(x0, x1)) in words.iter().enumerate() {
+            if i > 0 {
+                text.push(' ');
+            }
+            bounds.push((text.len() as u32, x0, x1));
+            text.push('w');
+        }
+        Self {
+            rect,
+            text,
+            size: 12.0,
+            page_w,
+            words: bounds.into_boxed_slice(),
+        }
+    }
 }
 /// Extract per-page text lines with exact bounding boxes using Poppler's `pdftotext -bbox-layout`.
 pub fn extract_text_runs(path: &Path) -> Vec<Vec<PdfTextRun>> {

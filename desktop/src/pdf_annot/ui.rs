@@ -5,7 +5,8 @@ use super::{
     AnnotColor, AnnotKind, AnnotTool, BarDrag, DockEdge, HIGHLIGHT_COLORS, HIGHLIGHT_INK_OPACITY,
     HIGHLIGHT_OPACITY, HIGHLIGHTER_WIDTHS, LiveStroke, MarkupKind, NormPoint, PEN_COLORS,
     PEN_WIDTHS, PdfAnnotState, PendingSelection, RDP_EPSILON_NORM, display_to_norm,
-    merge_line_rects, pdf_io, pick_annotation, simplify_rdp,
+    merge_line_rects, norm_rect_to_display, pdf_io, pick_annotation,
+    pick_annotations_along_segment, shape, simplify_rdp,
 };
 use crate::{
     Doc, State,
@@ -15,13 +16,14 @@ use crate::{
     ui::{Theme, color, ease},
 };
 use rune::{
-    Anim, BlendMode, Cursor, Curve, Drag, El, Key, Mods, Phase, PopupItem, PopupMenu,
+    Anim, Cursor, Curve, Drag, El, Key, Mods, Phase, PopupItem, PopupMenu,
     SelectionChange, SelectionMenuContext, Spring, SurfaceFit, Transition, Tx, col, el, row,
 };
 use std::path::PathBuf;
 
 pub(crate) const BAR_THICKNESS: f32 = 42.0;
 pub(crate) const BAR_INSET: f32 = 14.0;
+pub(crate) const BAR_DRAG_THRESHOLD: f32 = 6.0;
 pub(crate) const BAR_COLLAPSE_THRESHOLD: f32 = 12.0;
 const BAR_SNAP_HYSTERESIS: f32 = 0.80;
 const FLICK_PROJECTION_SECS: f32 = 0.14;
@@ -29,6 +31,8 @@ const BAR_PAD: f32 = 6.0;
 const BAR_GAP: f32 = 6.0;
 const GRIP_SIZE: f32 = 24.0;
 const SAVE_FEEDBACK: rune::WakeKey = rune::WakeKey::new(3);
+const SHAPE_SNAP_WAKE: rune::WakeKey = rune::WakeKey::new(4);
+const MORPH_FRAME_SECS: f64 = 1.0 / 60.0;
 const ERASER_TOL_PT: f32 = 9.0;
 const SELECT_TOL_PT: f32 = 7.0;
 
@@ -58,6 +62,7 @@ pub(crate) fn toggle_toolbar(s: &mut State) {
         if !ann.toolbar_open {
             ann.tool = AnnotTool::Select;
             ann.live_stroke = None;
+            ann.erase_last_pt = None;
             ann.selected = None;
         }
         ensure_loaded(s, id);
@@ -124,14 +129,21 @@ pub(crate) fn ensure_clean_base(s: &mut State, id: u64) {
     if !ann.clean_base_dirty {
         return;
     }
+    if crate::pdf_raster::hides_markup() {
+        ann.clean_base_dirty = false;
+        ann.dirty_base_pages.clear();
+        return;
+    }
     ann.clean_base_dirty = false;
     if ann.deleted_source_objs.is_empty() {
+        let changed_slots = std::mem::take(&mut ann.dirty_base_pages);
         ann.drop_clean_base();
         let stage_w = d.pdf_last_stage_w;
-        invalidate_pdf_rasters(d);
+        invalidate_pdf_pages(d, &changed_slots);
         s.schedule_pdf_pages(id, stage_w);
         return;
     }
+    let changed_slots = std::mem::take(&mut ann.dirty_base_pages);
     ann.clean_base_gen = ann.clean_base_gen.wrapping_add(1);
     let generation = ann.clean_base_gen;
     let deleted = ann.deleted_source_objs.clone();
@@ -167,7 +179,7 @@ pub(crate) fn ensure_clean_base(s: &mut State, id: u64) {
                 ann.drop_clean_base();
                 ann.clean_base_path = Some(path);
                 let w = d.pdf_last_stage_w;
-                invalidate_pdf_rasters(d);
+                invalidate_pdf_pages(d, &changed_slots);
                 w
             };
             s.schedule_pdf_pages(id, stage_w);
@@ -175,14 +187,27 @@ pub(crate) fn ensure_clean_base(s: &mut State, id: u64) {
     });
 }
 
-fn invalidate_pdf_rasters(d: &mut Doc) {
-    d.pdf_page_renders.clear();
-    d.pdf_render_lru.clear();
-    d.thumbs.clear();
+/// Mark only the changed page slots as stale so unchanged pages stay resident and
+/// edited pages keep their previous render visible until the fresh Poppler raster lands.
+fn invalidate_pdf_pages(d: &mut Doc, changed_slots: &std::collections::HashSet<usize>) {
+    d.pdf_render_gen = d.pdf_render_gen.wrapping_add(1);
     d.pdf_renderers = Default::default();
+    if changed_slots.is_empty() {
+        return;
+    }
+    let page_nums: std::collections::HashSet<u32> = changed_slots
+        .iter()
+        .map(|&slot| slot as u32 + 1)
+        .collect();
+    for &key in &d.data.pages {
+        if page_nums.contains(&key.0) {
+            d.pdf_stale_pages.insert(key);
+            d.thumbs.remove(&key);
+        }
+    }
     #[cfg(target_os = "linux")]
     {
-        d.tiles = Default::default();
+        d.tiles.invalidate_pages(&page_nums);
     }
 }
 
@@ -198,25 +223,155 @@ pub(crate) fn save_pdf_to_path(
         .position(|d| d.id == id && d.kind() == Kind::Pdf)
         .ok_or("Document not found")?;
     let src = s.docs[pos].path.clone().ok_or("No source PDF path")?;
-    let (pages_snap, deleted_snap) = {
-        let ann = s.docs[pos]
-            .pdf_annots
-            .as_ref()
-            .ok_or("No annotations to save")?;
-        (ann.pages.clone(), ann.deleted_source_objs.clone())
+    let (pages_snap, deleted_snap, changed_slots, order_snap) = {
+        let d = &s.docs[pos];
+        let order = d.pdf_pages_dirty.then(|| d.data.pages.clone());
+        if let Some(ann) = d.pdf_annots.as_ref() {
+            let mut changed = ann.dirty_base_pages.clone();
+            for (&slot, list) in &ann.pages {
+                if list.iter().any(|a| !a.in_base_raster) {
+                    changed.insert(slot);
+                }
+            }
+            (
+                ann.pages.clone(),
+                ann.deleted_source_objs.clone(),
+                changed,
+                order,
+            )
+        } else if order.is_some() {
+            (
+                std::collections::BTreeMap::new(),
+                std::collections::HashSet::new(),
+                std::collections::HashSet::new(),
+                order,
+            )
+        } else {
+            return Err("No annotations to save".into());
+        }
     };
-    let written = pdf_io::save_pdf_with_annotations(&src, &dest, &pages_snap, &deleted_snap)?;
+    let written = pdf_io::save_pdf_with_annotations_and_order(
+        &src,
+        &dest,
+        &pages_snap,
+        &deleted_snap,
+        order_snap.as_deref(),
+    )?;
     let stage_w = {
         let d = &mut s.docs[pos];
         if let Some(ann) = d.pdf_annots.as_mut() {
             ann.mark_saved(&written);
+        }
+        let reordered = order_snap.is_some();
+        if reordered {
+            d.pdf_pages_dirty = false;
+            let old_to_new: std::collections::HashMap<usize, usize> = d
+                .data
+                .pages
+                .iter()
+                .enumerate()
+                .map(|(new_slot, &(orig_n, _))| (orig_n.saturating_sub(1) as usize, new_slot))
+                .collect();
+            let old_slots: Vec<usize> = d
+                .data
+                .pages
+                .iter()
+                .map(|&(orig_n, _)| orig_n.saturating_sub(1) as usize)
+                .collect();
+            if let Some(ann) = d.pdf_annots.as_mut() {
+                let mut next_pages = std::collections::BTreeMap::new();
+                for (new_slot, &old_slot) in old_slots.iter().enumerate() {
+                    if let Some(list) = ann.pages.remove(&old_slot) {
+                        next_pages.insert(new_slot, list);
+                    }
+                }
+                ann.pages = next_pages;
+                ann.undo.clear();
+                ann.redo.clear();
+                ann.selected = None;
+                ann.pending_selection = None;
+                ann.dirty_base_pages.clear();
+            }
+            // Remap page-indexed metadata/text/search arrays to match the saved order.
+            if !d.pdf_ratios.is_empty() {
+                d.pdf_ratios = old_slots
+                    .iter()
+                    .map(|&old| d.pdf_ratios.get(old).copied().unwrap_or(0.77))
+                    .collect();
+            }
+            if !d.pdf_meta.sizes.is_empty() {
+                d.pdf_meta.sizes = old_slots
+                    .iter()
+                    .map(|&old| d.pdf_meta.sizes.get(old).copied().unwrap_or((612., 792.)))
+                    .collect();
+            }
+            if !d.pdf_texts.is_empty() {
+                d.pdf_texts = old_slots
+                    .iter()
+                    .map(|&old| d.pdf_texts.get(old).cloned().unwrap_or_default())
+                    .collect();
+            }
+            if !d.pdf_runs.is_empty() {
+                d.pdf_runs = old_slots
+                    .iter()
+                    .map(|&old| d.pdf_runs.get(old).cloned().unwrap_or_default())
+                    .collect();
+            }
+            d.pdf_meta.outline.retain_mut(|(_, _, target_page)| {
+                let old_idx = target_page.saturating_sub(1) as usize;
+                if let Some(&new_idx) = old_to_new.get(&old_idx) {
+                    *target_page = (new_idx + 1) as u32;
+                    true
+                } else {
+                    false
+                }
+            });
+            // After writing reordered/deleted /Pages /Kids, page numbers in the saved file
+            // are now 1..=len so re-map d.data.pages and invalidate in-flight/cached rasters.
+            for (i, slot) in d.data.pages.iter_mut().enumerate() {
+                slot.0 = (i + 1) as u32;
+            }
+            d.pdf_render_gen = d.pdf_render_gen.wrapping_add(1);
+            d.pdf_stale_pages.clear();
+            d.pdf_queue.pending.clear();
+            d.thumb_queue.pending.clear();
+            d.pdf_renderers = Default::default();
+            d.pdf_page_renders.clear();
+            d.pdf_render_lru.clear();
+            d.thumbs.clear();
+            d.offsets.borrow_mut().take();
+            #[cfg(target_os = "linux")]
+            {
+                d.tiles = Default::default();
+            }
+            let max_idx = d.data.pages.len().saturating_sub(1);
+            d.page = d.page.min(max_idx);
+            d.pdf_anchor_page = d.pdf_anchor_page.min(max_idx);
+            d.pdf_grid.clear_history();
         }
         if update_path {
             d.path = Some(dest);
             d.tab_width = Default::default();
             s.tab_labels.take();
         }
-        invalidate_pdf_rasters(d);
+        if !reordered {
+            if crate::pdf_raster::hides_markup() {
+                // Base pages already hide markup in memory, so keep rendered pages and tiles intact
+                // (zero blur/flash). Drop pooled handles so subsequent opens/thumbnails read the saved file.
+                d.pdf_renderers = Default::default();
+                let page_nums: std::collections::HashSet<u32> = changed_slots
+                    .iter()
+                    .map(|&slot| slot as u32 + 1)
+                    .collect();
+                for &key in &d.data.pages {
+                    if page_nums.contains(&key.0) {
+                        d.thumbs.remove(&key);
+                    }
+                }
+            } else {
+                invalidate_pdf_pages(d, &changed_slots);
+            }
+        }
         d.pdf_last_stage_w
     };
     s.message.clear();
@@ -518,6 +673,7 @@ pub(crate) fn key(s: &mut State, key: &Key, mods: Mods, tx: &mut Tx) -> bool {
                 a.pending_selection.is_some()
                     || a.selected.is_some()
                     || a.tool != AnnotTool::Select
+                    || a.toolbar_open
             }) =>
         {
             if let Some(ann) = s.doc_mut().and_then(|d| d.pdf_annots.as_mut()) {
@@ -525,9 +681,12 @@ pub(crate) fn key(s: &mut State, key: &Key, mods: Mods, tx: &mut Tx) -> bool {
                     tx.clear_text_selection();
                 } else if ann.selected.take().is_some() {
                     // deselect
-                } else {
+                } else if ann.tool != AnnotTool::Select {
                     ann.tool = AnnotTool::Select;
                     ann.live_stroke = None;
+                } else {
+                    ann.toolbar_open = false;
+                    ann.bar_drag = None;
                 }
             }
             return true;
@@ -536,29 +695,119 @@ pub(crate) fn key(s: &mut State, key: &Key, mods: Mods, tx: &mut Tx) -> bool {
             toggle_toolbar(s);
             return true;
         }
+        // Tool shortcuts work anytime on a PDF (auto-opening the toolbar for draw/highlight/erase).
+        Key::Text(c) if c == "p" && !mods.cmd && !mods.ctrl => {
+            activate_tool_and_bar(s, doc_id, AnnotTool::Pen);
+            return true;
+        }
+        Key::Text(c) if c == "e" && !mods.cmd && !mods.ctrl => {
+            activate_tool_and_bar(s, doc_id, AnnotTool::Eraser);
+            return true;
+        }
+        Key::Text(c) if c == "h" && !mods.cmd && !mods.ctrl => {
+            let has_sel = s
+                .doc()
+                .and_then(|d| d.pdf_annots.as_ref())
+                .is_some_and(|a| a.pending_selection.is_some());
+            if has_sel {
+                let c = s
+                    .doc()
+                    .and_then(|d| d.pdf_annots.as_ref())
+                    .map(|a| a.highlight_color)
+                    .unwrap_or(HIGHLIGHT_COLORS[0].1);
+                apply_pending_markup(s, MarkupKind::Highlight, c, tx);
+            } else {
+                activate_tool_and_bar(s, doc_id, AnnotTool::Highlighter);
+            }
+            return true;
+        }
+        Key::Text(c) if c == "u" && !mods.cmd && !mods.ctrl => {
+            let has_sel = s
+                .doc()
+                .and_then(|d| d.pdf_annots.as_ref())
+                .is_some_and(|a| a.pending_selection.is_some());
+            if has_sel {
+                apply_pending_markup(s, MarkupKind::Underline, PEN_COLORS[2].1, tx);
+                return true;
+            }
+        }
+        Key::Text(c) if c == "x" && !mods.cmd && !mods.ctrl => {
+            let has_sel = s
+                .doc()
+                .and_then(|d| d.pdf_annots.as_ref())
+                .is_some_and(|a| a.pending_selection.is_some());
+            if has_sel {
+                apply_pending_markup(s, MarkupKind::StrikeOut, PEN_COLORS[2].1, tx);
+                return true;
+            }
+        }
+        Key::Text(c) if c == "v" && !mods.cmd && !mods.ctrl => {
+            let open = s
+                .doc()
+                .and_then(|d| d.pdf_annots.as_ref())
+                .is_some_and(|a| a.toolbar_open || a.tool != AnnotTool::Select);
+            if open {
+                set_tool(s, AnnotTool::Select);
+                return true;
+            }
+        }
         _ => {}
     }
     let toolbar_open = s
         .doc()
         .and_then(|d| d.pdf_annots.as_ref())
         .is_some_and(|a| a.toolbar_open);
-    if toolbar_open {
+    if toolbar_open && !mods.cmd && !mods.ctrl {
         match key {
-            Key::Text(c) if c == "v" => {
-                set_tool(s, AnnotTool::Select);
-                return true;
+            Key::Text(c) if c == "[" || c == "]" => {
+                let delta: isize = if c == "]" { 1 } else { -1 };
+                if let Some(ann) = s.doc_mut().and_then(|d| d.pdf_annots.as_mut()) {
+                    match ann.tool {
+                        AnnotTool::Pen => {
+                            let idx = PEN_WIDTHS
+                                .iter()
+                                .position(|&(_, w)| (w - ann.pen_width_pt).abs() < 0.1)
+                                .unwrap_or(1) as isize;
+                            let next = (idx + delta).clamp(0, PEN_WIDTHS.len() as isize - 1) as usize;
+                            ann.pen_width_pt = PEN_WIDTHS[next].1;
+                        }
+                        AnnotTool::Highlighter => {
+                            let idx = HIGHLIGHTER_WIDTHS
+                                .iter()
+                                .position(|&(_, w)| (w - ann.highlighter_width_pt).abs() < 0.1)
+                                .unwrap_or(1) as isize;
+                            let next = (idx + delta)
+                                .clamp(0, HIGHLIGHTER_WIDTHS.len() as isize - 1) as usize;
+                            ann.highlighter_width_pt = HIGHLIGHTER_WIDTHS[next].1;
+                        }
+                        _ => return false,
+                    }
+                    return true;
+                }
             }
-            Key::Text(c) if c == "p" => {
-                set_tool(s, AnnotTool::Pen);
-                return true;
-            }
-            Key::Text(c) if c == "h" => {
-                set_tool(s, AnnotTool::Highlighter);
-                return true;
-            }
-            Key::Text(c) if c == "e" => {
-                set_tool(s, AnnotTool::Eraser);
-                return true;
+            Key::Text(c) if c == "c" => {
+                if let Some(ann) = s.doc_mut().and_then(|d| d.pdf_annots.as_mut()) {
+                    match ann.tool {
+                        AnnotTool::Pen => {
+                            let idx = PEN_COLORS
+                                .iter()
+                                .position(|&(_, col)| col == ann.pen_color)
+                                .unwrap_or(0);
+                            ann.pen_color = PEN_COLORS[(idx + 1) % PEN_COLORS.len()].1;
+                            return true;
+                        }
+                        AnnotTool::Highlighter | AnnotTool::Select => {
+                            let idx = HIGHLIGHT_COLORS
+                                .iter()
+                                .position(|&(_, col)| col == ann.highlight_color)
+                                .unwrap_or(0);
+                            ann.highlight_color =
+                                HIGHLIGHT_COLORS[(idx + 1) % HIGHLIGHT_COLORS.len()].1;
+                            return true;
+                        }
+                        AnnotTool::Eraser => {}
+                    }
+                }
             }
             _ => {}
         }
@@ -566,16 +815,190 @@ pub(crate) fn key(s: &mut State, key: &Key, mods: Mods, tx: &mut Tx) -> bool {
     false
 }
 
-fn set_tool(s: &mut State, tool: AnnotTool) {
-    if let Some(d) = s.doc_mut().filter(|d| d.kind() == Kind::Pdf) {
+fn activate_tool_and_bar(s: &mut State, doc_id: u64, tool: AnnotTool) {
+    if let Some(d) = s.doc_mut().filter(|d| d.id == doc_id && d.kind() == Kind::Pdf) {
         let ann = d.pdf_annots.get_or_insert_with(PdfAnnotState::new);
+        ann.toolbar_open = true;
+        ann.bar_drag = None;
         ann.tool = tool;
         ann.live_stroke = None;
+        ann.erase_last_pt = None;
         if tool != AnnotTool::Select {
             ann.pending_selection = None;
             ann.selected = None;
         }
     }
+    ensure_loaded(s, doc_id);
+}
+
+fn tool_cursor(ann: Option<&PdfAnnotState>, tool: AnnotTool) -> Cursor {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    type CursorKey = (u8, [u8; 3], u32);
+    thread_local! {
+        static CURSORS: RefCell<HashMap<CursorKey, rune::CursorImage>> =
+            RefCell::new(HashMap::new());
+    }
+    match tool {
+        AnnotTool::Select => Cursor::Default,
+        AnnotTool::Eraser => {
+            let key = (1, [0, 0, 0], (ERASER_TOL_PT * 2.0) as u32);
+            CURSORS.with(|map| {
+                let mut m = map.borrow_mut();
+                if let Some(img) = m.get(&key) {
+                    return Cursor::Image(*img);
+                }
+                let (w, h, rgba, hot) = super::raster::build_eraser_cursor(ERASER_TOL_PT * 2.2);
+                if let Some(img) = rune::CursorImage::rgba(w, h, &rgba, hot, 2.0) {
+                    m.insert(key, img);
+                    Cursor::Image(img)
+                } else {
+                    Cursor::Crosshair
+                }
+            })
+        }
+        AnnotTool::Pen => {
+            let c = ann.map(|a| a.pen_color).unwrap_or(PEN_COLORS[1].1);
+            let w_pt = ann.map(|a| a.pen_width_pt).unwrap_or(PEN_WIDTHS[1].1);
+            let key = (2, c.0, (w_pt * 10.0).round() as u32);
+            CURSORS.with(|map| {
+                let mut m = map.borrow_mut();
+                if let Some(img) = m.get(&key) {
+                    return Cursor::Image(*img);
+                }
+                let (w, h, rgba, hot) = super::raster::build_nib_cursor(c.0, w_pt.max(6.0), false);
+                if let Some(img) = rune::CursorImage::rgba(w, h, &rgba, hot, 2.0) {
+                    m.insert(key, img);
+                    Cursor::Image(img)
+                } else {
+                    Cursor::Crosshair
+                }
+            })
+        }
+        AnnotTool::Highlighter => {
+            let c = ann.map(|a| a.highlight_color).unwrap_or(HIGHLIGHT_COLORS[0].1);
+            let w_pt = ann
+                .map(|a| a.highlighter_width_pt)
+                .unwrap_or(HIGHLIGHTER_WIDTHS[1].1);
+            let key = (3, c.0, (w_pt * 10.0).round() as u32);
+            CURSORS.with(|map| {
+                let mut m = map.borrow_mut();
+                if let Some(img) = m.get(&key) {
+                    return Cursor::Image(*img);
+                }
+                let (w, h, rgba, hot) = super::raster::build_nib_cursor(c.0, w_pt.min(26.0), true);
+                if let Some(img) = rune::CursorImage::rgba(w, h, &rgba, hot, 2.0) {
+                    m.insert(key, img);
+                    Cursor::Image(img)
+                } else {
+                    Cursor::Crosshair
+                }
+            })
+        }
+    }
+}
+
+fn set_tool(s: &mut State, tool: AnnotTool) {
+    if let Some(d) = s.doc_mut().filter(|d| d.kind() == Kind::Pdf) {
+        let ann = d.pdf_annots.get_or_insert_with(PdfAnnotState::new);
+        ann.tool = tool;
+        ann.live_stroke = None;
+        ann.erase_last_pt = None;
+        if tool != AnnotTool::Select {
+            ann.pending_selection = None;
+            ann.selected = None;
+        }
+    }
+}
+
+/// Poll handler driving hold-to-snap dwell detection, smooth morph interpolation,
+/// and the subtle snap confirmation pulse ring with zero view rebuilds.
+pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let Some(doc_id) = s.doc().filter(|d| d.kind() == Kind::Pdf).map(|d| d.id) else {
+        return false;
+    };
+    let Some(d) = s.docs.iter_mut().find(|d| d.id == doc_id) else {
+        return false;
+    };
+    let runs_ptr = d.pdf_runs.as_slice();
+    let Some(live) = d.pdf_annots.as_mut().and_then(|a| a.live_stroke.as_mut()) else {
+        return false;
+    };
+    let Some(sh) = live.shape.as_mut() else {
+        return false;
+    };
+
+    let dwell = if live.highlighter {
+        shape::HIGHLIGHTER_HOLD_SECS
+    } else {
+        shape::PEN_HOLD_SECS
+    };
+
+    // Trigger hold-to-snap recognition once the pointer has rested within HOLD_STILL_RADIUS_PT.
+    if sh.snapped.is_none() && !sh.attempted && now >= sh.hold_since + dwell {
+        sh.attempted = true;
+        let page_pt = live.upright_page_pt;
+        let result = if live.highlighter {
+            let page_runs = runs_ptr
+                .get(live.page_slot)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            shape::snap_highlighter_to_text(&live.points, live.width_pt, page_pt, page_runs)
+                .map(|rects| shape::SnapResult::TextHighlight { rects })
+                .or_else(|| {
+                    shape::recognize_highlighter_line(&live.points, page_pt)
+                        .map(shape::SnapResult::Shape)
+                })
+        } else {
+            shape::recognize_shape(&live.points, page_pt).map(shape::SnapResult::Shape)
+        };
+        if let Some(result) = result {
+            let from_points = shape::resample_norm(&live.points, 64, page_pt);
+            let origin_start = live.points[0];
+            let stroke_end = *live.points.last().unwrap_or(&origin_start);
+            sh.snapped = Some(shape::SnappedLive {
+                result,
+                from_points,
+                snap_at: now,
+                origin_start,
+                stroke_end,
+                anim_done: false,
+            });
+            live.render_snap_frame(now);
+            tx.wake_at_key(SHAPE_SNAP_WAKE, now + MORPH_FRAME_SECS);
+            tx.live_only();
+            return false;
+        }
+        tx.live_only();
+        return false;
+    }
+
+    // Advance morph + snap confirmation pulse frames while animating.
+    let keep_animating = if let Some(sn) = sh.snapped.as_mut() {
+        if sn.anim_done {
+            false
+        } else {
+            let morph_done = now - sn.snap_at >= shape::SNAP_MORPH_SECS;
+            let pulse_done = now - sn.snap_at >= shape::SNAP_PULSE_SECS;
+            live.render_snap_frame(now);
+            if morph_done && pulse_done {
+                if let Some(sn2) = live.shape.as_mut().and_then(|st| st.snapped.as_mut()) {
+                    sn2.anim_done = true;
+                }
+                false
+            } else {
+                true
+            }
+        }
+    } else {
+        false
+    };
+
+    if keep_animating {
+        tx.wake_at_key(SHAPE_SNAP_WAKE, now + MORPH_FRAME_SECS);
+    }
+    tx.live_only();
+    false
 }
 
 /// Add the invisible annotation hit/draw layer on a mounted PDF page when a drawing/eraser
@@ -632,11 +1055,7 @@ pub(crate) fn attach_sheet_handlers(
 
     // Drawing / Eraser interaction overlay on top of the text layer.
     let page_pt = upright_page_pt(d, orig_n);
-    let cursor = match tool {
-        AnnotTool::Pen | AnnotTool::Highlighter => Cursor::Crosshair,
-        AnnotTool::Eraser => Cursor::Pointer,
-        AnnotTool::Select => Cursor::Default,
-    };
+    let cursor = tool_cursor(d.pdf_annots.as_ref(), tool);
     let scale = d.pdf_scale;
     sheet = sheet.child(
         el().key(format!("pdf-annot-input-{page_idx}-{orig_n}-{rot}"))
@@ -649,12 +1068,18 @@ pub(crate) fn attach_sheet_handlers(
                 match tool {
                     AnnotTool::Pen | AnnotTool::Highlighter => {
                         let highlighter = tool == AnnotTool::Highlighter;
+                        let now = tx.clock();
+                        let dwell = if highlighter {
+                            shape::HIGHLIGHTER_HOLD_SECS
+                        } else {
+                            shape::PEN_HOLD_SECS
+                        };
                         match drag.phase {
                             Phase::Down => {
                                 let Some(d) = s.doc_mut().filter(|d| d.id == doc_id) else {
                                     return;
                                 };
-                                let size = PdfAnnotState::overlay_size(pw, ph, scale);
+                                let size = PdfAnnotState::live_stroke_size(pw, ph, scale);
                                 let ann = d.pdf_annots.get_or_insert_with(PdfAnnotState::new);
                                 ann.pending_selection = None;
                                 ann.selected = None;
@@ -673,7 +1098,7 @@ pub(crate) fn attach_sheet_handlers(
                                 } else {
                                     ann.pen_width_pt
                                 };
-                                ann.live_stroke = Some(LiveStroke::begin(
+                                let mut live = LiveStroke::begin(
                                     page_slot,
                                     rot,
                                     highlighter,
@@ -683,21 +1108,67 @@ pub(crate) fn attach_sheet_handlers(
                                     page_pt,
                                     size,
                                     norm,
-                                ));
+                                );
+                                live.shape = Some(shape::ShapeLiveState::new(norm, now));
+                                ann.live_stroke = Some(live);
+                                tx.wake_at_key(SHAPE_SNAP_WAKE, now + dwell);
                             }
                             Phase::Move => {
                                 // Fast path: mutate GPU Pixels buffer in place, zero view rebuild!
-                                if let Some(live) = s
-                                    .doc_mut()
-                                    .filter(|d| d.id == doc_id)
-                                    .and_then(|d| d.pdf_annots.as_mut())
-                                    .and_then(|a| a.live_stroke.as_mut())
-                                {
-                                    let _ = live.push_point(norm);
+                                if let Some(d) = s.doc_mut().filter(|d| d.id == doc_id) {
+                                    let page_runs = d
+                                        .pdf_runs
+                                        .get(page_slot)
+                                        .map(Vec::as_slice)
+                                        .unwrap_or(&[]);
+                                    if let Some(live) =
+                                        d.pdf_annots.as_mut().and_then(|a| a.live_stroke.as_mut())
+                                    {
+                                        let is_snapped = live
+                                            .shape
+                                            .as_ref()
+                                            .is_some_and(|st| st.snapped.is_some());
+                                        if is_snapped {
+                                            let width_pt = live.width_pt;
+                                            let page_pt = live.upright_page_pt;
+                                            if let Some(sn) =
+                                                live.shape.as_mut().and_then(|st| st.snapped.as_mut())
+                                            {
+                                                sn.stroke_end = norm;
+                                                match &mut sn.result {
+                                                    shape::SnapResult::Shape(s_geom) => {
+                                                        s_geom.reshape(norm, page_pt);
+                                                    }
+                                                    shape::SnapResult::TextHighlight { rects } => {
+                                                        if let Some(updated) =
+                                                            shape::reshape_highlighter_text(
+                                                                sn.origin_start,
+                                                                norm,
+                                                                width_pt,
+                                                                page_pt,
+                                                                page_runs,
+                                                            )
+                                                        {
+                                                            *rects = updated;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            live.render_snap_frame(now);
+                                        } else {
+                                            let _ = live.push_point(norm);
+                                            if let Some(st) = live.shape.as_mut()
+                                                && st.track_move(norm, now, live.upright_page_pt)
+                                            {
+                                                tx.wake_at_key(SHAPE_SNAP_WAKE, now + dwell);
+                                            }
+                                        }
+                                    }
                                 }
                                 tx.live_only();
                             }
                             Phase::Up => {
+                                tx.cancel_wake(SHAPE_SNAP_WAKE);
                                 let Some(d) = s.doc_mut().filter(|d| d.id == doc_id) else {
                                     return;
                                 };
@@ -710,59 +1181,110 @@ pub(crate) fn attach_sheet_handlers(
                                 if drag.cancelled || drag.escaped || live.points.is_empty() {
                                     return;
                                 }
-                                let simplified = simplify_rdp(&live.points, RDP_EPSILON_NORM);
-                                ann.add_annotation(
-                                    live.page_slot,
-                                    live.color,
-                                    live.opacity,
-                                    AnnotKind::Ink {
-                                        highlighter: live.highlighter,
-                                        width_pt: live.width_pt,
-                                        strokes: Box::new([simplified]),
-                                    },
-                                    live.upright_page_pt,
-                                );
+                                if let Some(snapped) = live.shape.and_then(|st| st.snapped) {
+                                    match snapped.result {
+                                        shape::SnapResult::TextHighlight { rects } => {
+                                            ann.add_annotation(
+                                                live.page_slot,
+                                                live.color,
+                                                HIGHLIGHT_OPACITY,
+                                                AnnotKind::Markup {
+                                                    kind: MarkupKind::Highlight,
+                                                    rects,
+                                                },
+                                                live.upright_page_pt,
+                                            );
+                                        }
+                                        shape::SnapResult::Shape(geom) => {
+                                            let strokes = geom.to_strokes(live.upright_page_pt);
+                                            ann.add_annotation(
+                                                live.page_slot,
+                                                live.color,
+                                                live.opacity,
+                                                AnnotKind::Ink {
+                                                    highlighter: live.highlighter,
+                                                    width_pt: live.width_pt,
+                                                    strokes,
+                                                },
+                                                live.upright_page_pt,
+                                            );
+                                        }
+                                    }
+                                } else {
+                                    let simplified = simplify_rdp(&live.points, RDP_EPSILON_NORM);
+                                    ann.add_annotation(
+                                        live.page_slot,
+                                        live.color,
+                                        live.opacity,
+                                        AnnotKind::Ink {
+                                            highlighter: live.highlighter,
+                                            width_pt: live.width_pt,
+                                            strokes: Box::new([simplified]),
+                                        },
+                                        live.upright_page_pt,
+                                    );
+                                }
                             }
                         }
                     }
                     AnnotTool::Eraser => match drag.phase {
                         Phase::Down | Phase::Move => {
-                            let (hit, need_clean) = {
-                                let Some(d) = s.doc_mut().filter(|d| d.id == doc_id) else {
-                                    tx.live_only();
-                                    return;
-                                };
-                                let Some(ann) = d.pdf_annots.as_mut() else {
-                                    tx.live_only();
-                                    return;
-                                };
-                                if let Some(hit_idx) = pick_annotation(
-                                    ann.page_annots(page_slot),
-                                    norm,
-                                    ERASER_TOL_PT,
-                                    page_pt,
-                                ) {
-                                    let hit_id = ann.page_annots(page_slot)[hit_idx].id;
-                                    ann.remove_by_id(page_slot, hit_id, true);
-                                    (true, ann.clean_base_dirty)
-                                } else {
-                                    (false, false)
-                                }
+                            let Some(d) = s.doc_mut().filter(|d| d.id == doc_id) else {
+                                tx.live_only();
+                                return;
                             };
-                            if need_clean {
-                                ensure_clean_base(s, doc_id);
+                            let Some(ann) = d.pdf_annots.as_mut() else {
+                                tx.live_only();
+                                return;
+                            };
+                            let prev = if drag.phase == Phase::Move {
+                                ann.erase_last_pt
+                                    .filter(|&(slot, _)| slot == page_slot)
+                                    .map_or(norm, |(_, p)| p)
+                            } else {
+                                norm
+                            };
+                            ann.erase_last_pt = Some((page_slot, norm));
+                            let hits = pick_annotations_along_segment(
+                                ann.page_annots(page_slot),
+                                prev,
+                                norm,
+                                ERASER_TOL_PT,
+                                page_pt,
+                            );
+                            if hits.is_empty() {
+                                tx.live_only();
+                                return;
                             }
-                            if !hit {
+                            let hides_markup = crate::pdf_raster::hides_markup();
+                            let mut need_rebuild = false;
+                            let mut cache = d.pdf_annot_overlays.borrow_mut();
+                            for hit_id in hits {
+                                if let Some(removed) = ann.remove_by_id(page_slot, hit_id, true) {
+                                    cache.remove(hit_id);
+                                    if hides_markup || !removed.in_base_raster {
+                                        need_rebuild = true;
+                                    }
+                                }
+                            }
+                            if !need_rebuild {
                                 tx.live_only();
                             }
                         }
                         Phase::Up => {
-                            if let Some(ann) = s
+                            let need_clean = if let Some(ann) = s
                                 .doc_mut()
                                 .filter(|d| d.id == doc_id)
                                 .and_then(|d| d.pdf_annots.as_mut())
                             {
+                                ann.erase_last_pt = None;
                                 ann.commit_erase_batch();
+                                ann.clean_base_dirty && !crate::pdf_raster::hides_markup()
+                            } else {
+                                false
+                            };
+                            if need_clean {
+                                ensure_clean_base(s, doc_id);
                             }
                         }
                     },
@@ -773,8 +1295,12 @@ pub(crate) fn attach_sheet_handlers(
     sheet
 }
 
-/// Overlay `El` builder that renders committed annotation bitmaps (at most 2 `El`s per page:
-/// Multiply highlights layer + Normal ink/markup layer) plus the active live stroke bitmap.
+/// Overlay `El` builder using a unified GPU layer:
+/// - Markup (`Highlight`/`Underline`/`StrikeOut`) mounts as crisp native GPU rectangles.
+/// - `Ink` mounts as tight-bbox white-alpha `Pixels` masks tinted via `.pixels_tint(color)`,
+///   so recoloring is O(1) GPU-side and erasing drops one lightweight element instantaneously.
+/// - On Linux with Poppler `hides_markup()`, ALL markup/ink annotations render exclusively here;
+///   otherwise already-baked `in_base_raster` annotations only draw the selection border.
 pub(crate) fn render_page_overlays(
     mut sheet: El,
     d: &Doc,
@@ -787,29 +1313,125 @@ pub(crate) fn render_page_overlays(
     let Some(ann) = d.pdf_annots.as_ref() else {
         return sheet;
     };
-    let (mul_px, norm_px) = {
-        let mut cache = d.pdf_annot_overlays.borrow_mut();
-        cache.ensure(ann, page_slot, rot, pw, ph, d.pdf_scale, upright_page_pt(d, orig_n))
-    };
-    if let Some(px) = mul_px {
-        sheet = sheet.child(
-            el().key(format!("pdf-ann-mul-{orig_n}"))
-                .size(pw, ph)
-                .pixels_fit(&px, SurfaceFit::Fit)
-                .blend_mode(BlendMode::Multiply)
-                .absolute(0.0, 0.0)
-                .inert(),
-        );
+    let render_all = crate::pdf_raster::hides_markup();
+    let selected_id = ann
+        .selected
+        .filter(|&(slot, _)| slot == page_slot)
+        .map(|(_, id)| id);
+    let page_pt = upright_page_pt(d, orig_n);
+    let mut cache = d.pdf_annot_overlays.borrow_mut();
+
+    // Live highlights use translucent primitives. Saved PDFs retain vector
+    // Multiply appearance streams.
+    let mut normal_nodes: Vec<El> = Vec::new();
+    let mut sel_nodes: Vec<El> = Vec::new();
+
+    for a in ann.page_annots(page_slot) {
+        let is_selected = selected_id == Some(a.id);
+        if render_all || !a.in_base_raster {
+            match &a.kind {
+                AnnotKind::Markup { kind, rects } => match kind {
+                    MarkupKind::Highlight => {
+                        let live_alpha = (a.opacity * 0.62).clamp(0.24, 0.40);
+                        let c = a.color.to_rune(live_alpha);
+                        for (i, &r) in rects.iter().enumerate() {
+                            let dr = norm_rect_to_display(r, rot);
+                            normal_nodes.push(
+                                el().key(format!("pa-m-{}-{i}", a.id))
+                                    .size((dr.w * pw).max(1.0), (dr.h * ph).max(1.0))
+                                    .absolute(dr.x * pw, dr.y * ph)
+                                    .fill(c)
+                                    .inert(),
+                            );
+                        }
+                    }
+                    MarkupKind::Underline => {
+                        let c = a.color.to_rune(0.95);
+                        for (i, &r) in rects.iter().enumerate() {
+                            let thickness = (r.h * 0.11).clamp(0.0018, 0.012);
+                            let line = PdfRect::clamped(
+                                r.x,
+                                (r.y + r.h - thickness * 1.4).max(r.y),
+                                r.x + r.w,
+                                (r.y + r.h - thickness * 0.4).min(1.0),
+                            );
+                            let dr = norm_rect_to_display(line, rot);
+                            normal_nodes.push(
+                                el().key(format!("pa-m-{}-{i}", a.id))
+                                    .size((dr.w * pw).max(1.0), (dr.h * ph).max(1.0))
+                                    .absolute(dr.x * pw, dr.y * ph)
+                                    .fill(c)
+                                    .inert(),
+                            );
+                        }
+                    }
+                    MarkupKind::StrikeOut => {
+                        let c = a.color.to_rune(0.95);
+                        for (i, &r) in rects.iter().enumerate() {
+                            let thickness = (r.h * 0.10).clamp(0.0018, 0.012);
+                            let mid = r.y + r.h * 0.5;
+                            let line = PdfRect::clamped(
+                                r.x,
+                                mid - thickness * 0.5,
+                                r.x + r.w,
+                                mid + thickness * 0.5,
+                            );
+                            let dr = norm_rect_to_display(line, rot);
+                            normal_nodes.push(
+                                el().key(format!("pa-m-{}-{i}", a.id))
+                                    .size((dr.w * pw).max(1.0), (dr.h * ph).max(1.0))
+                                    .absolute(dr.x * pw, dr.y * ph)
+                                    .fill(c)
+                                    .inert(),
+                            );
+                        }
+                    }
+                },
+                AnnotKind::Ink { highlighter, .. } => {
+                    if let Some((px, dr)) = cache.stroke_mask(a, rot, pw, ph, d.pdf_scale, page_pt) {
+                        let x = dr.x * pw;
+                        let y = dr.y * ph;
+                        let w = (dr.w * pw).max(1.0);
+                        let h = (dr.h * ph).max(1.0);
+                        let tint_alpha = if *highlighter {
+                            (a.opacity * 0.68).clamp(0.22, 0.38)
+                        } else {
+                            a.opacity
+                        };
+                        normal_nodes.push(
+                            el().key(format!("pa-i-{}", a.id))
+                                .size(w, h)
+                                .absolute(x, y)
+                                .pixels_fit(&px, SurfaceFit::Fit)
+                                .pixels_tint(a.color.to_rune(tint_alpha))
+                                .inert(),
+                        );
+                    }
+                }
+            }
+        }
+        if is_selected {
+            let dr = norm_rect_to_display(a.bbox, rot);
+            let pad = 3.0;
+            sel_nodes.push(
+                el().key(format!("pa-sel-{}", a.id))
+                    .size((dr.w * pw + pad * 2.0).max(6.0), (dr.h * ph + pad * 2.0).max(6.0))
+                    .absolute(dr.x * pw - pad, dr.y * ph - pad)
+                    .radius(3.0)
+                    .border(1.5, color("#1f4bffd9"))
+                    .inert(),
+            );
+        }
     }
-    if let Some(px) = norm_px {
-        sheet = sheet.child(
-            el().key(format!("pdf-ann-norm-{orig_n}"))
-                .size(pw, ph)
-                .pixels_fit(&px, SurfaceFit::Fit)
-                .absolute(0.0, 0.0)
-                .inert(),
-        );
+    drop(cache);
+
+    for node in normal_nodes {
+        sheet = sheet.child(node);
     }
+    for node in sel_nodes {
+        sheet = sheet.child(node);
+    }
+
     if let Some(live) = ann.live_stroke.as_ref()
         && live.page_slot == page_slot
     {
@@ -820,83 +1442,111 @@ pub(crate) fn render_page_overlays(
             .absolute(0.0, 0.0)
             .inert();
         if live.highlighter {
-            live_el = live_el.blend_mode(BlendMode::Multiply);
+            live_el = live_el.opacity(0.68);
         }
         sheet = sheet.child(live_el);
     }
     sheet
 }
 
-/// Separate interior-mutable LRU cache owned by `Doc` so `view(&State, ...)` can lazily build
-/// only the overlay bitmaps for currently mounted pages without mutating `State`.
+/// Maximum number of per-stroke tight-bbox alpha masks cached per open document.
+pub(crate) const MAX_CACHED_STROKES: usize = 256;
+
+struct CachedStroke {
+    px: rune::Pixels,
+    rect: PdfRect,
+    ui_rot: u8,
+    px_per_pt: f32,
+    capped: bool,
+}
+
+/// Interior-mutable LRU cache of per-stroke tight-bbox white-alpha GPU masks owned by `Doc`.
+/// Recoloring never invalidates a mask (tinted on the GPU via `.pixels_tint`), and erasing
+/// simply drops the entry in O(1).
 #[derive(Default)]
 pub struct OverlayCache {
-    entries: std::collections::BTreeMap<usize, super::CachedOverlay>,
-    lru: std::collections::VecDeque<usize>,
+    strokes: std::collections::HashMap<u64, CachedStroke>,
+    lru: std::collections::VecDeque<u64>,
 }
 
 impl OverlayCache {
-    pub fn ensure(
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_mask(
         &mut self,
-        ann: &PdfAnnotState,
-        page_slot: usize,
+        a: &super::Annotation,
         ui_rot: u8,
         pw: f32,
         ph: f32,
         scale: f32,
         upright_page_pt: (f32, f32),
-    ) -> (Option<rune::Pixels>, Option<rune::Pixels>) {
-        if !ann.has_overlay_annots(page_slot) {
-            self.entries.remove(&page_slot);
-            self.lru.retain(|&s| s != page_slot);
-            return (None, None);
-        }
-        let target = PdfAnnotState::overlay_size(pw, ph, scale);
-        let rev = ann.page_revision(page_slot);
-        let selected_id = ann
-            .selected
-            .filter(|&(slot, _)| slot == page_slot)
-            .map(|(_, id)| id);
-        let rot = ui_rot % 4;
-        let fresh = self.entries.get(&page_slot).is_some_and(|c| {
-            let size_ok = c.size.0.abs_diff(target.0) * 10 <= target.0.max(1)
-                && c.size.1.abs_diff(target.1) * 10 <= target.1.max(1);
-            c.rev == rev && c.ui_rot == rot && c.selected_id == selected_id && size_ok
-        });
-        if fresh {
-            self.lru.retain(|&s| s != page_slot);
-            self.lru.push_back(page_slot);
-            let c = &self.entries[&page_slot];
-            return (c.multiply_px.clone(), c.normal_px.clone());
-        }
-        let annots = ann.page_annots(page_slot);
-        let (mul_buf, norm_buf) =
-            super::raster::raster_page_overlays(annots, target, rot, upright_page_pt, selected_id);
-        let multiply_px = mul_buf.map(|buf| rune::Pixels::from_rgba(target.0, target.1, buf));
-        let normal_px = norm_buf.map(|buf| rune::Pixels::from_rgba(target.0, target.1, buf));
-        let entry = super::CachedOverlay {
-            multiply_px: multiply_px.clone(),
-            normal_px: normal_px.clone(),
-            size: target,
-            rev,
-            ui_rot: rot,
-            selected_id,
+    ) -> Option<(rune::Pixels, PdfRect)> {
+        let AnnotKind::Ink {
+            width_pt, strokes, ..
+        } = &a.kind
+        else {
+            return None;
         };
-        self.entries.insert(page_slot, entry);
-        self.lru.retain(|&s| s != page_slot);
-        self.lru.push_back(page_slot);
-        while self.entries.len() > super::MAX_OVERLAY_CACHE_PAGES {
+        let rot = ui_rot % 4;
+        let pt_denom = if rot % 2 == 1 {
+            upright_page_pt.1
+        } else {
+            upright_page_pt.0
+        }
+        .max(1.0);
+        let px_per_pt = (pw.max(1.0) * scale.clamp(1.0, 2.5)) / pt_denom;
+        if let Some(entry) = self.strokes.get(&a.id)
+            && entry.ui_rot == rot
+            && (px_per_pt <= entry.px_per_pt * 1.15 || entry.capped)
+            && px_per_pt >= entry.px_per_pt * 0.45
+        {
+            self.lru.retain(|&id| id != a.id);
+            self.lru.push_back(a.id);
+            return Some((entry.px.clone(), entry.rect));
+        }
+        let (rect, mw, mh, rgba, capped) = super::raster::raster_ink_mask(
+            strokes,
+            *width_pt,
+            rot,
+            pw,
+            ph,
+            scale,
+            upright_page_pt,
+        )?;
+        let px = rune::Pixels::from_rgba(mw, mh, rgba);
+        self.strokes.insert(
+            a.id,
+            CachedStroke {
+                px: px.clone(),
+                rect,
+                ui_rot: rot,
+                px_per_pt,
+                capped,
+            },
+        );
+        self.lru.retain(|&id| id != a.id);
+        self.lru.push_back(a.id);
+        while self.strokes.len() > MAX_CACHED_STROKES {
             if let Some(evict) = self.lru.pop_front() {
-                self.entries.remove(&evict);
+                self.strokes.remove(&evict);
             } else {
                 break;
             }
         }
-        (multiply_px, normal_px)
+        Some((px, rect))
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        self.strokes.remove(&id);
+        self.lru.retain(|&k| k != id);
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.strokes.len()
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
+        self.strokes.clear();
         self.lru.clear();
     }
 }
@@ -952,7 +1602,7 @@ fn width_btn(key: String, label: &str, dot_px: f32, active: bool, t: &Theme) -> 
 
 /// Exact primary-axis length of the floating annotation pill (matches rendered child widths/heights).
 pub(crate) fn bar_length(tool: AnnotTool) -> f32 {
-    // padding(2) + grip + div + 4 tools(30*4 + 2*3) + div + undo/redo(30*2 + 2) + div + save(28) + close(26)
+    // padding(2) + grip + div + 4 tools(30*4 + 2*3) + div + undo/redo(30*2 + 2) + div + close(26)
     let mut parts: Vec<f32> = vec![
         GRIP_SIZE,
         1.0,
@@ -973,7 +1623,7 @@ pub(crate) fn bar_length(tool: AnnotTool) -> f32 {
     parts.push(1.0);
     parts.push(2.0 * 30.0 + 2.0);
     parts.push(1.0);
-    parts.push(28.0 + 2.0 + 26.0);
+    parts.push(26.0);
     BAR_PAD * 2.0 + parts.iter().sum::<f32>() + (parts.len().saturating_sub(1) as f32) * BAR_GAP
 }
 
@@ -1088,7 +1738,7 @@ pub(crate) fn drag_bar_geometry(
     }
 }
 
-fn handle_bar_drag(
+pub(crate) fn handle_bar_drag(
     s: &mut State,
     doc_id: u64,
     drag: &mut Drag,
@@ -1122,19 +1772,37 @@ fn handle_bar_drag(
                 start_center: start,
                 grab_offset,
                 current_anchor: anchor,
+                started: false,
                 collapsed: false,
                 velocity: [0.0, 0.0],
                 last_time: now,
                 snap_target: ann.bar_dock,
             });
-            tx.set_cursor(Some(Cursor::Grabbing));
+            // Do NOT show drop zone, change cursor, or animate on a plain click.
+            tx.live_only();
         }
         Phase::Move => {
-            let mut should_animate = false;
+            // IMPORTANT: Rune's `invoke_drag` automatically sets `Commit::Instant` on every
+            // `Phase::Move`, and `queue::merge` ORs `snaps` across same-frame events. Clearing
+            // it here with `tx.animated()` ensures a `Phase::Move` + `Phase::Up` arriving in the
+            // same frame can NEVER suppress the release spring animation (while `offset_motion`
+            // stays `Anim::INSTANT` on the bar anchor itself so dragging tracks 1:1 with 0 lag).
+            tx.animated();
+            let mut changed = false;
             if let Some(bd) = ann.bar_drag.as_mut() {
-                if !bd.collapsed && drag.dx.hypot(drag.dy) >= BAR_COLLAPSE_THRESHOLD {
+                let dist = drag.dx.hypot(drag.dy);
+                if !bd.started {
+                    if dist < BAR_DRAG_THRESHOLD {
+                        tx.live_only();
+                        return;
+                    }
+                    bd.started = true;
+                    bd.last_time = now;
+                    tx.set_cursor(Some(Cursor::Grabbing));
+                }
+                changed = true;
+                if !bd.collapsed && dist >= BAR_COLLAPSE_THRESHOLD {
                     bd.collapsed = true;
-                    should_animate = true;
                 }
                 let prev = bd.current_anchor;
                 let (anchor, _, _) = drag_bar_geometry(
@@ -1156,29 +1824,36 @@ fn handle_bar_drag(
                         bd.velocity[0] * 0.45 + inst_vx * 0.55,
                         bd.velocity[1] * 0.45 + inst_vy * 0.55,
                     ];
+                } else if dt >= 0.2 {
+                    bd.velocity = [0.0, 0.0];
                 }
                 bd.last_time = now;
                 bd.current_anchor = anchor;
-                let next_snap = nearest_dock_edge(anchor, stage_w, stage_h, bd.snap_target);
-                if next_snap != bd.snap_target {
-                    bd.snap_target = next_snap;
-                    should_animate = true;
-                }
+                bd.snap_target = nearest_dock_edge(anchor, stage_w, stage_h, bd.snap_target);
             }
-            if should_animate {
-                tx.animated();
+            if !changed {
+                tx.live_only();
             }
         }
         Phase::Up => {
-            tx.set_cursor(None);
-            if let Some(bd) = ann.bar_drag.take()
-                && !drag.cancelled
-                && !drag.escaped
-            {
-                let projected = project_flick_center(bd.current_anchor, bd.velocity);
-                ann.bar_dock = nearest_dock_edge(projected, stage_w, stage_h, bd.snap_target);
+            if let Some(bd) = ann.bar_drag.take() {
+                if !bd.started {
+                    // Plain click on empty pill area — zero flash, zero animation!
+                    tx.live_only();
+                    return;
+                }
+                tx.set_cursor(None);
+                if !drag.cancelled && !drag.escaped {
+                    // If the user paused briefly before letting go, drop stale flick momentum.
+                    let stale = (now - bd.last_time) > 0.12;
+                    let vel = if stale { [0.0, 0.0] } else { bd.velocity };
+                    let projected = project_flick_center(bd.current_anchor, vel);
+                    ann.bar_dock = nearest_dock_edge(projected, stage_w, stage_h, bd.snap_target);
+                }
+                tx.animated();
+            } else {
+                tx.live_only();
             }
-            tx.animated();
         }
     }
 }
@@ -1199,7 +1874,7 @@ fn bar_divider(vertical: bool, t: &Theme) -> El {
 /// edge target, and on release the orb glides to that edge and blooms open into the
 /// matching orientation.
 pub(crate) fn floating_toolbar(
-    s: &State,
+    _s: &State,
     d: &Doc,
     t: &Theme,
     ic: &Icons,
@@ -1211,7 +1886,7 @@ pub(crate) fn floating_toolbar(
     let ann = d.pdf_annots.as_ref();
     let tool = ann.map(|a| a.tool).unwrap_or(AnnotTool::Select);
     let rest_dock = ann.map(|a| a.bar_dock).unwrap_or(DockEdge::Top);
-    let bar_drag = ann.and_then(|a| a.bar_drag);
+    let bar_drag = ann.and_then(|a| a.bar_drag).filter(|bd| bd.started);
     let is_dragging = bar_drag.is_some();
     let is_collapsed = bar_drag.is_some_and(|bd| bd.collapsed);
     let visual_dock = bar_drag.map_or(rest_dock, |bd| bd.origin_dock);
@@ -1245,10 +1920,8 @@ pub(crate) fn floating_toolbar(
     let hl_w = ann
         .map(|a| a.highlighter_width_pt)
         .unwrap_or(HIGHLIGHTER_WIDTHS[1].1);
-    let dirty = ann.is_some_and(|a| a.dirty);
     let can_undo = ann.is_some_and(|a| !a.undo.is_empty());
     let can_redo = ann.is_some_and(|a| !a.redo.is_empty());
-    let saved_flash = !dirty && s.save_confirmation.is_some_and(|(id, _)| id == d.id);
     let doc_id = d.id;
 
     let mut out = Vec::with_capacity(2);
@@ -1304,11 +1977,6 @@ pub(crate) fn floating_toolbar(
             .key("pdf-annot-orb")
             .size(BAR_THICKNESS, BAR_THICKNESS)
             .center()
-            .transition(Transition::opacity().combined(Transition::scale(0.72)))
-            .transition_motion(
-                Curve::Spring(Spring::new(0.24, 0.09)),
-                ease(0.10),
-            )
             .child(t.icon(tool_icon, 19.0, t.ink));
         if let Some(ink_c) = active_ink_color {
             orb = orb.child(
@@ -1484,43 +2152,6 @@ pub(crate) fn floating_toolbar(
                     }),
             );
 
-        let save_tip = if saved_flash {
-            "Saved"
-        } else if dirty {
-            "Save annotations (Ctrl+S)"
-        } else {
-            "Save annotated copy (Ctrl+Shift+S)"
-        };
-        let save_btn = if dirty {
-            row()
-                .key("ann-save")
-                .role("button")
-                .label(save_tip)
-                .help(save_tip)
-                .help_delay(0.35)
-                .focusable(true)
-                .keeps_text_selection()
-                .cursor(Cursor::Pointer)
-                .size(28.0, 28.0)
-                .center()
-                .radius(7.0)
-                .fill(t.accent)
-                .press_scale(0.94)
-                .press_motion(ease(0.09), ease(0.16))
-                .child(t.icon(&ic.save, 16.0, t.action_ink))
-                .on_press(|s: &mut State, tx: &mut Tx| save_pdf(s, false, tx))
-        } else {
-            t.icon_btn(
-                "ann-save",
-                save_tip,
-                if saved_flash { &ic.check } else { &ic.save },
-                false,
-            )
-            .size(28.0, 28.0)
-            .color_text_if(saved_flash, t.good)
-            .on_press(|s: &mut State, tx: &mut Tx| save_pdf(s, true, tx))
-        };
-
         let close_btn = t
             .icon_btn("ann-close", "Close annotate bar (A)", &ic.x, false)
             .size(26.0, 26.0)
@@ -1533,9 +2164,6 @@ pub(crate) fn floating_toolbar(
                 "pdf-annot-strip-h"
             })
             .padding(BAR_PAD)
-            .transition(Transition::opacity().combined(Transition::scale(0.86)))
-            .transition_motion(ease(0.18), ease(0.09))
-            .enter_delay(0.05)
             .child(grip)
             .child(bar_divider(vertical, t))
             .child(tools);
@@ -1550,7 +2178,7 @@ pub(crate) fn floating_toolbar(
             .child(bar_divider(vertical, t))
             .child(undo_redo)
             .child(bar_divider(vertical, t))
-            .child(orient(2.0).child(save_btn).child(close_btn))
+            .child(close_btn)
     };
 
     // Use the exact same spring on release for outer anchor + inner pill size/offset
@@ -1593,7 +2221,7 @@ pub(crate) fn floating_toolbar(
         .cursor(if is_dragging {
             Cursor::Grabbing
         } else {
-            Cursor::Grab
+            Cursor::Default
         })
         .animated_changes()
         .frame_motion(morph_spring)
@@ -1627,6 +2255,88 @@ pub(crate) fn floating_toolbar(
         .child(pill);
     out.push(positioned);
     out
+}
+
+/// Compute the root-local `(left, top)` for a floating highlight/edit bar so it sits
+/// directly above the target selection/annotation rect (flipping below when there isn't
+/// room above, and clamping cleanly inside the visible viewport).
+pub(crate) fn floating_bar_pos(
+    target_rect: [f32; 4], // [x, y, w, h] in root-local coordinates
+    bar_size: [f32; 2],    // [bw, bh]
+    viewport_x: f32,
+    viewport_y: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+    top_clearance: f32,
+) -> [f32; 2] {
+    let margin = 10.0;
+    let gap = 8.0;
+    let [tx, ty, tw, th] = target_rect;
+    let [bw, bh] = bar_size;
+    let min_x = viewport_x + margin;
+    let max_x = (viewport_x + viewport_w - bw - margin).max(min_x);
+    let min_y = viewport_y + top_clearance;
+    let max_y = (viewport_y + viewport_h - bh - margin).max(min_y);
+    let x = (tx + (tw - bw) * 0.5).clamp(min_x, max_x);
+    let above_y = ty - bh - gap;
+    let below_y = ty + th + gap;
+    let y = if above_y >= min_y {
+        above_y
+    } else if below_y + bh <= viewport_y + viewport_h - margin {
+        below_y
+    } else {
+        min_y
+    }
+    .clamp(min_y, max_y);
+    [x, y]
+}
+
+/// Union bounding box of a non-empty list of normalized upright `PdfRect`s.
+fn union_pdf_rects(rects: &[PdfRect]) -> Option<PdfRect> {
+    let mut x0 = f32::INFINITY;
+    let mut y0 = f32::INFINITY;
+    let mut x1 = f32::NEG_INFINITY;
+    let mut y1 = f32::NEG_INFINITY;
+    for r in rects {
+        x0 = x0.min(r.x);
+        y0 = y0.min(r.y);
+        x1 = x1.max(r.x + r.w);
+        y1 = y1.max(r.y + r.h);
+    }
+    (x0.is_finite()).then(|| PdfRect::clamped(x0, y0, x1, y1))
+}
+
+/// Resolve the root-local `[x, y, w, h]` rectangle of the pending text selection or
+/// currently selected annotation so its floating picker can anchor directly to it.
+pub(crate) fn floating_target_rect(
+    d: &Doc,
+    origin_x: f32,
+    origin_y: f32,
+    stage_w: f32,
+    stage_h: f32,
+) -> Option<[f32; 4]> {
+    let ann = d.pdf_annots.as_ref()?;
+    let (page_idx, norm_rect) = if let Some(sel) = ann.pending_selection.as_ref()
+        && ann.tool == AnnotTool::Select
+        && !sel.rects.is_empty()
+    {
+        (sel.page_idx, union_pdf_rects(&sel.rects)?)
+    } else if let Some((slot, target)) = ann.selected_annot() {
+        let orig_n = slot as u32 + 1;
+        let idx = d.data.pages.iter().position(|&(n, _)| n == orig_n)?;
+        (idx, target.bbox)
+    } else {
+        return None;
+    };
+    let &(orig_n, rot) = d.data.pages.get(page_idx)?;
+    let offsets = crate::pdf_view::page_top_offsets(d, stage_w, stage_h);
+    let &(page_top, _) = offsets.get(page_idx)?;
+    let (pw, ph) = crate::pdf_view::page_dimensions(d, orig_n, rot, stage_w, stage_h);
+    let stack_w = crate::pdf_view::stack_width(d);
+    let sheet_x = origin_x + (stack_w - pw) * 0.5 - d.pdf_scroll[0];
+    let sheet_y = origin_y + page_top - d.pdf_scroll[1];
+    let dr = super::norm_rect_to_display(norm_rect, rot);
+    Some([sheet_x + dr.x * pw, sheet_y + dr.y * ph, dr.w * pw, dr.h * ph])
 }
 
 /// Floating quick-picker bar shown when the user selects PDF text.
@@ -1807,14 +2517,4 @@ pub(crate) fn selected_annot_bar(d: &Doc, t: &Theme, ic: &Icons) -> Option<El> {
                 }),
         );
     Some(crate::ui::floating(bar))
-}
-
-trait ElExt {
-    fn color_text_if(self, on: bool, c: rune::Color) -> Self;
-}
-
-impl ElExt for El {
-    fn color_text_if(self, on: bool, c: rune::Color) -> Self {
-        if on { self.border(1.0, c) } else { self }
-    }
 }

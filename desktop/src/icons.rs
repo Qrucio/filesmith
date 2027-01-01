@@ -44,6 +44,7 @@ pub struct Icons {
     pub maximize: Pixels,
     pub minimize: Pixels,
     pub fit_page: Pixels,
+    pub grid: Pixels,
     pub swap: Pixels,
     pub undo: Pixels,
     pub redo: Pixels,
@@ -99,6 +100,7 @@ impl Icons {
             maximize: Pixels::new(),
             minimize: Pixels::new(),
             fit_page: Pixels::new(),
+            grid: Pixels::new(),
             swap: Pixels::new(),
             undo: Pixels::new(),
             redo: Pixels::new(),
@@ -195,6 +197,9 @@ impl Icons {
             ),
             fit_page: raster(
                 r#"<rect x="5" y="2.5" width="14" height="19" rx="2"/><path d="M9 7h6M9 17h6"/>"#,
+            ),
+            grid: raster(
+                r#"<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>"#,
             ),
             swap: raster(r#"<path d="M2 5v14M22 5v14M5 12h14M9 8l-4 4 4 4m6-8 4 4-4 4"/>"#),
             undo: raster(

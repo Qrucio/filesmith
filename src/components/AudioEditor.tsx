@@ -142,15 +142,19 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
   const [cursor, setCursor] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [playing, setPlaying] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const [loop, setLoop] = useState(false);
   const [dropTarget, setDropTarget] = useState<number>();
   const output = !doc.result?.original && doc.result?.blob.size ? doc.result.blob : undefined;
   const [warning, setWarning] = useState("");
   const context = useRef<AudioContext | null>(null);
+  const liveGain = useRef<GainNode | null>(null);
+  const playbackGainBase = useRef(0);
   const playback = useRef<ReturnType<typeof schedule> | null>(null);
   const generation = useRef(0);
   const raf = useRef(0);
   const loopCache = useRef<{ key: string; buffer: AudioBuffer } | null>(null);
+  const pendingZoomAnchor = useRef<{ frac: number; pointerX: number } | null>(null);
 
   const { mono, gainDb, fadeIn, fadeOut, sampleRate: prefSampleRate } = doc.preferences;
 
@@ -164,30 +168,45 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
     cancelAnimationFrame(raf.current);
     playback.current?.stop();
     playback.current = null;
+    setPreparing(false);
     setPlaying(false);
   }, []);
   useEffect(
     () => () => {
       stop();
+      liveGain.current?.disconnect();
+      liveGain.current = null;
       void context.current?.close();
     },
     [stop],
   );
-  useEffect(() => () => stop(), [clips, mono, gainDb, fadeIn, fadeOut, prefSampleRate, stop]);
+  useEffect(() => () => stop(), [clips, mono, fadeIn, fadeOut, prefSampleRate, stop]);
+  useEffect(() => {
+    if (liveGain.current && context.current) {
+      const delta = previewOriginal ? 0 : (gainDb ?? 0) - playbackGainBase.current;
+      liveGain.current.gain.setTargetAtTime(10 ** (delta / 20), context.current.currentTime, 0.015);
+    }
+  }, [gainDb, previewOriginal]);
   useEffect(() => {
     loopCache.current = null;
-  }, [doc.file, clips, mono, gainDb, fadeIn, fadeOut, rate]);
+  }, [doc.file, clips, mono, fadeIn, fadeOut, rate]);
 
   async function play(startAt?: number, loopState = loop) {
+    if (preparing) return;
     if (playing && startAt === undefined) {
       stop();
       return;
     }
     const ticket = ++generation.current;
     setWarning("");
-    setPlaying(true);
+    setPreparing(true);
     try {
       const ctx = (context.current ??= new AudioContext());
+      if (!liveGain.current) {
+        const gainNode = ctx.createGain();
+        gainNode.connect(ctx.destination);
+        liveGain.current = gainNode;
+      }
       await ctx.resume();
       const direct = previewOriginal ? doc.file : output;
       let buffer = await decode(direct ?? doc.file, rate);
@@ -197,15 +216,20 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
       const from = scoped ? start : 0;
       const to = scoped ? end : total;
       const at = pos >= from && pos < to ? pos : from;
+      const gainNode = liveGain.current;
+      playbackGainBase.current = direct ? (previewOriginal ? 0 : (gainDb ?? 0)) : 0;
+      const targetGain = previewOriginal || direct ? 1 : 10 ** ((gainDb ?? 0) / 20);
+      gainNode.gain.setValueAtTime(targetGain, ctx.currentTime);
+      const previewPrefs = { ...doc.preferences, gainDb: 0 };
       if (loopState || direct) {
         // Browser looping is sample-clock driven and continues in background tabs.
         if (!direct) {
-          const cacheKey = JSON.stringify([clips, mono ?? false, gainDb ?? 0, fadeIn ?? 0, fadeOut ?? 0, rate]);
+          const cacheKey = JSON.stringify([clips, mono ?? false, fadeIn ?? 0, fadeOut ?? 0, rate]);
           if (loopCache.current?.key === cacheKey) {
             buffer = loopCache.current.buffer;
           } else {
             const mix = new OfflineAudioContext(mono ? 1 : audio.channels, total, rate);
-            schedule(mix, buffer, clips, doc.preferences);
+            schedule(mix, buffer, clips, previewPrefs);
             buffer = await mix.startRendering();
             if (generation.current !== ticket) return;
             loopCache.current = { key: cacheKey, buffer };
@@ -216,7 +240,7 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
         source.loop = loopState;
         source.loopStart = from / rate;
         source.loopEnd = to / rate;
-        source.connect(ctx.destination);
+        source.connect(gainNode);
         const clock = ctx.currentTime;
         if (loopState) source.start(clock, at / rate);
         else source.start(clock, at / rate, (to - at) / rate);
@@ -227,7 +251,9 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
             source.disconnect();
           },
         };
-      } else playback.current = schedule(ctx, buffer, clips, doc.preferences, at, to);
+      } else playback.current = schedule(ctx, buffer, clips, previewPrefs, at, to, gainNode);
+      setPreparing(false);
+      setPlaying(true);
       let lastTick = -Infinity;
       const tick = (frameTime: number) => {
         if (!playback.current || generation.current !== ticket) return;
@@ -414,9 +440,34 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
   }
   useLayoutEffect(() => {
     const el = scroll.current!;
+    if (pendingZoomAnchor.current) {
+      const anchor = pendingZoomAnchor.current;
+      pendingZoomAnchor.current = null;
+      el.scrollLeft = Math.max(0, anchor.frac * el.scrollWidth - anchor.pointerX);
+      return;
+    }
     const x = (cursor / total) * el.scrollWidth;
     if (x < el.scrollLeft || x > el.scrollLeft + el.clientWidth) el.scrollLeft = x - el.clientWidth * 0.25;
   }, [zoom, cursor, total]);
+  const onWheelZoom = useEffectEvent((e: WheelEvent) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    const el = scroll.current;
+    if (!el) return;
+    e.preventDefault();
+    const rect = el.getBoundingClientRect();
+    const pointerX = e.clientX - rect.left;
+    const frac = el.scrollWidth > 0 ? (el.scrollLeft + pointerX) / el.scrollWidth : 0;
+    const nextZoom = Math.max(1, Math.min(16, Number((zoom * Math.exp(-e.deltaY * 0.004)).toFixed(2))));
+    if (nextZoom === zoom) return;
+    pendingZoomAnchor.current = { frac, pointerX };
+    setZoom(nextZoom);
+  });
+  useEffect(() => {
+    const el = scroll.current;
+    if (!el) return;
+    el.addEventListener("wheel", onWheelZoom, { passive: false });
+    return () => el.removeEventListener("wheel", onWheelZoom);
+  }, []);
   const handleGlobalKey = useEffectEvent((e: KeyboardEvent) => {
     const typing = (target: EventTarget | null) =>
       target instanceof HTMLElement &&
@@ -427,6 +478,11 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
         e.preventDefault();
         commit(e.shiftKey ? "redo" : "undo");
       }
+      return;
+    }
+    if (e.key === "Escape" && chosen) {
+      e.preventDefault();
+      select(start);
       return;
     }
     if (e.key === " ") {
@@ -534,10 +590,10 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
           <button
             className="icon"
             aria-label="Zoom out"
-            disabled={zoom === 1}
+            disabled={zoom <= 1}
             onClick={() => {
               haptic.tap();
-              setZoom(zoom / 2);
+              setZoom(Math.max(1, zoom / 2));
             }}
           >
             <Minus />
@@ -550,15 +606,15 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
               setZoom(1);
             }}
           >
-            {zoom}×
+            {Number(zoom.toFixed(1))}×
           </button>
           <button
             className="icon"
             aria-label="Zoom in"
-            disabled={zoom === 16}
+            disabled={zoom >= 16}
             onClick={() => {
               haptic.tap();
-              setZoom(zoom * 2);
+              setZoom(Math.min(16, zoom * 2));
             }}
           >
             <Plus />
@@ -648,14 +704,22 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
           </button>
           <button
             className="primary audio-play"
-            aria-label={playing ? "Pause" : "Play"}
-            title={playing ? "Pause" : "Play"}
+            aria-label={preparing ? "Preparing playback" : playing ? "Pause" : "Play"}
+            title={preparing ? "Preparing playback…" : playing ? "Pause" : "Play"}
+            aria-busy={preparing || undefined}
+            disabled={preparing}
             onClick={() => {
               haptic.tap();
               void play();
             }}
           >
-            {playing ? <Pause size={19} fill="currentColor" /> : <Play size={19} fill="currentColor" />}
+            {preparing ? (
+              <LoaderCircle className="spin" size={19} />
+            ) : playing ? (
+              <Pause size={19} fill="currentColor" />
+            ) : (
+              <Play size={19} fill="currentColor" />
+            )}
           </button>
           <div className="clock">
             <strong>{timecode(cursor / rate)}</strong>
@@ -782,7 +846,7 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
                 ? "Drag clips to reorder. Cut removes the selected clip."
                 : chosen
                   ? "Trim keeps the selection. Cut removes it."
-                  : "Drag to seek. Mark In and Out to select a range.")}
+                  : "Drag to seek · Shift+drag or Mark In/Out to select a range.")}
         </p>
       </div>
       <div className="audio-details">

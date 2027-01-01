@@ -25,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import type { TextSettings } from "../../lib/text";
+import { useSheetDrag } from "../../lib/sheetDrag";
 import type { Mark, Node } from "@tiptap/pm/model";
 import { points, blockSize, pointSizes } from "../../lib/text-layout";
 import { blocks } from "./blocks";
@@ -72,6 +73,7 @@ export function Dropdown({
 
 export function LinkDialog({ editor, close }: { editor: Editor; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const sheetDrag = useSheetDrag(ref);
   const [error, setError] = useState(false);
   const href = editor.getAttributes("link").href;
   useEffect(() => {
@@ -87,7 +89,12 @@ export function LinkDialog({ editor, close }: { editor: Editor; close: () => voi
         close();
         editor.commands.focus();
       }}
+      {...sheetDrag}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) ref.current?.close();
+      }}
     >
+      <div className="sheet-handle" aria-hidden="true" />
       <form
         onSubmit={(event) => {
           event.preventDefault();

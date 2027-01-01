@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Build FileSmith Dev here and wait for the paired Fedora PC to verify installation."""
+import argparse
+import base64
+import fcntl
+import hashlib
+import http.server
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "filesmith-dev-deploy"
+KEY = CONFIG / "signing.pem"
+ROUTE = "/filesmith-dev"
+
+
+def output(*cmd):
+    return subprocess.check_output(cmd, text=True).strip()
+
+
+def sha(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def bundle(tmp):
+    # Share dependencies with the primary checkout across T3 worktrees.
+    common = Path(output("git", "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    cache = os.environ.get("CARGO_TARGET_DIR", str(common.parent / "desktop/target"))
+    os.environ.setdefault("CARGO_BUILD_BUILD_DIR", cache)
+    # Only dependencies are shared. Never replace the stable build output.
+    os.environ["CARGO_TARGET_DIR"] = str(tmp)
+    os.environ["PATH"] = str(Path.home() / ".cargo/bin") + ":" + os.environ["PATH"]
+    flags = ["--release", "--locked", "--features", "dev", "--manifest-path", "desktop/Cargo.toml"]
+    subprocess.run(["cargo", "build", *flags], check=True)
+    # Exercise the optimized scroll path even if the builder has it disabled for debugging.
+    subprocess.run(["cargo", "test", *flags, "--test", "pdf_scroll"], check=True,
+                   env={**os.environ, "RUNE_SPATIAL_NODES": "1"})
+    binary = tmp / "release/filesmith"
+    version = output(binary, "--version")
+    if not version.startswith("filesmith-dev ") or binary.stat().st_size > 250 * 1024**2:
+        raise SystemExit("Refusing to deploy a non-Dev build")
+    digest = sha(binary)
+    print(version, digest, flush=True)
+    with (tmp / "binary").open("wb") as f:
+        subprocess.run(["gzip", "-1nc", binary], stdout=f, check=True)
+    subprocess.run(["tar", "--mtime=@0", "--sort=name", "--owner=0", "--group=0",
+                    "-czf", tmp / "assets", "-C", ROOT / "desktop", "install-linux-dev.sh",
+                    "MEDIA-LICENSES.txt", "art/app-icon-dev.svg", "art/app-icon-dev.png",
+                    "-C", ROOT / "desktop/fonts", "OFL.txt", "-C", ROOT / "public", "samples"],
+                   check=True)
+    return digest
+
+
+def sign_offer(tmp, digest, ticket):
+    manifest = f"FileSmithDev1 {int(time.time()) + 300} {digest} {sha(tmp / 'assets')} {ticket}"
+    (tmp / "manifest").write_text(manifest)
+    signature = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-inkey", KEY,
+                                         "-rawin", "-in", tmp / "manifest"])
+    return manifest.encode() + b" " + base64.b64encode(signature)
+
+
+def route(target):
+    subprocess.run(["tailscale", "serve", "--bg", "--yes", "--https=443",
+                    "--set-path=" + ROUTE, target], check=True, stdout=subprocess.DEVNULL)
+
+
+def serve(tmp, host, addresses, setup):
+    ticket = secrets.token_hex(16)
+    if setup:
+        if not KEY.exists():
+            subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", KEY], check=True)
+        subprocess.run(["openssl", "pkey", "-in", KEY, "-pubout", "-out", tmp / "verify.pem"], check=True)
+        shutil.copy(ROOT / "scripts/dev-receiver.sh", tmp)
+        subprocess.run(["tar", "czf", "setup.tar.gz", "verify.pem", "dev-receiver.sh"],
+                       cwd=tmp, check=True)
+        paths = {"/setup.tar.gz": tmp / "setup.tar.gz"}
+        offer = b"idle"
+    else:
+        if not KEY.exists():
+            raise SystemExit("Pair the PC first with scripts/deploy-dev --setup")
+        digest = bundle(tmp)
+        offer = sign_offer(tmp, digest, ticket)
+        paths = {f"/{ticket}/{name}": tmp / name for name in ("assets", "binary")}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        timeout = 90
+
+        def log_message(self, *args):
+            pass  # Don't log the single-use URL.
+
+        def do_GET(self):
+            # Tailscale Serve sets this to the originating tailnet address.
+            if self.headers.get("X-Forwarded-For") not in addresses:
+                self.send_error(403)
+                return
+            if self.path == "/offer":
+                self.send_response(200)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(offer)
+            elif self.path in paths:
+                path = paths[self.path]
+                print(f"Sending {path.name} ({path.stat().st_size:,} bytes)", flush=True)
+                self.send_response(200)
+                self.send_header("Content-Length", str(path.stat().st_size))
+                self.end_headers()
+                with path.open("rb") as f:
+                    shutil.copyfileobj(f, self.wfile)
+                if setup:
+                    self.server.result = "Setup package delivered"
+            elif not setup and self.path in (f"/{ticket}/{digest}", f"/{ticket}/failed"):
+                self.send_response(204)
+                self.end_headers()
+                self.server.result = self.path.split("/")[-1]
+            else:
+                self.send_error(404)
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.timeout = 1
+        server.result = None
+        proxy = f"http://127.0.0.1:{server.server_port}"
+        try:
+            route(proxy)
+            if setup:
+                print(f"https://{host}{ROUTE}/setup.tar.gz", sha(tmp / "setup.tar.gz"), flush=True)
+            else:
+                print("Waiting for Fedora to install and confirm the SHA-256…", flush=True)
+            deadline = time.monotonic() + 240
+            while server.result is None and time.monotonic() < deadline:
+                server.handle_request()
+            if not server.result:
+                raise SystemExit("No confirmation. Check Fedora's connection and filesmith-dev-update.timer")
+            if server.result == "failed":
+                raise SystemExit("Install failed. See journalctl --user -u filesmith-dev-update on Fedora")
+            print("Setup package delivered" if setup else f"Verified on Fedora: {server.result}")
+        finally:
+            route("text:idle")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--setup", action="store_true", help="serve the one-time Fedora pairing kit")
+    args = parser.parse_args()
+    os.chdir(ROOT)
+    CONFIG.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (CONFIG / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        network = json.loads(output("tailscale", "status", "--json"))
+        host = network["Self"]["DNSName"].rstrip(".")
+        peers = [p for p in network["Peer"].values() if p["DNSName"].split(".")[0] == "fedora"]
+        if len(peers) != 1 or not peers[0]["Online"]:
+            raise SystemExit("Fedora is unavailable on Tailscale")
+        peer_file = CONFIG / "fedora.id"
+        if not args.setup and (not peer_file.is_file() or peer_file.read_text().strip() != peers[0]["ID"]):
+            raise SystemExit("Unrecognized Fedora device. Check its identity before pairing with --setup.")
+        status = json.loads(output("tailscale", "serve", "status", "--json"))
+        if status.get("AllowFunnel", {}).get(host + ":443"):
+            raise SystemExit("Refusing to deploy through a public Funnel")
+        web = status.get("Web", {})
+        handler = web.get(host + ":443", {}).get("Handlers", {}).get(ROUTE)
+        if handler not in (None, {"Text": "idle"}):
+            raise SystemExit(f"Refusing to replace an existing handler at {ROUTE}")
+        if Path("/data/tmp").is_dir():
+            os.environ.setdefault("TMPDIR", "/data/tmp")
+        with tempfile.TemporaryDirectory(prefix="filesmith-dev-") as tmp:
+            serve(Path(tmp), host, peers[0]["TailscaleIPs"], args.setup)
+        if args.setup:
+            peer_file.write_text(peers[0]["ID"] + "\n")
+
+
+if __name__ == "__main__":
+    # Unwind the temporary proxy on ordinary termination as well as Ctrl+C.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    signal.signal(signal.SIGHUP, signal.default_int_handler)
+    main()

@@ -38,7 +38,12 @@ fn state_root() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/state")))?;
-    Some(base.join("filesmith/history"))
+    let dir = if cfg!(feature = "dev") {
+        "filesmith-dev/history"
+    } else {
+        "filesmith/history"
+    };
+    Some(base.join(dir))
 }
 
 fn dir_for_in(root: &Path, path: &Path) -> PathBuf {

@@ -95,7 +95,9 @@ pub fn read_text(path: &Path, ext: &str) -> Result<LoadedText> {
             if meta.len() > MAX_TEXT_BYTES {
                 return Err("Text files must be 256 MiB or smaller".into());
             }
-            let raw = fs::read_to_string(path)?;
+            let bytes = fs::read(path)?;
+            let raw = String::from_utf8(bytes)
+                .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned());
             let crlf = raw.contains("\r\n");
             Ok(LoadedText {
                 format: TextFormat::Markdown,
@@ -108,7 +110,9 @@ pub fn read_text(path: &Path, ext: &str) -> Result<LoadedText> {
             if meta.len() > MAX_TEXT_BYTES {
                 return Err("HTML files must be 256 MiB or smaller".into());
             }
-            let raw = fs::read_to_string(path)?;
+            let bytes = fs::read(path)?;
+            let raw = String::from_utf8(bytes)
+                .unwrap_or_else(|e| String::from_utf8_lossy(&e.into_bytes()).into_owned());
             let crlf = raw.contains("\r\n");
             let (content, html_shell) = split_html_body(&raw);
             Ok(LoadedText {

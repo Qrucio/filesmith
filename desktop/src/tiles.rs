@@ -28,6 +28,17 @@ pub struct Cache {
     disabled: bool,
 }
 impl Cache {
+    /// Drop cached/queued tiles only for the given 1-based page numbers, leaving
+    /// unchanged pages resident at full crispness.
+    pub fn invalidate_pages(&mut self, pages: &HashSet<u32>) {
+        if pages.is_empty() {
+            return;
+        }
+        self.ready.retain(|k, _| !pages.contains(&k.page));
+        self.wanted.retain(|k| !pages.contains(&k.page));
+        self.active.retain(|k| !pages.contains(&k.page));
+    }
+
     pub fn draw(&self, mut sheet: El, page: u32, w: f32, h: f32, scale: f32) -> El {
         let scale = scale.clamp(1., 2.);
         for (key, px) in &self.ready {
@@ -57,6 +68,11 @@ pub fn request(s: &mut State) {
         return;
     }
     let (vw, vh) = (d.pdf_last_stage_w, d.pdf_height);
+    if pdf_view::grid_columns(d) >= 2 {
+        d.tiles.wanted.clear();
+        d.tiles.ready.clear();
+        return;
+    }
     let offsets = pdf_view::page_top_offsets(d, vw, vh);
     let [sx, sy] = d.pdf_scroll;
     let first = offsets.partition_point(|&(top, h)| top + h < sy);
@@ -118,6 +134,7 @@ fn dispatch(s: &mut State) {
         let renderers = d.pdf_renderers.clone();
         let Some(path) = pdf_annot::ui::render_path(d) else { return };
         let id = d.id;
+        let render_gen = d.pdf_render_gen;
         let handle = handle.clone();
         if rune::task::spawn("PDF detail", move || {
             let result = renderers.tile(&path, tile).map(px_from_rgba);
@@ -127,6 +144,11 @@ fn dispatch(s: &mut State) {
                     return;
                 };
                 d.tiles.active.remove(&tile);
+                if d.pdf_render_gen != render_gen {
+                    tx.live_only();
+                    dispatch(s);
+                    return;
+                }
                 if let Some((px, ..)) = result {
                     if d.tiles.wanted.contains(&tile) {
                         d.tiles.ready.insert(tile, px);

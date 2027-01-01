@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="surface" x2=".72" y2="1">
+      <stop stop-color="#0d2a26"/><stop offset=".52" stop-color="#061113"/><stop offset="1" stop-color="#0b1f29"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".1" y1="0" x2=".75" y2="1">
+      <stop stop-color="#10b981"/><stop offset=".24" stop-color="#34d399"/>
+      <stop offset=".48" stop-color="#ecfdf5"/><stop offset=".74" stop-color="#22d3ee"/><stop offset="1" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="stem" x1="0" y1="1" x2=".82" y2=".08">
+      <stop stop-color="#059669"/><stop offset=".28" stop-color="#34d399"/>
+      <stop offset=".52" stop-color="#fef9c3"/><stop offset=".78" stop-color="#f59e0b"/><stop offset="1" stop-color="#d97706"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#surface)" stroke="#10b981" stroke-width="5"/>
+  <path fill="url(#fold)" d="M61 102C66 70 84 52 118 52H215C205 84 189 96 157 96H94Q73 96 61 102Z"/>
+  <path fill="url(#stem)" d="M46 210C59 186 52 154 66 130Q77 111 105 111H181Q170 150 129 150H105C97 187 78 205 46 210Z"/>
+  <rect x="134" y="182" width="96" height="44" rx="22" fill="#10b981" stroke="#061113" stroke-width="5"/>
+  <text x="182" y="213" text-anchor="middle" font-family="DejaVu Sans, Inter, sans-serif" font-size="25" font-weight="800" letter-spacing="2" fill="#041310">DEV</text>
+</svg>

@@ -314,6 +314,8 @@ interface Props {
 
 function CopyButton({ onCopy, disabled }: { onCopy: Props["onCopy"]; disabled: boolean }) {
   const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
   useEffect(() => {
     if (!copied) return;
     const timer = window.setTimeout(() => setCopied(false), 1300);
@@ -325,10 +327,20 @@ function CopyButton({ onCopy, disabled }: { onCopy: Props["onCopy"]; disabled: b
       className="secondary"
       title="Copy output image as PNG"
       data-copied={copied || undefined}
-      onClick={async () => { if (await onCopy()) setCopied(true); }}
-      disabled={disabled}
+      onClick={async () => {
+        if (inFlight.current) return;
+        inFlight.current = true;
+        setBusy(true);
+        try {
+          if (await onCopy()) setCopied(true);
+        } finally {
+          inFlight.current = false;
+          setBusy(false);
+        }
+      }}
+      disabled={disabled || busy}
     >
-      {copied ? <Check /> : <Copy />}
+      {busy ? <LoaderCircle className="spin" /> : copied ? <Check /> : <Copy />}
       Copy
     </button>
   );

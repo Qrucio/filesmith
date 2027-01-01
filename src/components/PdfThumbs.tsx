@@ -67,10 +67,11 @@ export function PdfThumbs({
     const pad = 12;
     const top = btn.offsetTop - pad;
     const bottom = btn.offsetTop + btn.offsetHeight + pad;
+    const behavior = matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
     if (top < container.scrollTop) {
-      container.scrollTop = Math.max(0, top);
+      container.scrollTo({ top: Math.max(0, top), behavior });
     } else if (bottom > container.scrollTop + container.clientHeight) {
-      container.scrollTop = bottom - container.clientHeight;
+      container.scrollTo({ top: bottom - container.clientHeight, behavior });
     }
   }, [current]);
 
@@ -87,6 +88,18 @@ export function PdfThumbs({
     if (next !== current) onSelect(next);
     containerRef.current?.querySelector<HTMLButtonElement>(`[data-thumb="${next}"]`)?.focus();
   }
+
+  const editBadgesByPage = useMemo(() => {
+    if (!edits.length) return undefined;
+    const map = new Map<number, { redacted: boolean; edited: boolean }>();
+    for (const edit of edits) {
+      const entry = map.get(edit.page) ?? { redacted: false, edited: false };
+      if (edit.type === "redact") entry.redacted = true;
+      else entry.edited = true;
+      map.set(edit.page, entry);
+    }
+    return map;
+  }, [edits]);
 
   const editsByPage = useMemo(() => {
     if (!showUnbakedEdits || !edits.length) return undefined;
@@ -108,6 +121,7 @@ export function PdfThumbs({
         const pageRatio = metrics[n]?.ratio ?? ratio;
         const pageWidth = metrics[n]?.width ?? 612;
         const pageEdits = editsByPage?.get(n) ?? [];
+        const badge = editBadgesByPage?.get(n);
         return (
           <button
             key={n}
@@ -115,7 +129,7 @@ export function PdfThumbs({
             className="pdf-thumb"
             data-thumb={n}
             tabIndex={n === current ? 0 : -1}
-            aria-label={`Page ${n}`}
+            aria-label={`Page ${n}${badge?.redacted ? ", redacted" : badge?.edited ? ", edited" : ""}`}
             aria-current={n === current ? "page" : undefined}
             onClick={() => {
               haptic.tap();
@@ -147,7 +161,15 @@ export function PdfThumbs({
                 ) : null,
               )}
             </span>
-            <span className="pdf-thumb-label">{n}</span>
+            <span className="pdf-thumb-label">
+              {n}
+              {badge && (
+                <span
+                  className={badge.redacted ? "pdf-thumb-dot redact" : "pdf-thumb-dot"}
+                  aria-hidden="true"
+                />
+              )}
+            </span>
           </button>
         );
       })}

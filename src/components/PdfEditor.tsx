@@ -592,13 +592,14 @@ function DocumentView({
     if (
       e.defaultPrevented ||
       document.querySelector("dialog[open]") ||
-      (e.target instanceof HTMLElement && e.target.closest("input, textarea, select"))
+      (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable]"))
     )
       return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
       e.preventDefault();
       if (e.shiftKey) redo();
       else undo();
+      return;
     }
     if (e.key === "Escape") {
       if (activeText) {
@@ -611,11 +612,45 @@ function DocumentView({
         e.preventDefault();
         onExportOpenChange(false);
       }
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "Home" || e.key === "End") {
+      if (e.target instanceof Element && e.target.closest(".pdf-thumbs")) return;
+      e.preventDefault();
+      jump(e.key === "Home" ? 1 : count);
+    } else if (e.key === "+" || e.key === "=") {
+      e.preventDefault();
+      magnify(Math.min(3, (Math.floor(zoom * 4) + 1) / 4));
+    } else if (e.key === "-" || e.key === "_") {
+      e.preventDefault();
+      magnify(Math.max(0.25, (Math.ceil(zoom * 4) - 1) / 4));
+    } else if (e.key === "0") {
+      e.preventDefault();
+      magnify(1);
+    } else if (e.key.toLowerCase() === "f" && !e.repeat) {
+      if (e.target instanceof Element && e.target.closest("button, a")) return;
+      e.preventDefault();
+      if (viewerOnly) exitViewerOnly();
+      else enterViewerOnly();
     }
   });
   useEffect(() => {
     window.addEventListener("keydown", onGlobalKey, true);
     return () => window.removeEventListener("keydown", onGlobalKey, true);
+  }, []);
+
+  const onWheelZoom = useEffectEvent((e: WheelEvent) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const next = Math.max(0.25, Math.min(3, Number((zoom * Math.exp(-e.deltaY * 0.004)).toFixed(3))));
+    magnify(next);
+  });
+  useEffect(() => {
+    const el = scroll.current;
+    if (!el) return;
+    el.addEventListener("wheel", onWheelZoom, { passive: false });
+    return () => el.removeEventListener("wheel", onWheelZoom);
   }, []);
 
   const onMeasure = useCallback((n: number, value: PageMetrics) => {
@@ -1031,7 +1066,12 @@ function DocumentView({
           tabIndex={0}
           aria-label="PDF pages"
           onKeyDown={(e) => {
-            if (e.target !== e.currentTarget) return;
+            if (e.metaKey || e.ctrlKey || e.altKey) return;
+            if (
+              e.target instanceof Element &&
+              e.target.closest("input, textarea, select, button, a, [contenteditable], [role='slider']")
+            )
+              return;
             if (e.key === " ") {
               e.preventDefault();
               e.currentTarget.scrollBy({ top: e.currentTarget.clientHeight * (e.shiftKey ? -0.9 : 0.9) });
@@ -1094,6 +1134,11 @@ function DocumentView({
         <div className={exportOpen ? "pdf-drawer open" : "pdf-drawer"} inert={!exportOpen}>
           {exportPanel}
         </div>
+        {viewerOnly && !chromeShown && (
+          <div className="pdf-page-pill" aria-hidden="true">
+            {current} / {count}
+          </div>
+        )}
       </div>
       {draft && (
         <TextDialog

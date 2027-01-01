@@ -139,7 +139,7 @@ function paintMarks(ctx: CanvasRenderingContext2D, edits: Mark[], { width, heigh
 async function pageImage(page: PDFPageProxy, edits: Mark[], redact: boolean, signal: AbortSignal) {
   signal.throwIfAborted();
   const { width, height } = page.getViewport({ scale: 1 });
-  const scale = canvasScale(width, height, 200 / 72);
+  const scale = canvasScale(width, height, 300 / 72);
   if (!scale) throw new Error("This page is too large to edit.");
   const viewport = page.getViewport({ scale });
   const canvas = document.createElement("canvas");

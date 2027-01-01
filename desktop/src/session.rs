@@ -136,7 +136,12 @@ fn location() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/state")))?;
-    Some(base.join("filesmith/session.json"))
+    let dir = if cfg!(feature = "dev") {
+        "filesmith-dev/session.json"
+    } else {
+        "filesmith/session.json"
+    };
+    Some(base.join(dir))
 }
 
 impl Tab {
@@ -200,12 +205,21 @@ impl View {
         {
             image.apply(doc);
         }
-        if matches!(doc.kind(), Kind::Video | Kind::Audio) {
+        if doc.kind() == Kind::Video {
+            // Start playback from the beginning and surface a smooth resume prompt
+            // plus a scrubber marker for the last left position.
+            let saved = self.seconds.max(0.);
+            doc.time = 0.;
+            doc.video.resume_at = (saved >= 5.).then_some(saved);
+            doc.video.resume_dismissed = false;
+            doc.video.resume_hide_at = None;
+            doc.playback_rate = self.rate.unwrap_or(1.).clamp(0.25, 4.);
+            doc.resume_paused = false;
+        } else if doc.kind() == Kind::Audio {
             doc.time = self.seconds.max(0.);
             doc.playback_rate = self.rate.unwrap_or(1.).clamp(0.25, 4.);
-            // A video starts when it becomes the visible tab. Restoring a
-            // background music queue alone must not start audio.
-            doc.resume_paused = doc.kind() == Kind::Audio;
+            // Restoring a background music queue alone must not start audio.
+            doc.resume_paused = true;
         }
         if doc.kind() == Kind::Video
             && let Some(pref) = &self.playback
@@ -426,8 +440,9 @@ mod tests {
         );
         assert_eq!(
             (restored.docs[1].time, restored.docs[1].playback_rate),
-            (1.5, 1.75)
+            (0., 1.75)
         );
+        assert_eq!(restored.docs[1].video.resume_at, None);
         assert_eq!(restored.docs[1].video.delay, -5);
     }
 
@@ -496,11 +511,20 @@ fn inactive_media_remembers_position_and_old_sessions_still_open() {
     let mut s = State::new();
     let path = crate::engine::resolve_sample("ridge-clip.mp4").unwrap();
     s.receive(&[path.clone()]);
-    s.doc_mut().unwrap().time = 2.5;
+    s.doc_mut().unwrap().time = 42.5;
     let mut restored = State::new();
     Session::capture(&s).restore(&mut restored);
-    assert_eq!(restored.doc().unwrap().time, 2.5);
+    // Videos start at 0.0 and offer the last left time via resume_at notification + marker.
+    assert_eq!(restored.doc().unwrap().time, 0.0);
+    assert_eq!(restored.doc().unwrap().video.resume_at, Some(42.5));
+    assert!(!restored.doc().unwrap().video.resume_dismissed);
     assert!(!restored.doc().unwrap().resume_paused);
+    // Short positions (< 5s) don't trigger a resume prompt.
+    s.doc_mut().unwrap().time = 2.5;
+    let mut short = State::new();
+    Session::capture(&s).restore(&mut short);
+    assert_eq!(short.doc().unwrap().time, 0.0);
+    assert_eq!(short.doc().unwrap().video.resume_at, None);
     let mut audio = State::new();
     audio.receive(&[crate::engine::resolve_sample("afterglow.flac").unwrap()]);
     let mut restored_audio = State::new();

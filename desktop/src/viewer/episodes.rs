@@ -34,7 +34,11 @@ pub(super) fn panel(s: &State, d: &Doc, t: &Theme, w: f32, h: f32) -> El {
     let v = &d.video;
     let width = (w * 0.41).clamp(352., 456.).round();
     let rows = v.items.len();
-    let shown = ((h - 176.) / 44.).floor().min(rows as f32);
+    let reserve = TRANSPORT_HEIGHT + overlay_margin(h) + 8.;
+    let shown = ((h - 176. - reserve) / 44.)
+        .floor()
+        .min(rows as f32)
+        .max(1.);
     let selected = format!("episode-{}", v.current);
     let title = if v.torrent.is_some() {
         "Torrent files"
@@ -67,7 +71,13 @@ pub(super) fn panel(s: &State, d: &Doc, t: &Theme, w: f32, h: f32) -> El {
                         };
                         let current = i == v.current;
                         let name = item.label.clone();
-                        row()
+                        let size_text = (item.size > 0).then(|| engine::format_bytes(item.size));
+                        let label_w = if size_text.is_some() {
+                            (width - 96. - 78.).max(80.)
+                        } else {
+                            width - 96.
+                        };
+                        let mut line = row()
                             .size(width - 24., 44.)
                             .px(10.)
                             .center_y()
@@ -99,13 +109,23 @@ pub(super) fn panel(s: &State, d: &Doc, t: &Theme, w: f32, h: f32) -> El {
                                         if current { 600. } else { 400. },
                                         if current { theme.ink } else { theme.muted },
                                     )
-                                    .w(width - 96.)
+                                    .w(label_w)
                                     .truncate_middle(),
                             )
                             .on_press(move |s: &mut State, tx: &mut Tx| {
                                 s.episode_at(i);
                                 s.reveal(tx);
-                            })
+                            });
+                        if let Some(sz) = size_text {
+                            line = line.child(
+                                row()
+                                    .w(68.)
+                                    .center_y()
+                                    .child(el().grow(1.))
+                                    .child(theme.number(sz, theme.soft)),
+                            );
+                        }
+                        line
                     },
                 )
                 .reveal_selected(true)

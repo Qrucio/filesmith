@@ -26,17 +26,69 @@ const VideoEditor = lazy(() => import("./components/VideoEditor"));
 const AudioEditor = lazy(() => import("./components/AudioEditor"));
 
 const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
-const shortcuts = [
+const generalShortcuts = [
+  [mod + " O", "Choose files"],
+  [mod + " V", "Paste files or text"],
+  ["← →", "Previous or next file"],
+  ["?", "Show shortcuts"],
+];
+
+const imageShortcuts = [
   [mod + " O", "Choose files"],
   [mod + " V", "Paste files or text"],
   ["← →", "Previous or next file"],
   ["L", "Toggle magnifier"],
-  ["Space", "Play media or hold for image differences"],
+  ["Space", "Hold for image differences"],
+  ["+ - 0", "Zoom or reset image"],
+  ["← ↑ ↓ →", "Pan zoomed image"],
+  [mod + " C", "Copy output image"],
+  [mod + " Enter", "Download file"],
+  ["Esc", "Return to batch"],
+  ["?", "Show shortcuts"],
+];
+
+const pdfShortcuts = [
+  [mod + " O", "Choose files"],
+  ["Space", "Scroll page down (Shift: up)"],
+  ["↑ ↓", "Scroll page"],
+  ["Home End", "First or last page"],
+  ["+ - 0", "Zoom or reset width"],
+  ["F", "Toggle fullscreen viewer"],
   [mod + " Z", "Undo edit"],
   [mod + " Shift Z", "Redo edit"],
-  [mod + " C", "Copy output image"],
-  ["Enter", "Download file"],
-  ["Esc", "Return to batch"],
+  [mod + " Enter", "Download file"],
+  ["Esc", "Exit tool, fullscreen, or batch"],
+  ["?", "Show shortcuts"],
+];
+
+const videoShortcuts = [
+  ["Space", "Play or pause (or K)"],
+  ["J L", "Seek back or forward 1s"],
+  ["← →", "Step 1 frame (Shift: 1s)"],
+  ["S", "Split at playhead"],
+  ["I O", "Mark or cut range"],
+  ["M", "Mute preview"],
+  ["Delete", "Remove clip or cut range"],
+  [mod + " Z", "Undo edit"],
+  [mod + " Shift Z", "Redo edit"],
+  [mod + " Enter", "Download file"],
+  ["Esc", "Cancel mark or return to batch"],
+  ["?", "Show shortcuts"],
+];
+
+const audioShortcuts = [
+  ["Space", "Play or pause"],
+  ["← →", "Seek (Shift: 1s)"],
+  ["Home End", "Go to start or end"],
+  ["S", "Split at playhead"],
+  ["Q W", "Trim start or end"],
+  ["I O", "Mark In or Out"],
+  ["Delete", "Cut selection or clip"],
+  [mod + " + Scroll", "Zoom waveform"],
+  [mod + " Z", "Undo edit"],
+  [mod + " Shift Z", "Redo edit"],
+  [mod + " Enter", "Download file"],
+  ["Esc", "Clear selection or return to batch"],
   ["?", "Show shortcuts"],
 ];
 
@@ -57,7 +109,25 @@ const writingShortcuts = [
   ["Esc", "Leave focus mode"],
 ];
 
-function ShortcutDialog({ onClose, writing }: { onClose: () => void; writing: boolean }) {
+type ShortcutContext = "general" | "image" | "pdf" | "video" | "audio" | "writing";
+const shortcutsByContext: Record<ShortcutContext, string[][]> = {
+  general: generalShortcuts,
+  image: imageShortcuts,
+  pdf: pdfShortcuts,
+  video: videoShortcuts,
+  audio: audioShortcuts,
+  writing: writingShortcuts,
+};
+const shortcutTitles: Record<ShortcutContext, string> = {
+  general: "Keyboard shortcuts",
+  image: "Image shortcuts",
+  pdf: "PDF shortcuts",
+  video: "Video shortcuts",
+  audio: "Audio shortcuts",
+  writing: "Writing shortcuts",
+};
+
+function ShortcutDialog({ onClose, context }: { onClose: () => void; context: ShortcutContext }) {
   const ref = useRef<HTMLDialogElement>(null);
   const sheetDrag = useSheetDrag(ref);
 
@@ -68,7 +138,6 @@ function ShortcutDialog({ onClose, writing }: { onClose: () => void; writing: bo
   return (
     <dialog
       ref={ref}
-      className="instant"
       aria-labelledby="shortcuts"
       onClose={onClose}
       {...sheetDrag}
@@ -79,17 +148,17 @@ function ShortcutDialog({ onClose, writing }: { onClose: () => void; writing: bo
       <div className="sheet-handle" aria-hidden="true" />
       <div className="shortcuts">
         <div className="line">
-          <h2 id="shortcuts">Keyboard shortcuts</h2>
+          <h2 id="shortcuts">{shortcutTitles[context]}</h2>
           <button className="icon" aria-label="Close shortcuts" onClick={() => ref.current?.close()}>
             <X />
           </button>
         </div>
-        {(writing ? writingShortcuts : shortcuts).map(([keys, title]) => (
+        {shortcutsByContext[context].map(([keys, title]) => (
           <div key={keys} className="line">
             {title}
             <span>
-              {keys.split(" ").map((key) => (
-                <kbd key={key}>{key}</kbd>
+              {keys.split(" ").map((key, i) => (
+                <kbd key={`${key}-${i}`}>{key}</kbd>
               ))}
             </span>
           </div>
@@ -329,9 +398,16 @@ export default function App() {
           e.preventDefault();
           if (!e.repeat) void copy(active);
         }
+        if (key === "enter" && single && !e.repeat) {
+          e.preventDefault();
+          save(active);
+        }
         return;
       }
-      if (key === "?") setHelp(true);
+      if (key === "?" && !e.repeat) {
+        e.preventDefault();
+        setHelp(true);
+      }
       if (!single) return;
       if (key === "escape" && active.kind === "pdf" && pdfViewerOnly) {
         e.preventDefault();
@@ -342,7 +418,13 @@ export default function App() {
       if (key === "l" && !e.repeat && active.kind === "image") setLoupe((v) => !v);
       if (active.kind === "pdf" && target instanceof HTMLElement && target.closest(".workspace > section"))
         return;
-      if (key === "arrowright" || key === "arrowleft") {
+      if (
+        (key === "arrowright" || key === "arrowleft") &&
+        !e.shiftKey &&
+        active.kind !== "video" &&
+        active.kind !== "audio" &&
+        !(active.kind === "image" && document.querySelector(".stage.zoomed"))
+      ) {
         const next = docs[docs.indexOf(active) + (key === "arrowright" ? 1 : -1)];
         if (next) {
           e.preventDefault();
@@ -350,7 +432,6 @@ export default function App() {
         }
       }
       if (target instanceof HTMLElement && target.closest("button,a,summary")) return;
-      if (key === "enter" && !e.repeat) save(active);
       if (key === " " && active.kind === "image") {
         e.preventDefault();
         setDiff(true);
@@ -619,7 +700,12 @@ export default function App() {
           </button>
         </div>
       )}
-      {help && <ShortcutDialog writing={text.open} onClose={() => setHelp(false)} />}
+      {help && (
+        <ShortcutDialog
+          context={text.open ? "writing" : active && !batch ? active.kind : "general"}
+          onClose={() => setHelp(false)}
+        />
+      )}
       {hosted && <SpeedInsights />}
       {hosted && <Analytics />}
     </>

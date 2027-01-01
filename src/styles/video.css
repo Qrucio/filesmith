@@ -12,6 +12,11 @@
 .video-transport { gap: 12px; padding: 14px 0; flex-wrap: wrap; }
 .video-transport .primary { border-radius: 50%; width: 40px; padding: 0; }
 .video-transport label { font: 12px var(--mono); color: var(--soft); }
+.video-speed {
+  height: 28px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--field); color: var(--muted); font: 500 12px var(--mono);
+}
+.video-speed:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .video-transport input { width: 10ch; max-width: 100%; color: var(--ink); border: none; border-radius: 4px; text-align: right; background: none; padding: 4px 2px; }
 .video-transport input:focus { background: var(--field); }
 .video-timeline { position: relative; user-select: none; cursor: ew-resize; }
@@ -37,6 +42,11 @@
 @starting-style {
   .video-range { opacity: 0; }
 }
+.video-hover-time {
+  position: absolute; top: -4px; transform: translate(-50%, -100%); z-index: 3; pointer-events: none;
+  padding: 2px 6px; border-radius: 4px; background: #0c0e12e0; color: #fff;
+  font: 500 11px var(--mono); white-space: nowrap; box-shadow: 0 2px 8px #0004;
+}
 .video-seek { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; touch-action: pan-y; }
 .video-timeline i { position: absolute; width: 2px; top: 17px; bottom: 0; margin-left: -1px; background: var(--orange); box-shadow: 0 0 4px #000; pointer-events: none; }
 .video-timeline i::before { content: ""; display: block; width: 12px; height: 12px; margin-left: -5px; background: var(--orange); clip-path: polygon(0 0,100% 0,100% 60%,50% 100%,0 60%); }
@@ -45,6 +55,7 @@
 .video-tools button { padding: 8px 10px; border-radius: 6px; color: var(--muted); min-height: 36px; }
 .video-tools button:active:enabled { background: var(--field); color: var(--ink); }
 @media (hover: hover) and (pointer: fine) {
+  .video-speed:hover { color: var(--ink); border-color: var(--edge); }
   .video-transport input:hover { background: var(--field); }
   .video-tools button:hover:enabled:not([aria-pressed=true]) { background: var(--field); color: var(--ink); }
 }

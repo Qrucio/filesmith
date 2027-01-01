@@ -473,23 +473,30 @@ fn apply(te: &mut TextEdit, action: Action) {
                 .map_or(te.text.len(), |n| last + n);
             let lines = &te.text[start..end];
             let replacement = if let Action::Prefix(prefix) = action {
-                let marker = |i: usize| {
-                    if prefix == "1. " {
-                        format!("{}. ", i + 1)
-                    } else {
-                        prefix.to_owned()
+                let ordered_len = |line: &str| {
+                    let digits = line.bytes().take_while(|b| b.is_ascii_digit()).count();
+                    if digits == 0 || digits > 9 {
+                        return None;
                     }
+                    let rest = &line[digits..];
+                    (rest.starts_with(". ") || rest.starts_with(") ")).then_some(digits + 2)
                 };
-                let strip = lines
-                    .split('\n')
-                    .enumerate()
-                    .all(|(i, line)| line.starts_with(&marker(i)));
+                let strip = if prefix == "1. " {
+                    lines.split('\n').all(|line| ordered_len(line).is_some())
+                } else {
+                    lines.split('\n').all(|line| line.starts_with(prefix))
+                };
                 lines
                     .split('\n')
                     .enumerate()
                     .map(|(i, line)| {
                         if strip {
-                            return line[marker(i).len()..].to_owned();
+                            let n = if prefix == "1. " {
+                                ordered_len(line).unwrap()
+                            } else {
+                                prefix.len()
+                            };
+                            return line[n..].to_owned();
                         }
                         if prefix.starts_with('#') {
                             let short = line.trim_start_matches('#');
@@ -530,7 +537,34 @@ fn apply(te: &mut TextEdit, action: Action) {
 }
 
 pub(super) fn editor_keys(editor: El, id: u64) -> El {
-    editor.on_input_key(move |s: &mut State, ev, tx| {
+    editor
+        .on_input_press(move |s: &mut State, press, _tx| {
+            if press.clicks() != 1 || press.mods().cmd || press.mods().ctrl || press.mods().alt {
+                return false;
+            }
+            let Some(byte) = press.glyph_offset() else {
+                return false;
+            };
+            let toggled = s
+                .doc_mut()
+                .filter(|d| d.id == id)
+                .is_some_and(|d| {
+                    if let (Some(te), Some(meta)) = (&mut d.body, &d.text_meta)
+                        && meta.history_preview.is_none()
+                        && meta.markdown.mode == Mode::Write
+                    {
+                        meta.markdown.visual.toggle_task_at(te, byte)
+                    } else {
+                        false
+                    }
+                });
+            if toggled {
+                mark_dirty(s, id);
+                return true;
+            }
+            false
+        })
+        .on_input_key(move |s: &mut State, ev, tx| {
         let key_name = format!("doc-body-{id}");
         let caret_rect = tx.input_caret(&key_name);
         let is_slash = matches!(&ev.key, Key::Text(t) if t.as_str() == "/");
@@ -636,6 +670,10 @@ mod tests {
         assert_eq!(te.text, "1. one\n2. two");
         apply(&mut te, Action::Prefix("1. "));
         assert_eq!(te.text, "one\ntwo");
+        let mut te = TextEdit::new("1. alpha\n1. beta");
+        te.set_selection(0, te.text.len());
+        apply(&mut te, Action::Prefix("1. "));
+        assert_eq!(te.text, "alpha\nbeta");
     }
 
     #[test]

@@ -76,27 +76,36 @@ fn decode(bytes: &[u8]) -> Option<DynamicImage> {
     reader.decode().ok()
 }
 fn folder_art(path: &Path) -> Option<DynamicImage> {
+    const STEMS: &[&str] = &["cover", "folder", "front", "album"];
+    const EXTS: &[&str] = &["jpg", "jpeg", "png", "webp"];
     let dir = path.parent()?;
-    [
-        "cover.jpg",
-        "Cover.jpg",
-        "folder.jpg",
-        "Folder.jpg",
-        "cover.png",
-        "Cover.png",
-        "folder.png",
-        "front.jpg",
-        "cover.webp",
-    ]
-    .iter()
-    .find_map(|name| {
-        let file = dir.join(name);
-        let stat = file.symlink_metadata().ok()?;
+    let mut candidates = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let file = entry.path();
+        let Some(stem) = file.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(ext) = file.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        let Some(stem_rank) = STEMS.iter().position(|s| stem.eq_ignore_ascii_case(s)) else {
+            continue;
+        };
+        let Some(ext_rank) = EXTS.iter().position(|e| ext.eq_ignore_ascii_case(e)) else {
+            continue;
+        };
+        let Ok(stat) = file.symlink_metadata() else {
+            continue;
+        };
         if !stat.is_file() || stat.len() > 16 * 1024 * 1024 {
-            return None;
+            continue;
         }
-        decode(&std::fs::read(file).ok()?)
-    })
+        candidates.push((stem_rank, ext_rank, file));
+    }
+    candidates.sort_by_key(|(sr, er, _)| (*sr, *er));
+    candidates
+        .into_iter()
+        .find_map(|(_, _, file)| decode(&std::fs::read(file).ok()?))
 }
 
 // Sample the sleeve once. A low resolution texture keeps the background soft
@@ -369,6 +378,10 @@ mod tests {
         assert!(song.thumb.is_none() && song.art.is_some());
         std::fs::write(&cover, include_bytes!("../art/app-icon.png")).unwrap();
         assert!(read(&path, false).thumb.is_some());
+        std::fs::remove_file(&cover).unwrap();
+        let upper = dir.path().join("ALBUM.PNG");
+        std::fs::write(&upper, include_bytes!("../art/app-icon.png")).unwrap();
+        assert!(folder_art(&path).is_some());
     }
 
     #[test]

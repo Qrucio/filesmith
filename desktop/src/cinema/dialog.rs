@@ -117,17 +117,79 @@ pub(crate) fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> El {
         .child(
             col()
                 .gap(9.)
-                .child(
-                    row()
+                .child({
+                    let mut field = row()
                         .w_full()
                         .h(44.)
                         .center_y()
-                        .px(12.)
+                        .gap(6.)
+                        .pl(12.)
+                        .pr(if f.local.is_some() { 12. } else { 6. })
                         .radius(8.)
                         .fill(t.field)
                         .border(1., t.edge)
-                        .child(input),
-                )
+                        .child(input);
+                    if f.local.is_none() {
+                        if f.input.text.is_empty() {
+                            field = field.child(
+                                row()
+                                    .key("stream-paste")
+                                    .role("button")
+                                    .label("Paste address from clipboard")
+                                    .focusable(true)
+                                    .cursor(rune::Cursor::Pointer)
+                                    .h(28.)
+                                    .px(10.)
+                                    .center()
+                                    .radius(6.)
+                                    .fill(if t.light {
+                                        color("#0f111a0a")
+                                    } else {
+                                        color("#ffffff12")
+                                    })
+                                    .hover(t.hover)
+                                    .on_press(|_: &mut State, tx: &mut Tx| {
+                                        tx.read_clipboard(
+                                            |s: &mut State, content: &rune::ClipboardContent, tx| {
+                                                let text = content.text().trim();
+                                                if text.is_empty() {
+                                                    return;
+                                                }
+                                                let clean = text
+                                                    .lines()
+                                                    .map(str::trim)
+                                                    .find(|line| !line.is_empty())
+                                                    .unwrap_or("");
+                                                if clean.is_empty() {
+                                                    return;
+                                                }
+                                                if let Some(f) = s.stream_form.as_mut() {
+                                                    f.input.clear();
+                                                    f.input.paste(clean);
+                                                    f.error = None;
+                                                    tx.focus("stream-input", false);
+                                                }
+                                            },
+                                        );
+                                    })
+                                    .child(t.label("Paste", 12.5, 500., t.muted)),
+                            );
+                        } else {
+                            field = field.child(
+                                t.icon_btn("stream-clear", "Clear address", &s.icons.x, false)
+                                    .size(28., 28.)
+                                    .on_press(|s: &mut State, tx: &mut Tx| {
+                                        if let Some(f) = s.stream_form.as_mut() {
+                                            f.input.clear();
+                                            f.error = None;
+                                            tx.focus("stream-input", false);
+                                        }
+                                    }),
+                            );
+                        }
+                    }
+                    field
+                })
                 .child(
                     t.label(
                         hint,

@@ -230,10 +230,10 @@ fn walk_outlines(
     out: &mut Vec<(usize, String, u32)>,
     visited: &mut std::collections::HashSet<ObjectId>,
 ) {
-    if depth > 6 || out.len() >= 200 {
+    if depth > 12 || out.len() >= 2000 {
         return;
     }
-    for _ in 0..200 {
+    for _ in 0..1000 {
         if !visited.insert(item_id) {
             break;
         }

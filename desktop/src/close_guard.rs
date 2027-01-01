@@ -23,6 +23,7 @@ impl Doc {
     pub fn dirty(&self) -> bool {
         self.text_meta.as_ref().is_some_and(|m| m.dirty)
             || self.pdf_annots.as_ref().is_some_and(|a| a.dirty)
+            || self.pdf_pages_dirty
     }
 }
 
@@ -81,6 +82,7 @@ fn discard(s: &mut State, tx: &mut Tx) {
             if let Some(a) = d.pdf_annots.as_mut() {
                 a.dirty = false;
             }
+            d.pdf_pages_dirty = false;
         }
     }
     finish(s, tx);
@@ -195,7 +197,7 @@ fn primary(s: &mut State, tx: &mut Tx) {
 pub fn key(s: &mut State, key: &Key, tx: &mut Tx) -> bool {
     match key {
         Key::Escape => cancel(s, tx),
-        Key::Command('s') => primary(s, tx),
+        Key::Command('s') | Key::Enter => primary(s, tx),
         _ => return false,
     }
     true
@@ -354,7 +356,7 @@ pub fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
             .size(w, h)
             .absolute(0., 0.)
             .center()
-            .fill(color("#02030888"))
+            .fill(color(if t.light { "#12131c66" } else { "#02030888" }))
             .child(panel),
     )
 }

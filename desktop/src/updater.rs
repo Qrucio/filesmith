@@ -199,6 +199,9 @@ fn next_check_delay(persisted: &Persisted, now: u64) -> u64 {
 }
 
 fn auto_checks_enabled() -> bool {
+    if cfg!(feature = "dev") {
+        return false;
+    }
     if rune::is_headless() {
         return false;
     }
@@ -580,6 +583,12 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 pub fn start_check(s: &mut State, manual: bool) {
+    if cfg!(feature = "dev") {
+        if manual {
+            s.message = "Auto-update is disabled in FileSmith Dev.".into();
+        }
+        return;
+    }
     if let Some((version, _)) = &s.updater.installed {
         s.updater.phase = Phase::Ready {
             version: version.clone(),

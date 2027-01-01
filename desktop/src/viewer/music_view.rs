@@ -26,12 +26,20 @@ fn same_record(s: &State, order: &[usize]) -> bool {
     let Some(first) = song(order[0]) else {
         return false;
     };
+    fn record_artist(s: &music::Song) -> &str {
+        if s.album_artist.is_empty() {
+            s.artist.as_str()
+        } else {
+            s.album_artist.as_str()
+        }
+    }
+    let first_artist = record_artist(first);
     !first.album.is_empty()
-        && !first.artist.is_empty()
+        && !first_artist.is_empty()
         && order[1..].iter().all(|&i| {
             song(i).is_some_and(|other| {
                 other.album == first.album
-                    && other.artist == first.artist
+                    && record_artist(other) == first_artist
                     && other.disc == first.disc
             })
         })
@@ -266,7 +274,7 @@ fn queue(s: &State, t: &Theme, order: Arc<[usize]>, w: f32, h: f32) -> El {
                 .child(t.label(count.to_string(), 13., 500., color("#ffffffa8")))
                 .child(el().grow(1.))
                 .child(
-                    button("shuffle", "Shuffle queue")
+                    button("shuffle", "Shuffle queue (S)")
                         .size(30., 30.)
                         .radius(7.)
                         .checked(shuffled)
@@ -283,17 +291,7 @@ fn queue(s: &State, t: &Theme, order: Arc<[usize]>, w: f32, h: f32) -> El {
                                 Color::TRANSPARENT
                             },
                         )
-                        .on_press(|s: &mut State, tx: &mut Tx| {
-                            s.shuffle = if s.shuffle.is_some() {
-                                None
-                            } else {
-                                s.queue_selected()
-                                    .map(|id| (id, std::hash::RandomState::new()))
-                            };
-                            if let Some(id) = s.queue_selected() {
-                                tx.scroll_into_view(format!("song-{id}"));
-                            }
-                        })
+                        .on_press(State::toggle_shuffle)
                         .child(t.icon(
                             &s.icons.shuffle,
                             16.,
@@ -320,6 +318,8 @@ fn timeline(s: &State, d: &Doc, t: &Theme, w: f32) -> El {
         .on_set_value(move |s: &mut State, v, _| {
             s.command(&format!("seek {:.4} absolute+exact", v.clamp(0., span)));
         });
+    let wave_loading = s.player.waveform && !d.wave_done;
+    let wave_failed = s.player.waveform && d.wave_done && d.preview.is_none();
     if let Some((px, ..)) = d.preview.as_ref().filter(|_| s.player.waveform) {
         let bars = |ink| {
             el().size(w, 26.)
@@ -342,13 +342,25 @@ fn timeline(s: &State, d: &Doc, t: &Theme, w: f32) -> El {
                     .fill(t.ink),
             );
     } else {
+        let mut track = el()
+            .size(w, 4.)
+            .radius(2.)
+            .absolute(0., 11.)
+            .fill(color("#ffffff30"));
+        if wave_loading {
+            track = track.cycle(rune::Cycle {
+                period: 1.4,
+                phase: 0.,
+                stops: &[(0., 0.35), (0.5, 0.9), (1., 0.35)],
+                still: 0.65,
+                fps: 30.,
+            });
+        }
+        if wave_failed {
+            slider = slider.help("Waveform unavailable for this track");
+        }
         slider = slider
-            .child(
-                el().size(w, 4.)
-                    .radius(2.)
-                    .absolute(0., 11.)
-                    .fill(color("#ffffff30")),
-            )
+            .child(track)
             .child(ui::spectrum(el().size(x, 4.).radius(2.).absolute(0., 11.)))
             .child(
                 el().size(12., 12.)
@@ -362,11 +374,20 @@ fn timeline(s: &State, d: &Doc, t: &Theme, w: f32) -> El {
             );
     }
     let ink = color("#ffffffb8");
+    let wave_status = if wave_loading {
+        t.label("Loading waveform…", 11., 400., color("#ffffff78"))
+    } else if wave_failed {
+        t.label("Waveform unavailable", 11., 400., color("#ffffff5c"))
+    } else {
+        el()
+    };
     col().w(w).gap(2.).child(seek(slider, s, d, t, w)).child(
         row()
             .center_y()
             .w_full()
             .child(t.number(song_time(d.time), ink))
+            .child(el().grow(1.))
+            .child(wave_status)
             .child(el().grow(1.))
             .child(
                 button(
@@ -419,7 +440,7 @@ fn controls(s: &State, d: &Doc, t: &Theme, w: f32, multiple: bool) -> El {
         .child(
             button(
                 "viewer-rate",
-                "Playback speed ([ / ]) · Right-click to reset",
+                "Playback speed ([ / ]) · Shift-click slower · Right-click to reset",
             )
             .w(44.)
             .h(30.)
@@ -430,6 +451,7 @@ fn controls(s: &State, d: &Doc, t: &Theme, w: f32, multiple: bool) -> El {
                 Color::TRANSPARENT
             })
             .on_secondary_press(|s: &mut State, _, _| s.rate(1.))
+            .on_press_with(rune::Mods::SHIFT, |s: &mut State| s.rate_step(false))
             .on_press(State::rate_next)
             .child(t.label(
                 format!("{}×", d.playback_rate),
@@ -497,7 +519,21 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
         .key("audio-player")
         .size(w, h)
         .center()
-        .fill(color("#0b0c15"));
+        .fill(color("#0b0c15"))
+        .on_wheel(|s: &mut State, e: rune::WheelEvent, tx| {
+            if e.dy == 0. {
+                return false;
+            }
+            let level = s.player.gain()
+                + if e.notch {
+                    e.dy.signum() * 0.05
+                } else {
+                    e.dy / 500.
+                };
+            s.adjust_volume(Some(level));
+            s.player.flash(Readout::Volume, tx);
+            true
+        });
     let mut jacket = el()
         .size(size, size)
         .radius(14.)
@@ -506,9 +542,11 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
         .shadow(14., 40., color("#00000066"));
     if let Some(bg) = d.song.as_ref().and_then(|song| song.backdrop.as_ref()) {
         stage = stage.child(
-            el().key("music-backdrop")
+            el().key(format!("music-backdrop-{}", d.id))
                 .size(w, h)
                 .absolute(0., 0.)
+                .transition(rune::Transition::opacity())
+                .transition_motion(ease(0.2), ease(0.12))
                 .pixels_fit(bg, SurfaceFit::Stretch),
         );
     }
@@ -534,7 +572,7 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
             );
     }
     let mut tools = row().center_y().h(38.).px(6.).gap(4.).child(
-        button("show-waveform", "Waveform timeline")
+        button("show-waveform", "Waveform timeline (W)")
             .size(30., 28.)
             .radius(7.)
             .checked(s.player.waveform)
@@ -564,9 +602,9 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
             button(
                 "show-queue",
                 if show_queue {
-                    "Hide queue"
+                    "Hide queue (Q)"
                 } else {
-                    "Show queue"
+                    "Show queue (Q)"
                 },
             )
             .size(30., 28.)
@@ -645,6 +683,9 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
         .items_center()
         .child(
             jacket
+                .cursor(Cursor::Pointer)
+                .label(if s.playing { "Pause" } else { "Play" })
+                .on_background_press(State::toggle_play)
                 .animated_changes()
                 .scale(if s.playing { 1. } else { 0.965 })
                 .scale_motion(ease(0.23)),
@@ -705,6 +746,11 @@ mod tests {
         assert!(same_record(&s, &[1, 0]));
         s.docs[1].song.as_mut().unwrap().artist.clear();
         assert!(!same_record(&s, &[0, 1]));
+        // Compilations with distinct per-track artists still group by album_artist.
+        s.docs[0].song.as_mut().unwrap().album_artist = "Various Artists".into();
+        s.docs[1].song.as_mut().unwrap().album_artist = "Various Artists".into();
+        s.docs[1].song.as_mut().unwrap().artist = "Guest Artist".into();
+        assert!(same_record(&s, &[0, 1]));
         s.docs[1].song = s.docs[0].song.clone();
         s.docs[1].song.as_mut().unwrap().disc = Some(2);
         assert!(!same_record(&s, &[0, 1]));

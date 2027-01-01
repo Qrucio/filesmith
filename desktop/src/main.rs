@@ -102,6 +102,7 @@ enum PdfSideTab {
 enum PdfFitMode {
     Width,
     Page,
+    Grid(usize),
     Custom(f32),
 }
 
@@ -136,16 +137,19 @@ const INITIAL_WINDOW: (f32, f32) = (1340., 840.);
 const MAX_CACHED_PDF_PAGES: usize = 9;
 
 fn insert_pdf_page_render(d: &mut Doc, key: (u32, u8), px: Pixels, w: u32) {
+    let was_stale = d.pdf_stale_pages.remove(&key);
     let existing_w = d.pdf_page_renders.get(&key).map(|e| e.1).unwrap_or(0);
-    if w >= existing_w {
+    if was_stale || w >= existing_w {
         // Layout uses the original PDF boxes. Raster rounding must not move the scroll anchor.
         d.pdf_page_renders.insert(key, (px, w));
     }
     d.pdf_render_lru.retain(|k| *k != key);
     d.pdf_render_lru.push_back(key);
     while d.pdf_page_renders.len() > MAX_CACHED_PDF_PAGES {
-        let keep_keys = &d.data.pages[d.page.saturating_sub(2).min(d.data.pages.len())
-            ..(d.page + 3).min(d.data.pages.len())];
+        // Grid focus can remain on a selected page far outside the viewport.
+        let center = if pdf_view::grid_columns(d) >= 2 { d.pdf_anchor_page } else { d.page };
+        let keep_keys = &d.data.pages[center.saturating_sub(2).min(d.data.pages.len())
+            ..(center + 3).min(d.data.pages.len())];
         let evict = d.pdf_render_lru.iter().position(|k| !keep_keys.contains(k));
         if let Some(ei) = evict {
             if let Some(old_key) = d.pdf_render_lru.remove(ei) {
@@ -213,6 +217,10 @@ struct Doc {
     pdf_page_input: TextEdit,
     pdf_page_renders: BTreeMap<(u32, u8), (Pixels, u32)>,
     pdf_render_lru: VecDeque<(u32, u8)>,
+    pdf_stale_pages: HashSet<(u32, u8)>,
+    pdf_render_gen: u64,
+    pdf_pages_dirty: bool,
+    pdf_grid: pdf_view::GridOps,
     pdf_queue: PdfQueue,
     pdf_height: f32,
     pdf_scale: f32,
@@ -247,6 +255,11 @@ impl Doc {
         }
         if small && self.pdf_page_renders.contains_key(&key) {
             return false;
+        }
+        if pdf_view::grid_columns(self) >= 2 {
+            return pdf_view::render_order(self, self.pdf_last_stage_w)
+                .into_iter()
+                .any(|idx| self.data.pages.get(idx) == Some(&key));
         }
         // Include the viewport on either side of the current page, even if
         // zooming out puts more than two landscape pages on screen.
@@ -287,14 +300,41 @@ impl Doc {
         }
         let mut wanted = HashSet::new();
         let mut jobs = Vec::new();
+        let grid_cols = pdf_view::grid_columns(self);
         let mut add = |start: usize, count: usize| {
             for &key in self.data.pages.iter().skip(start).take(count) {
-                if wanted.insert(key) && !self.thumbs.contains_key(&key) {
-                    jobs.push((key.0, key.1, pdf::PREVIEW_EDGE));
+                if wanted.insert(key) {
+                    let edge = pdf_view::preview_edge(
+                        self,
+                        key,
+                        self.pdf_last_stage_w,
+                        self.pdf_height,
+                    );
+                    // Keep displaying the old image until a larger preview arrives.
+                    if self.thumbs.get(&key).is_none_or(|&(_, w, h)| w.max(h) + 1. < edge as f32) {
+                        jobs.push((key.0, key.1, edge));
+                    }
                 }
             }
         };
-        {
+        if grid_cols >= 2 {
+            // Mount only the viewport and its margins. Let the existing thumbnail
+            // workers get a few rows ahead, without scheduling more full renders
+            // or building offscreen annotation layers.
+            let order = pdf_view::render_order(self, self.pdf_last_stage_w);
+            for &idx in &order {
+                add(idx, 1);
+            }
+            if let (Some(&first), Some(&last)) = (order.iter().min(), order.iter().max()) {
+                let ahead = (4 * grid_cols).min(32);
+                for i in 1..=ahead {
+                    add(last + i, 1);
+                    if let Some(idx) = first.checked_sub(i) {
+                        add(idx, 1);
+                    }
+                }
+            }
+        } else {
             add(self.page, 1);
             // Cover fast scrolling with cheaper previews ahead of the sharp pages.
             for distance in 1..=8 {
@@ -314,13 +354,37 @@ impl Doc {
                     add(i, 1);
                 }
             }
-            if self.pdf_sidebar_open {
-                add(self.sidebar_start, 12);
-                add(self.sidebar_start.saturating_sub(3), 3);
-            }
+        }
+        if self.pdf_sidebar_open {
+            add(self.sidebar_start, 12);
+            add(self.sidebar_start.saturating_sub(3), 3);
         }
         add(0, 1);
-        if self.thumbs.len() > 80 {
+        let max_thumbs = if grid_cols >= 2 { 256 } else { 120 };
+        if self.thumbs.len() > max_thumbs {
+            // Keep all wanted pages plus the closest cached pages around the current anchor
+            // so scrolling back never hits a cache-eviction cliff and flashes placeholders.
+            let anchor = if grid_cols >= 2 {
+                self.pdf_anchor_page
+            } else {
+                self.page
+            };
+            // Scan a bounded neighborhood even in a document with thousands of pages.
+            for dist in 0..max_thumbs {
+                for idx in [anchor.checked_add(dist), anchor.checked_sub(dist)].into_iter().flatten() {
+                    if wanted.len() >= max_thumbs {
+                        break;
+                    }
+                    if let Some(&key) = self.data.pages.get(idx)
+                        && self.thumbs.contains_key(&key)
+                    {
+                        wanted.insert(key);
+                    }
+                }
+                if wanted.len() >= max_thumbs {
+                    break;
+                }
+            }
             self.thumbs.retain(|k, _| wanted.contains(k));
         }
         self.thumb_queue.replace(jobs);
@@ -546,6 +610,10 @@ impl State {
             pdf_page_input: TextEdit::new("1"),
             pdf_page_renders: BTreeMap::new(),
             pdf_render_lru: VecDeque::new(),
+            pdf_stale_pages: HashSet::new(),
+            pdf_render_gen: 0,
+            pdf_pages_dirty: false,
+            pdf_grid: Default::default(),
             pdf_queue: Default::default(),
             pdf_height: 0.,
             pdf_scale: rune::primary_display_scale().unwrap_or(1.0),
@@ -1078,6 +1146,7 @@ impl State {
                 let d = &mut self.docs[pos];
                 let Some(path) = pdf_annot::ui::render_path(d) else { break };
                 let id = d.id;
+                let render_gen = d.pdf_render_gen;
                 let queue = if small {
                     &mut d.thumb_queue
                 } else {
@@ -1104,6 +1173,11 @@ impl State {
                                 &mut d.pdf_queue
                             };
                             queue.active.remove(&key);
+                            if d.pdf_render_gen != render_gen {
+                                tx.live_only();
+                                s.dispatch_pdf();
+                                return;
+                            }
                             match result {
                                 Ok(rgba) => {
                                     // Redraw only for pages that can affect the current view.
@@ -1177,6 +1251,17 @@ impl State {
         }
         d.schedule_thumbs();
         // Fill the whole viewport even at small zoom levels, then read ahead.
+        let grid_cols = pdf_view::grid_columns(d);
+        if grid_cols >= 4 {
+            // 4/8/16-up overview grids are served solely from lightweight grid-sized previews.
+            d.pdf_queue.pending.clear();
+            self.dispatch_pdf();
+            if self.doc().is_some_and(|d| d.id == id) {
+                self.index_pdf(id);
+                pdf_annot::ui::ensure_loaded(self, id);
+            }
+            return;
+        }
         let offsets = pdf_view::render_order(d, stage_w);
         let mut queue = Vec::new();
         let mut seen = HashSet::new();
@@ -1187,21 +1272,28 @@ impl State {
             }
             let (pw, ph) = pdf_view::page_dimensions(d, key.0, key.1, stage_w, d.pdf_height);
             let desired_w = pdf::target_render_width(pw / ph, pw, d.pdf_scale);
+            // In 2-up mode, skip full-page sharp renders when the preview already covers the card.
+            if grid_cols == 2 && pw.max(ph) * d.pdf_scale.max(1.) <= pdf::PREVIEW_EDGE as f32 {
+                continue;
+            }
             if d.pdf_page_renders.contains_key(&key) {
                 d.pdf_render_lru.retain(|k| *k != key);
                 d.pdf_render_lru.push_back(key);
             }
-            let needs = match d.pdf_page_renders.get(&key) {
-                Some(&(_, rw)) => rw + 32 < desired_w,
-                None => true,
-            };
+            let needs = d.pdf_stale_pages.contains(&key)
+                || match d.pdf_page_renders.get(&key) {
+                    Some(&(_, rw)) => rw + 32 < desired_w,
+                    None => true,
+                };
             if needs {
                 queue.push((key.0, key.1, desired_w));
             }
         }
         d.pdf_queue.replace(queue);
         #[cfg(target_os = "linux")]
-        tiles::request(self);
+        if grid_cols == 1 {
+            tiles::request(self);
+        }
         self.dispatch_pdf();
         if self.doc().is_some_and(|d| d.id == id) {
             self.index_pdf(id);
@@ -1408,7 +1500,7 @@ fn home_view(s: &State, t: &Theme, width: f32, height: f32) -> El {
     let art = s.home_art.get_or_init(|| {
         [
             picture(include_bytes!("../../public/liquid.webp")),
-            picture(include_bytes!("../art/app-icon.png")),
+            picture(APP_ICON),
         ]
     });
     let compact = height < 560.;
@@ -1466,7 +1558,7 @@ fn home_view(s: &State, t: &Theme, width: f32, height: f32) -> El {
         .items_center()
         .child(el().size(mark, mark).pixels(&art[1]))
         .child(el().h(8.))
-        .child(t.label("FileSmith", if compact { 32. } else { 38. }, 600., t.ink))
+        .child(t.label(APP_NAME, if compact { 32. } else { 38. }, 600., t.ink))
         .child(el().h(if compact { 22. } else { 28. }))
         .child(
             t.primary_icon_btn("choose", "Open files", &ic.folder)
@@ -1500,23 +1592,45 @@ fn home_view(s: &State, t: &Theme, width: f32, height: f32) -> El {
             .absolute(width - 48., 14.)
             .on_press(|s: &mut State| s.shortcuts = true),
     );
-    if matches!(s.updater.phase, updater::Phase::Idle) {
+    if cfg!(feature = "dev") {
+        let version_label = format!("dev · v{}", updater::CURRENT_VERSION);
+        let style = rune::TextStyle::new(11.5, 500.)
+            .family(rune::Family::Named("IBM Plex Mono"));
+        let (label_w, _) = rune::text::measure(&version_label, &[], style, None);
+        let badge_w = (label_w.ceil() + 16.).max(48.);
+        home = home.child(
+            row()
+                .key("dev-badge-home")
+                .h(26.)
+                .w(badge_w)
+                .px(8.)
+                .center()
+                .radius(6.)
+                .absolute((width - badge_w - 12.).max(12.), height - 38.)
+                .child(t.mono(version_label, 11.5, 500., color("#34d399"))),
+        );
+    } else if matches!(s.updater.phase, updater::Phase::Idle) {
         let version_label = format!("v{}", updater::CURRENT_VERSION);
+        let style = rune::TextStyle::new(11.5, 400.)
+            .family(rune::Family::Named("IBM Plex Mono"));
+        let (label_w, _) = rune::text::measure(&version_label, &[], style, None);
+        let badge_w = (label_w.ceil() + 16.).max(48.);
         home = home.child(
             row()
                 .key("check-updates-home")
                 .role("button")
-                .label(format!("FileSmith {version_label} — Check for updates"))
+                .label(format!("{APP_NAME} {version_label} — Check for updates"))
                 .help("Check for updates")
                 .help_delay(0.45)
                 .focusable(true)
                 .cursor(Cursor::Pointer)
                 .h(26.)
+                .w(badge_w)
                 .px(8.)
                 .center()
                 .radius(6.)
                 .hover(t.hover)
-                .absolute(width - 68., height - 38.)
+                .absolute((width - badge_w - 12.).max(12.), height - 38.)
                 .child(t.mono(version_label, 11.5, 400., t.soft))
                 .on_press(|s: &mut State| updater::start_check(s, true)),
         );
@@ -1546,7 +1660,14 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     let notice_changed = feedback::poll(s, now, tx);
     let update_changed = updater::poll(s, now, tx);
-    viewer::poll(s, now, tx) || saved_elapsed || notice_changed || update_changed
+    let annot_changed = pdf_annot::ui::poll(s, now, tx);
+    let pdf_flip_changed = pdf_view::poll(s, now, tx);
+    viewer::poll(s, now, tx)
+        || saved_elapsed
+        || notice_changed
+        || update_changed
+        || annot_changed
+        || pdf_flip_changed
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -1731,7 +1852,7 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
         return close_guard::key(s, key, tx);
     }
     if s.tab_menu.is_some() {
-        return tabs::menu::on_key(s, key, tx);
+        return tabs::menu::on_key(s, key, mods, tx);
     }
     if s.stream_form.is_some() {
         if matches!(key, Key::Enter) {
@@ -1776,7 +1897,7 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    if matches!(key, Key::Command('k')) && (!s.docs.is_empty() || !s.closed.is_empty()) {
+    if matches!(key, Key::Command('k')) {
         s.player.tracks_open = false;
         s.player.episodes_open = false;
         tabs::switcher::show(s, tx);
@@ -1803,8 +1924,42 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
         {
             text_view::toggle_markdown(s, tx)
         }
-        Key::Command('u') => cinema::show(s, tx),
+        Key::Command('u')
+            if mods.shift
+                || !s.doc().is_some_and(|d| {
+                    d.kind() == Kind::Text
+                        && !d.loading
+                        && d.large_doc.is_none()
+                        && d.text_meta.as_ref().is_some_and(|m| {
+                            m.format.supports_underline() && m.history_preview.is_none()
+                        })
+                }) =>
+        {
+            cinema::show(s, tx)
+        }
         Key::Command('o') => choose_files(s, tx),
+        Key::Command('g')
+            if !mods.shift
+                && s.doc().is_some_and(|d| {
+                    d.kind() == Kind::Text && !d.loading && d.large_doc.is_none()
+                }) =>
+        {
+            text_view::open_goto(s, tx)
+        }
+        Key::Text(c)
+            if mods.alt
+                && !mods.ctrl
+                && !mods.cmd
+                && c.eq_ignore_ascii_case("z")
+                && s.doc().is_some_and(|d| {
+                    d.kind() == Kind::Text
+                        && !d.loading
+                        && d.large_doc.is_none()
+                        && d.text_meta.as_ref().is_some_and(|m| m.format.lang().is_some())
+                }) =>
+        {
+            text_view::toggle_wrap(s, tx)
+        }
         Key::Command('s')
             if s.doc()
                 .is_some_and(|d| d.kind() == Kind::Text && !d.loading && d.large_doc.is_none()) =>
@@ -1843,10 +1998,19 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
         }
         Key::Escape
             if s.doc()
+                .is_some_and(|d| d.text_meta.as_ref().is_some_and(|m| m.goto_open)) =>
+        {
+            text_view::close_goto(s, tx);
+        }
+        Key::Escape
+            if s.doc()
                 .is_some_and(|d| d.text_meta.as_ref().is_some_and(|m| m.history_open)) =>
         {
             text_view::close_history(s, tx);
         }
+        Key::Escape
+            if s.doc().is_some_and(|d| d.kind() == Kind::Pdf && d.pdf_mode == PdfViewMode::Read)
+                && pdf_view::grid_escape(s, tx) => {}
         Key::Escape
             if s.doc().and_then(|d| d.pdf_annots.as_ref()).is_some_and(|a| {
                 a.pending_selection.is_some()
@@ -1859,13 +2023,21 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
         Key::Escape => tx.set_full_screen(false),
         Key::Function(11) => s.toggle_focus(tx),
         Key::Command('/') | Key::Function(1) => s.shortcuts = true,
-        _ if s.doc().is_some_and(|d| d.pdf_jump_edit || d.find_open) => return false,
+        _ if s.doc().is_some_and(|d| {
+            d.pdf_jump_edit
+                || d.find_open
+                || d.text_meta.as_ref().is_some_and(|m| m.goto_open)
+        }) =>
+        {
+            return false;
+        }
         Key::Text(c) if c == "?" && !s.doc().is_some_and(|d| d.body.is_some()) => {
             s.shortcuts = true
         }
         Key::Command('l') => s.light = !s.light,
+        _ if pdf_view::grid_key(s, key, mods, tx) => {}
         _ if pdf_annot::ui::key(s, key, mods, tx) => {}
-        _ if pdf_view::key(s, key, tx) => {}
+        _ if pdf_view::key(s, key, mods, tx) => {}
         _ => return s.viewer_key(key, tx),
     }
     true
@@ -1973,12 +2145,32 @@ fn launch_files(
 
     (paths, light)
 }
+const APP_NAME: &str = if cfg!(feature = "dev") {
+    "FileSmith Dev"
+} else {
+    "FileSmith"
+};
+const APP_ID: &str = if cfg!(feature = "dev") {
+    "dev.filesmith.FilesmithDev"
+} else {
+    "dev.filesmith.Filesmith"
+};
+const APP_ICON: &[u8] = if cfg!(feature = "dev") {
+    include_bytes!("../art/app-icon-dev.png")
+} else {
+    include_bytes!("../art/app-icon.png")
+};
+
 fn main() {
     if std::env::args_os()
         .nth(1)
         .is_some_and(|a| a == "--version" || a == "-V")
     {
-        println!("filesmith {}", updater::CURRENT_VERSION);
+        if cfg!(feature = "dev") {
+            println!("filesmith-dev {}", updater::CURRENT_VERSION);
+        } else {
+            println!("filesmith {}", updater::CURRENT_VERSION);
+        }
         return;
     }
     #[cfg(target_os = "linux")]
@@ -2004,9 +2196,8 @@ fn main() {
     }
     #[cfg(windows)]
     updater::cleanup_old_binary();
-    const ID: &str = "dev.filesmith.Filesmith";
-    rune::set_app_id(ID);
-    if !rune::is_headless() && !rune::single_instance(ID) {
+    rune::set_app_id(APP_ID);
+    if !rune::is_headless() && !rune::single_instance(APP_ID) {
         return;
     }
     let (paths, light) = launch_files(
@@ -2017,7 +2208,7 @@ fn main() {
         poll: Some(poll),
         min_size: Some((680., 460.)),
         on_key: Some(|s: &mut State, event, tx| key(s, &event.key, event.mods, tx)),
-        ..AppSpec::new("FileSmith", INITIAL_WINDOW, State::new, view)
+        ..AppSpec::new(APP_NAME, INITIAL_WINDOW, State::new, view)
     })
     .wheel_curve(rune::WheelCurve::FastStart);
     let handle = app.handle();
@@ -2038,7 +2229,7 @@ fn main() {
     {
         s.activate();
     }
-    let _ = rune::set_app_icon(include_bytes!("../art/app-icon.png").to_vec());
+    let _ = rune::set_app_icon(APP_ICON.to_vec());
     for bytes in [
         include_bytes!("../fonts/sans.ttf").as_slice(),
         include_bytes!("../fonts/mono.ttf").as_slice(),
@@ -2052,10 +2243,11 @@ fn main() {
             handle.update(|s: &mut State, tx| {
                 if s.starting {
                     s.starting = false;
-                    #[cfg(target_os = "linux")]
+                    #[cfg(all(target_os = "linux", not(feature = "dev")))]
                     let _ = std::thread::Builder::new()
                         .name("update cleanup".into())
                         .spawn(updater::cleanup);
+                    #[cfg(not(feature = "dev"))]
                     updater::schedule_startup(s, tx);
                     if let Some(d) = s
                         .doc()
@@ -2168,6 +2360,43 @@ mod native_render_tests {
         q.active.remove(&(1, 0));
         assert_eq!(q.take(), Some((95, 0, 800)));
         assert_eq!(q.take(), None);
+    }
+
+    #[test]
+    fn grid_prefetch_is_bounded_and_preserves_visible_priority() {
+        let mut d = State::make_doc(1, None, "book".into(), Kind::Pdf);
+        d.data.pages = (1..=5000).map(|n| (n, 0)).collect();
+        d.pdf_last_stage_w = 1800.;
+        d.pdf_height = 796.;
+        d.pdf_fit_mode = PdfFitMode::Grid(4);
+        d.pdf_scroll[1] = 20_000.;
+        let mounted = pdf_view::render_order(&d, d.pdf_last_stage_w);
+        d.schedule_thumbs();
+        let pending = &d.thumb_queue.pending;
+        assert_eq!(pending.front().unwrap().0, mounted[0] as u32 + 1);
+        let last = *mounted.iter().max().unwrap() as u32 + 1;
+        assert!(pending.iter().any(|job| job.0 == last + 12));
+        assert!(pending.len() <= mounted.len() + 33);
+        assert!(d.pdf_queue.pending.is_empty());
+    }
+
+    #[test]
+    fn enlarging_grid_cards_upgrades_previews_without_blanking_them() {
+        let mut d = State::make_doc(1, None, "book".into(), Kind::Pdf);
+        d.data.pages = (1..=32).map(|n| (n, 0)).collect();
+        d.pdf_last_stage_w = 1800.;
+        d.pdf_height = 800.;
+        d.pdf_fit_mode = PdfFitMode::Grid(16);
+        d.thumbs.insert((1, 0), (Pixels::new(), 99., 128.));
+        d.schedule_thumbs();
+        assert!(!d.thumb_queue.pending.iter().any(|job| job.0 == 1));
+
+        d.pdf_fit_mode = PdfFitMode::Grid(4);
+        d.schedule_thumbs();
+        assert_eq!(d.thumb_queue.take(), Some((1, 0, pdf::PREVIEW_EDGE)));
+        assert!(d.thumbs.contains_key(&(1, 0)));
+        d.schedule_thumbs();
+        assert!(!d.thumb_queue.pending.iter().any(|job| job.0 == 1));
     }
 
     #[test]

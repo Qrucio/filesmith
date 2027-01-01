@@ -98,6 +98,9 @@ pub(crate) struct TextMeta {
     pub tokens: Vec<Token>,
     pub gutter_lines: usize,
     pub gutter_text: String,
+    pub code_wrap: bool,
+    pub goto_open: bool,
+    goto_input: TextEdit,
 }
 
 fn compute_tokens(format: TextFormat, text: &str) -> Vec<Token> {
@@ -151,6 +154,9 @@ impl TextMeta {
             tokens: compute_tokens(loaded.format, &loaded.content),
             gutter_lines: lines,
             gutter_text,
+            code_wrap: false,
+            goto_open: false,
+            goto_input: TextEdit::new(""),
         }
     }
 
@@ -297,6 +303,116 @@ pub(crate) fn close_search(s: &mut State, tx: &mut Tx) {
     }
 }
 
+pub(crate) fn toggle_wrap(s: &mut State, tx: &mut Tx) {
+    if let Some(d) = s.doc_mut().filter(|d| d.kind() == Kind::Text && !d.loading)
+        && let Some(meta) = d.text_meta.as_mut()
+        && meta.format.lang().is_some()
+    {
+        meta.code_wrap = !meta.code_wrap;
+        let id = d.id;
+        tx.focus(format!("doc-body-{id}"), false);
+        tx.instant();
+    }
+}
+
+pub(crate) fn open_goto(s: &mut State, tx: &mut Tx) {
+    if let Some(d) = s
+        .doc_mut()
+        .filter(|d| d.kind() == Kind::Text && !d.loading && d.large_doc.is_none())
+        && let Some(meta) = d.text_meta.as_mut()
+    {
+        d.find_open = false;
+        meta.goto_open = true;
+        let cur = d
+            .body
+            .as_ref()
+            .map(|te| te.line_of_byte(te.focus) + 1)
+            .unwrap_or(1);
+        meta.goto_input = TextEdit::new(cur.to_string());
+        meta.goto_input.set_selection(0, meta.goto_input.text.len());
+        tx.focus("goto-line-input", false);
+        tx.animated();
+    }
+}
+
+pub(crate) fn close_goto(s: &mut State, tx: &mut Tx) {
+    if let Some(d) = s.doc_mut()
+        && let Some(meta) = d.text_meta.as_mut()
+    {
+        let id = d.id;
+        meta.goto_open = false;
+        tx.focus(format!("doc-body-{id}"), false);
+        tx.animated();
+    }
+}
+
+fn submit_goto(s: &mut State, tx: &mut Tx) {
+    let Some(d) = s.doc_mut() else { return };
+    let id = d.id;
+    let Some(meta) = d.text_meta.as_mut() else {
+        return;
+    };
+    let parsed = meta.goto_input.text.trim().parse::<usize>().ok();
+    meta.goto_open = false;
+    let scroll_key = main_scroll_key(id, meta);
+    let is_code = meta.format.lang().is_some();
+    if let Some(target_line) = parsed.filter(|&n| n >= 1)
+        && let Some(te) = d.body.as_mut()
+    {
+        let max_line = line_count(&te.text).max(1);
+        let idx = target_line.min(max_line) - 1;
+        let range = te.line_range(idx);
+        te.set_caret(range.start);
+        if is_code {
+            let y = (idx as f32 * CODE_LINE_H - 80.).max(0.);
+            tx.scroll_to_y(scroll_key, y);
+        }
+    }
+    tx.focus(format!("doc-body-{id}"), false);
+}
+
+fn goto_bar(meta: &TextMeta, t: &Theme, ic: &Icons, width: f32) -> El {
+    let total = meta.gutter_lines.max(1);
+    row()
+        .key("goto-bar")
+        .on_escape(close_goto)
+        .size(width, 44.)
+        .px(12.)
+        .gap(8.)
+        .center_y()
+        .fill(t.stage)
+        .border_sides([0., 0., 1., 0.], t.line)
+        .child(t.label("Go to line", 13., 500., t.muted))
+        .child(
+            row()
+                .w(180.)
+                .h(30.)
+                .px(10.)
+                .center_y()
+                .radius(7.)
+                .fill(t.field)
+                .child(
+                    text_input(&meta.goto_input, ui::sans(14., 400.).lh(20.))
+                        .key("goto-line-input")
+                        .single_line()
+                        .label("Line number")
+                        .placeholder(format!("1–{total}"), t.soft)
+                        .grow(1.)
+                        .h(20.)
+                        .color(t.ink)
+                        .on_edit_opt(|s: &mut State| {
+                            Some(&mut s.doc_mut()?.text_meta.as_mut()?.goto_input)
+                        })
+                        .on_submit(submit_goto),
+                ),
+        )
+        .child(el().grow(1.))
+        .child(
+            t.icon_btn("goto-close", "Close (Esc)", &ic.x, false)
+                .on_press(close_goto),
+        )
+}
+
 pub(crate) fn toggle_history(s: &mut State, tx: &mut Tx) {
     let Some(d) = s.doc_mut().filter(|d| d.kind() == Kind::Text && !d.loading) else {
         return;
@@ -419,7 +535,7 @@ fn restore_preview(s: &mut State, id: u64, tx: &mut Tx) {
     if let Some(edit) = d.body.as_ref() {
         let text = edit.text.clone();
         if let Some(meta) = d.text_meta.as_mut() {
-            meta.dirty = false;
+            meta.dirty = format == TextFormat::Docx;
             meta.baseline = (!format.is_rich()).then(|| Arc::from(text.as_str()));
             if format == TextFormat::Html {
                 meta.html_shell = shell;
@@ -437,7 +553,11 @@ fn restore_preview(s: &mut State, id: u64, tx: &mut Tx) {
             }
         }
     }
-    s.message.clear();
+    if format == TextFormat::Docx {
+        s.message = "Restored in editor. Save a copy to keep this version.".into();
+    } else {
+        s.message.clear();
+    }
     tx.focus(format!("doc-body-{id}"), false);
     tx.animated();
 }
@@ -613,6 +733,15 @@ pub(crate) fn save_to_path(
     };
     if update_path && target_format == TextFormat::Docx {
         return Err("Choose a Markdown, HTML or plain text extension.".into());
+    }
+    if !update_path
+        && !meta.format.is_rich()
+        && dest.is_file()
+        && let Some(expected) = meta.baseline.as_deref()
+        && let Ok(disk) = writing::read_text(&dest, &engine::extension(&dest))
+        && (disk.content != expected || (meta.crlf != disk.crlf && disk.content.contains('\n')))
+    {
+        return Err("File changed on disk. Use Save As to keep both versions.".into());
     }
     let keep_shell = target_format == meta.format;
     let shell = keep_shell.then_some(meta.html_shell.as_ref()).flatten();
@@ -1165,6 +1294,19 @@ fn toolbar(s: &State, d: &Doc, te: &TextEdit, meta: &TextMeta, t: &Theme, width:
             )
             .child(el().w(4.));
     }
+    if meta.format.lang().is_some() {
+        bar = bar.child(
+            icon_tool(
+                t,
+                "txt-wrap",
+                "Toggle word wrap (Alt+Z)",
+                &ic.unwrap,
+                meta.code_wrap,
+                true,
+            )
+            .on_press(toggle_wrap),
+        );
+    }
     bar = bar
         .child(
             icon_tool(
@@ -1647,9 +1789,9 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
         {
             if i == idx {
                 highlights
-                    .push(rune::TextHighlight::new(r.clone(), color("#ff8f2b99")).key("text-hit"));
+                    .push(rune::TextHighlight::new(r.clone(), color("#6b93ff99")).key("text-hit"));
             } else {
-                highlights.push(rune::TextHighlight::new(r.clone(), color("#ff8f2b40")));
+                highlights.push(rune::TextHighlight::new(r.clone(), color("#6b93ff40")));
             }
         }
         Some((status, total > 0))
@@ -1677,6 +1819,8 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
                 search_changed,
                 jump_match,
             )
+        } else if meta.goto_open {
+            goto_bar(meta, t, ic, body_w)
         } else {
             toolbar(s, d, active_te, meta, t, body_w)
         },
@@ -1715,32 +1859,43 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
         .color(t.ink)
         .caret(
             t.accent,
-            color(if t.light { "#ff8f2b33" } else { "#ff9b4244" }),
+            color(if t.light { "#2452ff28" } else { "#6b93ff40" }),
         )
         .no_focus_ring()
         .w_full()
         .min_h((height - top_chrome).max(120.))
         .text_highlights(highlights);
     if let Some(lang) = code_lang {
-        editor = editor.no_wrap_range(0..active_te.text.len());
+        if !meta.code_wrap {
+            editor = editor.no_wrap_range(0..active_te.text.len());
+        }
         if !previewing {
             editor = editor.on_input_key(move |s: &mut State, ev, _tx| {
-                if ev.key == Key::Tab
-                    && !ev.mods.ctrl
-                    && !ev.mods.cmd
-                    && !ev.mods.alt
-                    && !ev.mods.shift
-                {
-                    if let Some(d) = s.docs.iter_mut().find(|d| d.id == id)
-                        && let Some(te) = d.body.as_mut()
-                    {
-                        te.paste(lang.indent());
-                        if let Some(meta) = d.text_meta.as_mut() {
-                            meta.dirty = true;
-                            meta.refresh_code(&te.text);
+                if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt {
+                    if ev.key == Key::Tab {
+                        if let Some(d) = s.docs.iter_mut().find(|d| d.id == id)
+                            && let Some(te) = d.body.as_mut()
+                        {
+                            indent_lines(te, lang.indent(), ev.mods.shift);
+                            if let Some(meta) = d.text_meta.as_mut() {
+                                meta.dirty = true;
+                                meta.refresh_code(&te.text);
+                            }
                         }
+                        return true;
                     }
-                    return true;
+                    if ev.key == Key::Enter && !ev.mods.shift {
+                        if let Some(d) = s.docs.iter_mut().find(|d| d.id == id)
+                            && let Some(te) = d.body.as_mut()
+                        {
+                            auto_indent_enter(te, lang.indent());
+                            if let Some(meta) = d.text_meta.as_mut() {
+                                meta.dirty = true;
+                                meta.refresh_code(&te.text);
+                            }
+                        }
+                        return true;
+                    }
                 }
                 false
             });
@@ -1791,28 +1946,38 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
         };
         let digits = lines.to_string().len().max(2);
         let gutter_w = (digits as f32 * 8.2 + 24.).round();
-        let code_row = row()
-            .key(format!("doc-sheet-{id}"))
-            .min_w(body_w)
-            .child(
-                col()
-                    .absolute(0., 18.)
-                    .w(gutter_w)
-                    .pl(12.)
-                    .pr(12.)
-                    .border_sides([0., 1., 0., 0.], t.line)
-                    .child(
-                        rune::text(gutter)
-                            .font(
-                                rune::TextStyle::new(12.5, 400.)
-                                    .family(rune::Family::Named("IBM Plex Mono"))
-                                    .lh(CODE_LINE_H),
-                            )
-                            .color(t.soft),
-                    ),
-            )
-            .child(editor.pl(gutter_w + 14.).pr(32.).pt(18.).pb(120.).grow(1.));
-        scroll = scroll.scroll_x().child(code_row);
+        let code_row = if meta.code_wrap {
+            row().w(body_w)
+        } else {
+            row().min_w(body_w)
+        }
+        .key(format!("doc-sheet-{id}"))
+        .child(
+            col()
+                .w(gutter_w)
+                .min_h((height - top_chrome).max(120.))
+                .pt(18.)
+                .pb(120.)
+                .pl(12.)
+                .pr(12.)
+                .fill(t.paper_bg())
+                .border_sides([0., 1., 0., 0.], t.line)
+                .sticky_left(0.)
+                .child(
+                    rune::text(gutter)
+                        .font(
+                            rune::TextStyle::new(12.5, 400.)
+                                .family(rune::Family::Named("IBM Plex Mono"))
+                                .lh(CODE_LINE_H),
+                        )
+                        .color(t.soft),
+                ),
+        )
+        .child(editor.pl(14.).pr(32.).pt(18.).pb(120.).grow(1.));
+        if !meta.code_wrap {
+            scroll = scroll.scroll_x();
+        }
+        scroll = scroll.child(code_row);
     } else {
         // The margins belong to the input. Rune hit-tests its padding against
         // the nearest line, including wrapped lines and drags across the pane.
@@ -1906,6 +2071,83 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
                 28.,
                 color("#00000048"),
             ))
+    }
+}
+
+fn auto_indent_enter(te: &mut TextEdit, indent_unit: &str) {
+    let (a, _b) = te.range();
+    let line_start = te.text[..a].rfind('\n').map_or(0, |n| n + 1);
+    let before = &te.text[line_start..a];
+    let lead_len = before
+        .bytes()
+        .take_while(|b| matches!(b, b' ' | b'\t'))
+        .count();
+    let mut indent = before[..lead_len].to_owned();
+    if before.trim_end().ends_with(['{', ':']) {
+        indent.push_str(indent_unit);
+    }
+    te.insert(&format!("\n{indent}"));
+}
+
+fn indent_lines(te: &mut TextEdit, indent_unit: &str, dedent: bool) {
+    let (a, b) = te.range();
+    if !dedent && a == b {
+        te.paste(indent_unit);
+        return;
+    }
+    let start = te.text[..a].rfind('\n').map_or(0, |n| n + 1);
+    let last = if b > a && te.text.as_bytes().get(b - 1) == Some(&b'\n') {
+        b - 1
+    } else {
+        b
+    };
+    let end = te.text[last..]
+        .find('\n')
+        .map_or(te.text.len(), |n| last + n);
+    let block = &te.text[start..end];
+    let mut out = String::with_capacity(block.len() + if dedent { 0 } else { 16 });
+    let mut first_delta: isize = 0;
+    let mut total_delta: isize = 0;
+    for (i, line) in block.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        if dedent {
+            let remove = if let Some(rest) = line.strip_prefix(indent_unit) {
+                line.len() - rest.len()
+            } else if line.starts_with('\t') {
+                1
+            } else {
+                line.bytes()
+                    .take(indent_unit.len())
+                    .take_while(|&c| c == b' ')
+                    .count()
+            };
+            out.push_str(&line[remove..]);
+            let d = -(remove as isize);
+            if i == 0 {
+                first_delta = d;
+            }
+            total_delta += d;
+        } else if !line.is_empty() {
+            out.push_str(indent_unit);
+            out.push_str(line);
+            let d = indent_unit.len() as isize;
+            if i == 0 {
+                first_delta = d;
+            }
+            total_delta += d;
+        }
+    }
+    te.set_selection(start, end);
+    te.insert(&out);
+    if a == b {
+        let next = (a as isize + first_delta).max(start as isize) as usize;
+        te.set_caret(next.min(te.text.len()));
+    } else {
+        let next_a = (a as isize + first_delta).max(start as isize) as usize;
+        let next_b = (b as isize + total_delta).max(next_a as isize) as usize;
+        te.set_selection(next_a.min(te.text.len()), next_b.min(te.text.len()));
     }
 }
 
@@ -2068,5 +2310,49 @@ mod tests {
         let md =
             writing::serialize_for_save(TextFormat::Markdown, &te.text, &te.to_html(), false, None);
         assert_eq!(md, "# Hello\n\nWorld\n**bold text**");
+    }
+
+    #[test]
+    fn code_auto_indent_and_multiline_indent_dedent() {
+        let mut te = TextEdit::new("fn main() {");
+        te.set_caret(te.text.len());
+        auto_indent_enter(&mut te, "    ");
+        assert_eq!(te.text, "fn main() {\n    ");
+
+        let mut te = TextEdit::new("alpha\n\nbeta");
+        te.set_selection(0, te.text.len());
+        indent_lines(&mut te, "  ", false);
+        assert_eq!(te.text, "  alpha\n\n  beta");
+        indent_lines(&mut te, "  ", true);
+        assert_eq!(te.text, "alpha\n\nbeta");
+
+        let mut te = TextEdit::new("   x");
+        te.set_caret(4);
+        indent_lines(&mut te, "  ", true);
+        assert_eq!(te.text, " x");
+        assert_eq!(te.focus, 2);
+    }
+
+    #[test]
+    fn save_refuses_to_overwrite_external_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.txt");
+        fs::write(&path, "original").unwrap();
+        let mut s = State::new();
+        s.open_external(std::slice::from_ref(&path));
+        let loaded = writing::read_text(&path, "txt").unwrap();
+        let id = s.doc().unwrap().id;
+        {
+            let d = s.doc_mut().unwrap();
+            d.loading = false;
+            d.body = Some(build_edit(&loaded));
+            d.text_meta = Some(TextMeta::from_loaded(&loaded));
+            d.body.as_mut().unwrap().paste("local ");
+        }
+        mark_dirty(&mut s, id);
+        fs::write(&path, "external change").unwrap();
+        let err = save_to_path(&mut s, id, path.clone(), false).unwrap_err();
+        assert!(err.contains("changed on disk"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "external change");
     }
 }

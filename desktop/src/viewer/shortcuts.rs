@@ -31,6 +31,7 @@ fn section(t: &Theme, title: &str, rows: Shortcuts, width: f32, pitch: f32) -> E
             let key = match key {
                 "Ctrl" if cfg!(target_os = "macos") => "⌘",
                 "Shift" if cfg!(target_os = "macos") => "⇧",
+                "Alt" if cfg!(target_os = "macos") => "⌥",
                 _ => key,
             };
             keys = keys.child(t.keycap(key, if pitch < 28. { 20. } else { 22. }, t.ink));
@@ -62,7 +63,9 @@ pub(crate) fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> El {
                 ("Zoom", "− / +"),
                 ("Fit width", "0"),
                 ("Fit page", "1"),
-                ("Rotate", "R"),
+                ("Rotate right", "R"),
+                ("Rotate left", "Shift R"),
+                ("Page down / up", "Space / Shift Space"),
                 ("Reflow text", "T"),
             ],
         ),
@@ -79,7 +82,7 @@ pub(crate) fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> El {
                 ("Reset speed", "Backspace"),
                 ("Repeat", "L"),
                 ("Set or clear loop", "Shift L"),
-                ("Audio track", "#"),
+                ("Cycle audio track", "#"),
             ],
         ),
         Some(Kind::Image) => (
@@ -89,7 +92,8 @@ pub(crate) fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> El {
                 ("Zoom out", "−"),
                 ("Fit image", "0"),
                 ("Actual size", "1"),
-                ("Rotate", "R"),
+                ("Rotate right", "R"),
+                ("Rotate left", "Shift R"),
                 ("Fine pan", "Shift Drag"),
                 ("Continuous zoom", "Drag %"),
                 ("Pan", "← / ↑ / ↓ / →"),
@@ -112,21 +116,53 @@ pub(crate) fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> El {
                 ("Find text", "Ctrl F"),
                 ("Next match", "F3"),
                 ("Previous match", "Shift F3"),
+                ("Go to line", "Ctrl G"),
+                ("Toggle wrap", "Alt Z"),
+                ("Indent / dedent", "Tab / Shift Tab"),
             ],
         ),
         None => ("", &[]),
     };
-    let extra: Shortcuts = if s.doc().is_some_and(|d| d.kind() == Kind::Video) {
-        &[
-            ("Change chapter", "PgUp / PgDn"),
-            ("Step one frame", ", / ."),
-            ("Subtitles", "J"),
-            ("Subtitle timing", "Z / X"),
-            ("Episodes", "E"),
-            ("Previous or next", "P / N"),
-        ]
-    } else {
-        &[]
+    let (extra_title, extra): (&str, Shortcuts) = match s.doc().map(Doc::kind) {
+        Some(Kind::Video) => (
+            "Video",
+            &[
+                ("Change chapter", "PgUp / PgDn"),
+                ("Step one frame", ", / ."),
+                ("Cycle subtitles", "J"),
+                ("Toggle subtitles", "V"),
+                ("Subtitle timing", "Z / X"),
+                ("Episodes", "E"),
+                ("Previous or next", "P / N"),
+            ],
+        ),
+        Some(Kind::Audio) => (
+            "Audio",
+            &[
+                ("Previous or next", "P / N"),
+                ("Shuffle", "S"),
+                ("Waveform", "W"),
+                ("Queue", "Q"),
+            ],
+        ),
+        Some(Kind::Pdf) => (
+            "Annotate",
+            &[
+                ("Annotate bar", "A"),
+                ("Select tool", "V"),
+                ("Pen tool", "P"),
+                ("Highlight / Brush", "H"),
+                ("Underline selection", "U"),
+                ("Strike selection", "X"),
+                ("Eraser tool", "E"),
+                ("Brush size", "[ / ]"),
+                ("Cycle color", "C"),
+                ("Undo / Redo", "Ctrl Z / Ctrl Shift Z"),
+                ("Save annotations", "Ctrl S"),
+                ("Delete selected", "Del"),
+            ],
+        ),
+        _ => ("", &[]),
     };
     let wide = rows.len() >= 6;
     let width = if wide { (w - 40.).min(684.) } else { 388. };
@@ -153,7 +189,7 @@ pub(crate) fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> El {
     let content = if wide {
         let mut left = col().gap(10.).child(general);
         if !extra.is_empty() {
-            left = left.child(section(t, "Video", extra, column, pitch));
+            left = left.child(section(t, extra_title, extra, column, pitch));
         }
         row().w(inside).gap(36.).child(left).child(context)
     } else if rows.is_empty() {

@@ -7,27 +7,470 @@ use crate::{
 };
 pub(crate) use memory::{Preferences, opening_dimensions, prepare_opening_page};
 use rune::{
-    Color, Cursor, El, ScrollPos, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, row, text_input,
+    Color, Cursor, Curve, El, ScrollPos, ScrollSpec, Spring, SurfaceFit, TextEdit, Tx, col, el,
+    row, text_input,
 };
 use rune_kit_core::{ScrollBar, ScrollBarStyle};
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 pub(super) const TOOLBAR_H: f32 = 44.;
 const PAGE_GAP: f32 = 12.;
+const ARRANGE_COUNTS: [usize; 5] = [1, 2, 4, 8, 16];
+const GRID_GAP: f32 = 12.;
+const GRID_LABEL_GAP: f32 = 3.;
+const GRID_LABEL_H: f32 = 15.;
+const GRID_OVERSCAN_FACTOR: f32 = 0.75;
+const PINCH_STEP_COOLDOWN: f64 = 0.20;
+const PINCH_STEP_LOG_THRESHOLD: f32 = 0.14;
+const GRID_FLIP_WAKE: rune::WakeKey = rune::WakeKey::new(5);
+const MOVE_SPRING_DEF: Spring = Spring::new(0.30, 0.0);
+const EXIT_SPRING_DEF: Spring = Spring::new(0.24, 0.0);
+const MOVE_SPRING: Curve = Curve::Spring(MOVE_SPRING_DEF);
+const EXIT_SPRING: Curve = Curve::Spring(EXIT_SPRING_DEF);
+const FLIP_SETTLE_SECS: f64 = 0.44;
 const THUMB_STRIDE: f32 = 180.;
 const THUMB_GAP: f32 = 14.;
 const STACK_PAD_Y: f32 = PAGE_GAP;
 pub(super) const STACK_PAD_X: f32 = PAGE_GAP;
 pub(super) const SIDEBAR_W: f32 = 168.0;
+
+#[derive(Clone, Copy, Debug)]
+struct GridBack {
+    fit_mode: PdfFitMode,
+    page: usize,
+    scroll: [f32; 2],
+    stage: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FlipEntry {
+    page_idx: usize,
+    from_offset: [f32; 2],
+    to_offset: [f32; 2],
+    from_scale: f32,
+    to_scale: f32,
+    leaving: bool,
+    passing: bool,
+}
+
+#[derive(Clone, Debug)]
+struct GridFlip {
+    doc_id: u64,
+    /// Frame 0 (`armed == true`) paints pages at their exact previous screen rect via
+    /// `tx.instant()`. Frame 1 (`poll`) releases the spring to `(to_offset, to_scale)` via
+    /// `tx.animated()` — matching Darkline's 2-frame FLIP without any layout thrashing.
+    armed: bool,
+    started_at: Option<f64>,
+    entries: Vec<FlipEntry>,
+    for_scroll: [u32; 2],
+    for_fit: PdfFitMode,
+    for_stage: [u32; 2],
+}
+
+#[derive(Clone, Debug)]
+struct LayoutSnapshot {
+    rects: HashMap<usize, [f32; 4]>, // page_idx -> screen [x, y, w, h]
+}
+
+#[derive(Clone, Debug)]
+struct MarqueeDrag {
+    start: [f32; 2],
+    curr: [f32; 2],
+    base_sel: BTreeSet<usize>,
+    started: bool,
+}
+
+#[derive(Clone, Debug)]
+struct PageDrag {
+    indices: Vec<usize>,
+    curr_x: f32,
+    curr_y: f32,
+    drop_slot: usize,
+    started: bool,
+}
+
+#[derive(Default)]
+pub(super) struct GridOps {
+    back: Option<GridBack>,
+    pinch: PinchStep,
+    selected: BTreeSet<usize>,
+    anchor: Option<usize>,
+    marquee: Option<MarqueeDrag>,
+    page_drag: Option<PageDrag>,
+    confirm_delete: bool,
+    saved_pages: Option<Vec<(u32, u8)>>,
+    undo: Vec<Vec<(u32, u8)>>,
+    redo: Vec<Vec<(u32, u8)>>,
+}
+
+std::thread_local! {
+    static GRID_FLIP: RefCell<Option<GridFlip>> = const { RefCell::new(None) };
+}
+
+const GRID_DRAG_THRESHOLD: f32 = 8.0;
+const GRID_MARQUEE_THRESHOLD: f32 = 5.0;
+const MAX_GRID_UNDO: usize = 30;
+
+impl GridOps {
+    pub(super) fn clear_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.saved_pages = None;
+        self.confirm_delete = false;
+        self.marquee = None;
+        self.page_drag = None;
+    }
+}
+
+fn grid_selection_for(d: &Doc) -> BTreeSet<usize> {
+    if d.pdf_grid.selected.is_empty() {
+        BTreeSet::from([d.page])
+    } else {
+        d.pdf_grid.selected.clone()
+    }
+}
+
+/// Move all `selected` pages as a contiguous block (preserving their relative order)
+/// so they land right before `drop_slot` (in the original array coordinates).
+fn reorder_pages(
+    pages: &[(u32, u8)],
+    selected: &BTreeSet<usize>,
+    drop_slot: usize,
+) -> Option<(Vec<(u32, u8)>, BTreeSet<usize>)> {
+    if pages.len() < 2 || selected.is_empty() || selected.len() >= pages.len() {
+        return None;
+    }
+    let drop_slot = drop_slot.min(pages.len());
+    let mut moved: Vec<(u32, u8)> = Vec::with_capacity(selected.len());
+    let mut kept: Vec<(u32, u8)> = Vec::with_capacity(pages.len() - selected.len());
+    let mut insert_at = 0usize;
+    for (i, &p) in pages.iter().enumerate() {
+        if selected.contains(&i) {
+            moved.push(p);
+        } else {
+            if i < drop_slot {
+                insert_at += 1;
+            }
+            kept.push(p);
+        }
+    }
+    let mut out = Vec::with_capacity(pages.len());
+    out.extend_from_slice(&kept[..insert_at]);
+    let new_start = out.len();
+    out.extend_from_slice(&moved);
+    out.extend_from_slice(&kept[insert_at..]);
+    if out == pages {
+        return None;
+    }
+    let new_sel: BTreeSet<usize> = (new_start..new_start + moved.len()).collect();
+    Some((out, new_sel))
+}
+
+/// Remove `selected` pages, refusing to leave a PDF with zero pages.
+fn delete_pages_list(
+    pages: &[(u32, u8)],
+    selected: &BTreeSet<usize>,
+) -> Option<(Vec<(u32, u8)>, usize)> {
+    if selected.is_empty() || selected.len() >= pages.len() {
+        return None;
+    }
+    let first_removed = *selected.iter().next().unwrap_or(&0);
+    let out: Vec<(u32, u8)> = pages
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !selected.contains(i))
+        .map(|(_, &p)| p)
+        .collect();
+    if out.is_empty() {
+        return None;
+    }
+    let next_focus = first_removed.min(out.len() - 1);
+    Some((out, next_focus))
+}
+
+fn compute_drop_slot(
+    offsets: &[(f32, f32)],
+    cols: usize,
+    cell_w: f32,
+    grid_left: f32,
+    x: f32,
+    y: f32,
+) -> usize {
+    let total = offsets.len();
+    if total == 0 || cols == 0 {
+        return 0;
+    }
+    let extra = GRID_LABEL_GAP + GRID_LABEL_H + GRID_GAP * 0.5;
+    let row_first = offsets
+        .partition_point(|&(top, h)| top + h + extra < y)
+        .min(total - 1);
+    let row_start = (row_first / cols) * cols;
+    let row_end = (row_start + cols).min(total);
+    let stride = (cell_w + GRID_GAP).max(1.0);
+    let rel_col = ((x - grid_left) / stride).clamp(0.0, (row_end - row_start) as f32);
+    let slot_in_row = rel_col.round() as usize;
+    (row_start + slot_in_row).min(total)
+}
+
+fn drop_bar_geometry(
+    offsets: &[(f32, f32)],
+    cols: usize,
+    cell_w: f32,
+    grid_left: f32,
+    drop_slot: usize,
+) -> Option<[f32; 4]> {
+    let total = offsets.len();
+    if total == 0 || cols == 0 {
+        return None;
+    }
+    let (row_idx, col_slot) = if drop_slot >= total {
+        let last = total - 1;
+        (last / cols, (last % cols) + 1)
+    } else {
+        (drop_slot / cols, drop_slot % cols)
+    };
+    let row_first = (row_idx * cols).min(total - 1);
+    let (row_top, row_h) = offsets[row_first];
+    let x = grid_left + col_slot as f32 * (cell_w + GRID_GAP) - GRID_GAP * 0.5 - 2.0;
+    Some([x, row_top, 4.0, row_h.max(24.0)])
+}
+
+fn marquee_hits(
+    d: &Doc,
+    offsets: &[(f32, f32)],
+    cols: usize,
+    cell_w: f32,
+    grid_left: f32,
+    stack_w: f32,
+    stage_w: f32,
+    stage_h: f32,
+    rect: [f32; 4], // [x0, y0, x1, y1] in canvas coords
+) -> BTreeSet<usize> {
+    let (x0, y0, x1, y1) = (
+        rect[0].min(rect[2]),
+        rect[1].min(rect[3]),
+        rect[0].max(rect[2]),
+        rect[1].max(rect[3]),
+    );
+    let mut hits = BTreeSet::new();
+    let first = offsets.partition_point(|&(top, h)| top + h + GRID_LABEL_GAP + GRID_LABEL_H < y0);
+    let end = offsets.partition_point(|&(top, _)| top <= y1);
+    for idx in first..end {
+        let (orig_n, rot) = d.data.pages[idx];
+        let (pw, ph) = page_dimensions(d, orig_n, rot, stage_w, stage_h);
+        let (row_top, row_h) = offsets[idx];
+        let (left, top) =
+            page_sheet_origin(idx, cols, cell_w, grid_left, stack_w, row_top, row_h, pw, ph);
+        let right = left + pw;
+        let bottom = top + ph + GRID_LABEL_GAP + GRID_LABEL_H;
+        if right >= x0 && left <= x1 && bottom >= y0 && top <= y1 {
+            hits.insert(idx);
+        }
+    }
+    hits
+}
+
+fn apply_page_mutation(s: &mut State, doc_id: u64, next_pages: Vec<(u32, u8)>, next_sel: BTreeSet<usize>, focus: usize) {
+    let Some(d) = s.doc_mut().filter(|d| d.id == doc_id) else {
+        return;
+    };
+    let old = std::mem::replace(&mut d.data.pages, next_pages);
+    let dirty = {
+        let ops = &mut d.pdf_grid;
+        if ops.saved_pages.is_none() {
+            ops.saved_pages = Some(old.clone());
+        }
+        if ops.undo.len() >= MAX_GRID_UNDO {
+            ops.undo.remove(0);
+        }
+        ops.undo.push(old);
+        ops.redo.clear();
+        ops.selected = next_sel;
+        ops.anchor = Some(focus);
+        ops.confirm_delete = false;
+        ops.saved_pages.as_deref() != Some(d.data.pages.as_slice())
+    };
+    d.pdf_pages_dirty = dirty;
+    d.page = focus.min(d.data.pages.len().saturating_sub(1));
+    d.pdf_anchor_page = d.page;
+    d.pdf_anchor_frac = 0.0;
+    d.pdf_page_input = TextEdit::new((d.page + 1).to_string());
+    d.offsets.borrow_mut().take();
+}
+
+fn restore_grid_pages(s: &mut State, doc_id: u64, redo: bool) {
+    let Some(d) = s.doc_mut().filter(|d| d.id == doc_id) else { return };
+    let ops = &mut d.pdf_grid;
+    let (from, to) = if redo {
+        (&mut ops.redo, &mut ops.undo)
+    } else {
+        (&mut ops.undo, &mut ops.redo)
+    };
+    let Some(pages) = from.pop() else { return };
+    to.push(std::mem::replace(&mut d.data.pages, pages));
+    let max_idx = d.data.pages.len().saturating_sub(1);
+    d.page = d.page.min(max_idx);
+    d.pdf_anchor_page = d.pdf_anchor_page.min(max_idx);
+    d.pdf_page_input = TextEdit::new((d.page + 1).to_string());
+    d.offsets.borrow_mut().take();
+    d.pdf_pages_dirty = ops.saved_pages.as_deref() != Some(d.data.pages.as_slice());
+    ops.confirm_delete = false;
+    ops.selected.retain(|&i| i < d.data.pages.len());
+    if ops.selected.is_empty() {
+        ops.selected.insert(d.page);
+    }
+}
+
+fn nudge_selected_pages(s: &mut State, doc_id: u64, delta: isize) {
+    let Some(d) = s.doc().filter(|d| d.id == doc_id) else {
+        return;
+    };
+    let sel = grid_selection_for(d);
+    if sel.is_empty() || sel.len() >= d.data.pages.len() {
+        return;
+    }
+    let drop_slot = if delta < 0 {
+        let first = *sel.iter().next().unwrap_or(&0);
+        if first == 0 {
+            return;
+        }
+        first - 1
+    } else {
+        let last = *sel.iter().next_back().unwrap_or(&0);
+        if last + 1 >= d.data.pages.len() {
+            return;
+        }
+        last + 2
+    };
+    if let Some((next_pages, next_sel)) = reorder_pages(&d.data.pages, &sel, drop_slot) {
+        let focus = *next_sel.iter().next().unwrap_or(&0);
+        apply_page_mutation(s, doc_id, next_pages, next_sel, focus);
+    }
+}
+
+fn confirm_or_delete_selected(s: &mut State, doc_id: u64, force: bool) {
+    let Some(d) = s.doc_mut().filter(|d| d.id == doc_id) else {
+        return;
+    };
+    let sel = grid_selection_for(d);
+    if sel.is_empty() || sel.len() >= d.data.pages.len() {
+        d.pdf_grid.confirm_delete = false;
+        s.message = "Can't delete every page in the PDF.".into();
+        return;
+    }
+    if !force && !d.pdf_grid.confirm_delete {
+        d.pdf_grid.confirm_delete = true;
+        return;
+    }
+    if let Some((next_pages, next_focus)) = delete_pages_list(&d.data.pages, &sel) {
+        let mut next_sel = BTreeSet::new();
+        next_sel.insert(next_focus);
+        apply_page_mutation(s, doc_id, next_pages, next_sel, next_focus);
+    }
+}
+
+pub(super) fn grid_escape(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(d) = s.doc_mut().filter(|d| d.kind() == Kind::Pdf && !d.loading) else {
+        return false;
+    };
+    if grid_columns(d) < 2 {
+        return false;
+    }
+    let page = d.page;
+    let handled = {
+        let ops = &mut d.pdf_grid;
+        if ops.confirm_delete {
+            ops.confirm_delete = false;
+            true
+        } else if ops.selected.len() > 1 {
+            ops.selected.clear();
+            ops.selected.insert(page);
+            ops.anchor = Some(page);
+            true
+        } else {
+            false
+        }
+    };
+    if handled {
+        tx.animated();
+    }
+    handled
+}
+
+pub(super) fn grid_key(s: &mut State, key: &rune::Key, mods: rune::Mods, tx: &mut Tx) -> bool {
+    use rune::Key;
+    let Some(d) = s
+        .doc_mut()
+        .filter(|d| d.kind() == Kind::Pdf && !d.loading && d.pdf_mode == PdfViewMode::Read)
+    else {
+        return false;
+    };
+    if grid_columns(d) < 2 {
+        return false;
+    }
+    let id = d.id;
+    let total = d.data.pages.len();
+    match key {
+        Key::Command('a') => {
+            d.pdf_grid.selected = (0..total).collect();
+            d.pdf_grid.confirm_delete = false;
+            tx.animated();
+            true
+        }
+        Key::Command('z') => {
+            let has_annot_history = d.pdf_annots.as_ref().is_some_and(|a| {
+                if mods.shift {
+                    !a.redo.is_empty()
+                } else {
+                    !a.undo.is_empty()
+                }
+            });
+            if has_annot_history {
+                return false;
+            }
+            let history = if mods.shift { &d.pdf_grid.redo } else { &d.pdf_grid.undo };
+            if history.is_empty() {
+                return false;
+            }
+            restore_grid_pages(s, id, mods.shift);
+            tx.animated();
+            true
+        }
+        Key::Delete | Key::Backspace => {
+            confirm_or_delete_selected(s, id, false);
+            tx.animated();
+            true
+        }
+        Key::Left if mods.alt => {
+            nudge_selected_pages(s, id, -1);
+            tx.animated();
+            true
+        }
+        Key::Right if mods.alt => {
+            nudge_selected_pages(s, id, 1);
+            tx.animated();
+            true
+        }
+        _ => false,
+    }
+}
+const SIDEBAR_WIDE_W: f32 = 236.0;
 const SIDEBAR_CHUNK: usize = 8;
 const SIDEBAR_OVERSCAN: usize = 8;
 const MAX_FIND_CACHE_ENTRIES: usize = 8;
 const MAX_FIND_STATE_DOCS: usize = 16;
 const MAX_RUN_WIDTH_CACHE_PAGES: usize = 64;
-const MAX_VISIBLE_HITS: usize = 12;
+const MAX_VISIBLE_HITS: usize = 200;
+
+fn sidebar_width(tab: PdfSideTab) -> f32 {
+    match tab {
+        PdfSideTab::Pages => SIDEBAR_W,
+        PdfSideTab::Outline | PdfSideTab::Info => SIDEBAR_WIDE_W,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FindCacheKey {
@@ -310,22 +753,389 @@ pub(super) fn page_dimensions(
     stage_h: f32,
 ) -> (f32, f32) {
     let r = page_ratio(d, orig_n, rot);
-    let max_w = (stage_w - STACK_PAD_X * 2.0).max(240.0);
-    let max_h = (stage_h - STACK_PAD_Y * 2.0).max(220.0);
-    match d.pdf_fit_mode {
-        PdfFitMode::Width => {
-            let w = max_w;
-            (w, w / r)
+    let w = match d.pdf_fit_mode {
+        PdfFitMode::Width => (stage_w - STACK_PAD_X * 2.).max(240.),
+        PdfFitMode::Page => fit_page_width(r, stage_w, stage_h),
+        PdfFitMode::Grid(_) => grid_page_width(r, stage_w, stage_h, grid_columns(d)),
+        PdfFitMode::Custom(z) => custom_width(page_size(d, orig_n), rot, z),
+    };
+    (w, w / r)
+}
+
+fn fit_page_width(ratio: f32, w: f32, h: f32) -> f32 {
+    ((h - STACK_PAD_Y * 2.).max(220.) * ratio).min((w - STACK_PAD_X * 2.).max(240.))
+}
+
+fn grid_cell_width(w: f32, cols: usize) -> f32 {
+    ((w - GRID_GAP) / cols as f32 - GRID_GAP).max(1.)
+}
+
+fn grid_page_width(ratio: f32, w: f32, h: f32, cols: usize) -> f32 {
+    let fit = fit_page_width(ratio, w, h);
+    if cols == 1 {
+        return fit;
+    }
+    // Even on ultrawide windows, entering two columns must shrink the sheet.
+    grid_cell_width(w, cols).min(fit / 1.2 * 2. / cols as f32)
+}
+
+fn max_grid_cols(total_pages: usize) -> usize {
+    if total_pages >= 12 {
+        16
+    } else if total_pages >= 5 {
+        8
+    } else if total_pages >= 3 {
+        4
+    } else if total_pages >= 2 {
+        2
+    } else {
+        1
+    }
+}
+
+// A zoom percentage is a reading preference. Only explicit overview steps
+// change the column count, so resizing or opening a sidebar cannot enter it.
+pub(super) fn grid_columns(d: &Doc) -> usize {
+    let PdfFitMode::Grid(requested) = d.pdf_fit_mode else {
+        return 1;
+    };
+    let limit = requested.min(max_grid_cols(d.data.pages.len()));
+    ARRANGE_COUNTS.into_iter().rev().find(|&n| n <= limit).unwrap_or(1)
+}
+
+pub(super) fn preview_edge(d: &Doc, key: (u32, u8), stage_w: f32, stage_h: f32) -> u32 {
+    if grid_columns(d) < 2 {
+        return pdf::PREVIEW_EDGE;
+    }
+    let (pw, ph) = page_dimensions(d, key.0, key.1, stage_w, stage_h);
+    let raw = (pw.max(ph) * d.pdf_scale.clamp(1.0, 2.0)).ceil() as u32;
+    let bucketed = raw.clamp(64, pdf::PREVIEW_EDGE).div_ceil(64) * 64;
+    bucketed.min(pdf::PREVIEW_EDGE)
+}
+
+fn grid_geometry(d: &Doc, stage_w: f32, stage_h: f32) -> (usize, f32, f32, f32) {
+    let cols = grid_columns(d);
+    if cols <= 1 {
+        let cell_w = d
+            .data
+            .pages
+            .first()
+            .map(|&(n, r)| page_dimensions(d, n, r, stage_w, stage_h).0)
+            .unwrap_or(0.0);
+        return (1, cell_w, cell_w, ((stage_w - cell_w) * 0.5).max(STACK_PAD_X));
+    }
+    let cell_w = grid_cell_width(stage_w, cols);
+    let grid_w = cols as f32 * cell_w + (cols - 1) as f32 * GRID_GAP;
+    let stack_w = stage_w.max(grid_w + 2.0 * GRID_GAP);
+    let grid_left = ((stack_w - grid_w) * 0.5).max(GRID_GAP);
+    (cols, cell_w, grid_w, grid_left)
+}
+
+fn grid_row_step_extra() -> f32 {
+    GRID_LABEL_GAP + GRID_LABEL_H + GRID_GAP
+}
+
+fn page_sheet_origin(
+    idx: usize,
+    cols: usize,
+    cell_w: f32,
+    grid_left: f32,
+    stack_w: f32,
+    row_top: f32,
+    row_h: f32,
+    pw: f32,
+    ph: f32,
+) -> (f32, f32) {
+    if cols >= 2 {
+        let col = idx % cols;
+        let cell_left = grid_left + col as f32 * (cell_w + GRID_GAP);
+        (cell_left + (cell_w - pw) * 0.5, row_top + (row_h - ph) * 0.5)
+    } else {
+        (((stack_w - pw) * 0.5).max(STACK_PAD_X), row_top)
+    }
+}
+
+fn save_grid_back(d: &mut Doc) {
+    d.pdf_grid.back = Some(GridBack {
+        fit_mode: d.pdf_fit_mode,
+        page: d.page,
+        scroll: d.pdf_scroll,
+        stage: [d.pdf_last_stage_w, d.pdf_height],
+    });
+    d.pdf_grid.selected = BTreeSet::from([d.page]);
+    d.pdf_grid.anchor = Some(d.page);
+    d.pdf_grid.confirm_delete = false;
+}
+
+fn clear_grid_flip(doc_id: Option<u64>) {
+    GRID_FLIP.with(|slot| {
+        let mut g = slot.borrow_mut();
+        if doc_id.is_none() || g.as_ref().is_some_and(|f| Some(f.doc_id) == doc_id) {
+            *g = None;
         }
-        PdfFitMode::Page => {
-            let h = max_h;
-            let w = (h * r).min(max_w);
-            (w, w / r)
+    });
+}
+
+fn flip_is_live_for(flip: &GridFlip, d: &Doc, stage_w: f32, stage_h: f32) -> bool {
+    flip.doc_id == d.id
+        && flip.for_fit == d.pdf_fit_mode
+        && flip.for_scroll == [d.pdf_scroll[0].to_bits(), d.pdf_scroll[1].to_bits()]
+        && flip.for_stage == [stage_w.to_bits(), stage_h.to_bits()]
+}
+
+fn sample_flip_entry(entry: &FlipEntry, started_at: Option<f64>, now: f64) -> ([f32; 2], f32) {
+    let Some(t0) = started_at else {
+        return (entry.from_offset, entry.from_scale);
+    };
+    let t = (now - t0).max(0.0) as f32;
+    let sp = if entry.leaving {
+        EXIT_SPRING_DEF
+    } else {
+        MOVE_SPRING_DEF
+    };
+    let dx = sp.sample(entry.from_offset[0], 0.0, entry.to_offset[0], t).0;
+    let dy = sp.sample(entry.from_offset[1], 0.0, entry.to_offset[1], t).0;
+    let sc = sp.sample(entry.from_scale, 0.0, entry.to_scale, t).0;
+    ([dx, dy], sc)
+}
+
+fn just_off(at: [f32; 2], size: [f32; 2], stage_w: f32, stage_h: f32) -> [f32; 2] {
+    [
+        at[0].clamp(-size[0] - GRID_GAP, stage_w + GRID_GAP),
+        at[1].clamp(-size[1] - GRID_GAP, stage_h + GRID_GAP),
+    ]
+}
+
+fn canvas_height(d: &Doc, offsets: &[(f32, f32)], cols: usize, stage_h: f32) -> f32 {
+    let total = d.data.pages.len();
+    if total == 0 {
+        return stage_h;
+    }
+    if cols >= 2 {
+        let (last_top, last_h) = offsets[total - 1];
+        (last_top + last_h + GRID_LABEL_GAP + GRID_LABEL_H + GRID_GAP).max(stage_h)
+    } else if d.pdf_fit_mode == PdfFitMode::Page {
+        (total as f32 * stage_h).max(stage_h)
+    } else {
+        let (last_top, last_h) = offsets[total - 1];
+        (last_top + last_h + STACK_PAD_Y).max(stage_h)
+    }
+}
+
+fn visible_page_span(
+    offsets: &[(f32, f32)],
+    cols: usize,
+    scroll_y: f32,
+    stage_h: f32,
+) -> (usize, usize) {
+    let total = offsets.len();
+    if total == 0 {
+        return (0, 0);
+    }
+    let sy = scroll_y.max(0.0);
+    let extra = if cols >= 2 {
+        GRID_LABEL_GAP + GRID_LABEL_H
+    } else {
+        0.0
+    };
+    let first = offsets
+        .partition_point(|&(top, h)| top + h + extra < sy - 1.0)
+        .min(total.saturating_sub(1));
+    let last = offsets
+        .partition_point(|&(top, _)| top <= sy + stage_h + 1.0)
+        .min(total)
+        .max(first + 1);
+    if cols >= 2 {
+        let first_row = first / cols;
+        let end_row = last.div_ceil(cols).min(total.div_ceil(cols));
+        (first_row * cols, (end_row * cols).min(total))
+    } else {
+        (first, last)
+    }
+}
+
+fn capture_layout_snapshot(d: &Doc, stage_w: f32, stage_h: f32, now: f64) -> LayoutSnapshot {
+    let offsets = page_top_offsets(d, stage_w, stage_h);
+    let (cols, cell_w, _grid_w, grid_left) = grid_geometry(d, stage_w, stage_h);
+    let stack_w = stack_width(d);
+    let (start, end) = visible_page_span(&offsets, cols, d.pdf_scroll[1], stage_h);
+    let active_flip = GRID_FLIP.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|f| flip_is_live_for(f, d, stage_w, stage_h))
+            .cloned()
+    });
+    let mut rects = HashMap::with_capacity(end.saturating_sub(start));
+    for idx in start..end {
+        let (orig_n, rot) = d.data.pages[idx];
+        let (pw, ph) = page_dimensions(d, orig_n, rot, stage_w, stage_h);
+        let (row_top, row_h) = offsets[idx];
+        let (left, top) =
+            page_sheet_origin(idx, cols, cell_w, grid_left, stack_w, row_top, row_h, pw, ph);
+        let (dx, dy, sc) = if let Some(fl) = active_flip.as_ref()
+            && let Some(entry) = fl.entries.iter().find(|e| e.page_idx == idx)
+        {
+            let ([ox, oy], s) = sample_flip_entry(entry, fl.started_at, now);
+            (ox, oy, s)
+        } else {
+            (0.0, 0.0, 1.0)
+        };
+        rects.insert(
+            idx,
+            [
+                left - d.pdf_scroll[0] + dx,
+                top - d.pdf_scroll[1] + dy,
+                pw * sc,
+                ph * sc,
+            ],
+        );
+    }
+    LayoutSnapshot { rects }
+}
+
+fn start_grid_flip(
+    d: &mut Doc,
+    before: &LayoutSnapshot,
+    target_scroll: [f32; 2],
+    stage_w: f32,
+    stage_h: f32,
+    tx: &mut Tx,
+) {
+    let offsets = page_top_offsets(d, stage_w, stage_h);
+    let (cols, cell_w, _grid_w, grid_left) = grid_geometry(d, stage_w, stage_h);
+    let stack_w = stack_width(d);
+    let content_h = canvas_height(d, &offsets, cols, stage_h);
+    let max_sx = (stack_w - stage_w).max(0.0);
+    let max_sy = (content_h - stage_h).max(0.0);
+    let clamped_scroll = [
+        target_scroll[0].clamp(0.0, max_sx),
+        target_scroll[1].clamp(0.0, max_sy),
+    ];
+    d.pdf_scroll = clamped_scroll;
+    tx.scroll_to_instant(
+        &format!("pdf-read-scroll-{}", d.id),
+        clamped_scroll[0],
+        clamped_scroll[1],
+    );
+    tx.instant();
+
+    let (vis_start, vis_end) = visible_page_span(&offsets, cols, clamped_scroll[1], stage_h);
+    let mut entries = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for idx in vis_start..vis_end {
+        seen.insert(idx);
+        let (orig_n, rot) = d.data.pages[idx];
+        let (pw, ph) = page_dimensions(d, orig_n, rot, stage_w, stage_h);
+        let (row_top, row_h) = offsets[idx];
+        let (left, top) =
+            page_sheet_origin(idx, cols, cell_w, grid_left, stack_w, row_top, row_h, pw, ph);
+        let place = [left - clamped_scroll[0], top - clamped_scroll[1]];
+        if let Some(&[ox, oy, ow, _oh]) = before.rects.get(&idx) {
+            let s0 = (ow / pw.max(1.0)).clamp(0.05, 16.0);
+            entries.push(FlipEntry {
+                page_idx: idx,
+                from_offset: [ox - place[0], oy - place[1]],
+                to_offset: [0.0, 0.0],
+                from_scale: s0,
+                to_scale: 1.0,
+                leaving: false,
+                passing: false,
+            });
+        } else {
+            let off_start = just_off(place, [pw, ph], stage_w, stage_h);
+            let dy = if off_start[1] == place[1] {
+                if place[1] < stage_h * 0.5 {
+                    -ph - GRID_GAP
+                } else {
+                    stage_h + GRID_GAP
+                }
+            } else {
+                off_start[1]
+            };
+            entries.push(FlipEntry {
+                page_idx: idx,
+                from_offset: [off_start[0] - place[0], dy - place[1]],
+                to_offset: [0.0, 0.0],
+                from_scale: 0.96,
+                to_scale: 1.0,
+                leaving: false,
+                passing: true,
+            });
         }
-        PdfFitMode::Custom(z) => {
-            let w = custom_width(page_size(d, orig_n), rot, z);
-            (w, w / r)
+    }
+
+    for (&idx, &[ox, oy, ow, oh]) in &before.rects {
+        if seen.contains(&idx) || idx >= d.data.pages.len() {
+            continue;
         }
+        let (orig_n, rot) = d.data.pages[idx];
+        let (pw, ph) = page_dimensions(d, orig_n, rot, stage_w, stage_h);
+        let (row_top, row_h) = offsets[idx];
+        let (left, top) =
+            page_sheet_origin(idx, cols, cell_w, grid_left, stack_w, row_top, row_h, pw, ph);
+        let place = [left - clamped_scroll[0], top - clamped_scroll[1]];
+        let s0 = (ow / pw.max(1.0)).clamp(0.05, 16.0);
+        let exit_at = just_off(place, [ow, oh], stage_w, stage_h);
+        entries.push(FlipEntry {
+            page_idx: idx,
+            from_offset: [ox - place[0], oy - place[1]],
+            to_offset: [exit_at[0] - place[0], exit_at[1] - place[1]],
+            from_scale: s0,
+            to_scale: s0,
+            leaving: true,
+            passing: true,
+        });
+    }
+
+    let flip = GridFlip {
+        doc_id: d.id,
+        armed: true,
+        started_at: None,
+        entries,
+        for_scroll: [clamped_scroll[0].to_bits(), clamped_scroll[1].to_bits()],
+        for_fit: d.pdf_fit_mode,
+        for_stage: [stage_w.to_bits(), stage_h.to_bits()],
+    };
+    GRID_FLIP.with(|slot| *slot.borrow_mut() = Some(flip));
+    tx.wake_at_key(GRID_FLIP_WAKE, tx.clock() + 0.001);
+}
+
+/// Drives the 2-frame Darkline FLIP animation for PDF grid transitions (`1 <-> 2 <-> 4 <-> 8 <-> 16`).
+pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let active_id = s.doc().filter(|d| d.kind() == Kind::Pdf).map(|d| d.id);
+    let action = GRID_FLIP.with(|slot| {
+        let mut g = slot.borrow_mut();
+        let Some(fl) = g.as_mut() else {
+            return 0u8;
+        };
+        if active_id != Some(fl.doc_id) {
+            *g = None;
+            return 0u8;
+        }
+        if fl.armed {
+            fl.armed = false;
+            fl.started_at = Some(now);
+            return 1u8;
+        }
+        if fl
+            .started_at
+            .is_some_and(|t0| now >= t0 + FLIP_SETTLE_SECS)
+        {
+            *g = None;
+            return 2u8;
+        }
+        0u8
+    });
+    match action {
+        1 => {
+            tx.animated();
+            tx.wake_at_key(GRID_FLIP_WAKE, now + FLIP_SETTLE_SECS);
+            true
+        }
+        // Rebuild once to remove exit sheets and restore the grid hit targets.
+        2 => true,
+        _ => false,
     }
 }
 
@@ -346,21 +1156,38 @@ pub(super) fn page_top_offsets(
         return offsets.clone();
     }
 
+    let (cols, _cell_w, grid_w, _grid_left) = grid_geometry(d, stage_w, stage_h);
     let mut y = STACK_PAD_Y;
     let mut widest = stage_w;
     let mut out = Vec::with_capacity(d.data.pages.len());
-    for &(orig_n, rot) in &d.data.pages {
-        let (w, h) = page_dimensions(d, orig_n, rot, stage_w, stage_h);
-        widest = widest.max(w + 2. * STACK_PAD_X);
-        // A whole viewport per sheet also centers short landscape pages at
-        // the beginning and end of the document, where scroll would clamp.
-        let top = if d.pdf_fit_mode == PdfFitMode::Page {
-            out.len() as f32 * stage_h + (stage_h - h) * 0.5
-        } else {
-            y
-        };
-        out.push((top, h));
-        y += h + PAGE_GAP;
+    if cols >= 2 {
+        widest = widest.max(grid_w + 2. * GRID_GAP);
+        let extra = grid_row_step_extra();
+        for chunk in d.data.pages.chunks(cols) {
+            let mut row_h = 0.0f32;
+            for &(orig_n, rot) in chunk {
+                let (_, h) = page_dimensions(d, orig_n, rot, stage_w, stage_h);
+                row_h = row_h.max(h);
+            }
+            for _ in chunk {
+                out.push((y, row_h));
+            }
+            y += row_h + extra;
+        }
+    } else {
+        for &(orig_n, rot) in &d.data.pages {
+            let (w, h) = page_dimensions(d, orig_n, rot, stage_w, stage_h);
+            widest = widest.max(w + 2. * STACK_PAD_X);
+            // A whole viewport per sheet also centers short landscape pages at
+            // the beginning and end of the document, where scroll would clamp.
+            let top = if d.pdf_fit_mode == PdfFitMode::Page {
+                out.len() as f32 * stage_h + (stage_h - h) * 0.5
+            } else {
+                y
+            };
+            out.push((top, h));
+            y += h + PAGE_GAP;
+        }
     }
     let out = std::sync::Arc::new(out);
     *d.offsets.borrow_mut() = Some((key, out.clone(), widest));
@@ -546,7 +1373,7 @@ fn anchor_y(d: &Doc, next_stage_w: f32, next_stage_h: f32) -> f32 {
 // the paper stays the same size, so both pan coordinates are already correct.
 fn resized_offset(d: &Doc, w: f32, h: f32) -> [f32; 2] {
     match d.pdf_fit_mode {
-        PdfFitMode::Width => [0., anchor_y(d, w, h)],
+        PdfFitMode::Width | PdfFitMode::Grid(_) => [0., anchor_y(d, w, h)],
         PdfFitMode::Page => [0., d.pdf_scroll[1] / d.pdf_height * h],
         PdfFitMode::Custom(_) => d.pdf_scroll,
     }
@@ -621,6 +1448,8 @@ fn fit(s: &mut State, mode: PdfFitMode, tx: &mut Tx) {
     if matches!(mode, PdfFitMode::Custom(_)) || matches!(d.pdf_fit_mode, PdfFitMode::Custom(_)) {
         tx.instant();
     }
+    clear_grid_flip(Some(d.id));
+    d.pdf_grid.back = None;
     d.pdf_fit_mode = mode;
     let page = d.page;
     jump(s, page, tx);
@@ -632,22 +1461,212 @@ pub(super) fn stack_width(d: &Doc) -> f32 {
         .as_ref()
         .map_or(d.pdf_last_stage_w, |layout| layout.2)
 }
-fn zoom_at(s: &mut State, factor: f32, x: f32, y: f32, tx: &mut Tx) {
+
+fn next_arrange_count(cols: usize, max_cols: usize, zoom_in: bool) -> usize {
+    if zoom_in {
+        ARRANGE_COUNTS
+            .iter()
+            .copied()
+            .rev()
+            .find(|&n| n < cols && n <= max_cols)
+            .unwrap_or(1)
+    } else {
+        ARRANGE_COUNTS
+            .iter()
+            .copied()
+            .find(|&n| n > cols && n <= max_cols)
+            .unwrap_or(cols)
+    }
+}
+
+fn exit_grid_to_page(s: &mut State, target_page: Option<usize>, animate: bool, tx: &mut Tx) {
+    let doc_id = {
+        let Some(d) = s.doc_mut() else { return };
+        if d.data.pages.is_empty() {
+            return;
+        }
+        let (w, h) = (d.pdf_last_stage_w, d.pdf_height);
+        let before = animate.then(|| capture_layout_snapshot(d, w, h, tx.clock()));
+        let back = d.pdf_grid.back.take();
+        // Always honor an explicit target page or the user's currently focused grid page.
+        let idx = target_page.unwrap_or(d.page).min(d.data.pages.len() - 1);
+        let restore_mode = back.map(|b| b.fit_mode).unwrap_or(PdfFitMode::Page);
+        d.pdf_fit_mode = restore_mode;
+        d.page = idx;
+        d.pdf_anchor_page = idx;
+        d.pdf_anchor_frac = 0.0;
+        d.pdf_pending_scroll = None;
+        d.pdf_page_input = TextEdit::new((idx + 1).to_string());
+        let [sx, sy] = if let Some(b) = back
+            && b.page == idx
+            && b.stage == [w, h]
+            && b.fit_mode == restore_mode
+        {
+            b.scroll
+        } else {
+            let offsets = page_top_offsets(d, w, h);
+            let y = offsets
+                .get(idx)
+                .map(|&(top, ph)| fit_scroll_y(top, ph, h, d.pdf_fit_mode))
+                .unwrap_or(0.0);
+            [0.0, y]
+        };
+        if let Some(before) = before.as_ref() {
+            start_grid_flip(d, before, [sx, sy], w, h, tx);
+        } else {
+            clear_grid_flip(Some(d.id));
+            d.pdf_scroll = [sx, sy];
+            tx.scroll_to_instant(&format!("pdf-read-scroll-{}", d.id), sx, sy);
+        }
+        d.id
+    };
+    let w = s.doc().map(|d| d.pdf_last_stage_w).unwrap_or(0.0);
+    s.schedule_pdf_pages(doc_id, w);
+}
+
+#[derive(Default)]
+struct PinchStep {
+    last_event: f64,
+    blocked_until: f64,
+    distance: f32,
+}
+
+impl PinchStep {
+    fn pause(&mut self, now: f64) {
+        self.distance = 0.;
+        self.last_event = now;
+        self.blocked_until = now + PINCH_STEP_COOLDOWN;
+    }
+
+    fn ready(&mut self, now: f64, factor: f32) -> bool {
+        let delta = factor.ln();
+        if now - self.last_event > 0.35 || self.distance * delta < 0. {
+            self.distance = 0.;
+        }
+        self.last_event = now;
+        if now < self.blocked_until {
+            return false;
+        }
+        self.distance += delta;
+        if self.distance.abs() < PINCH_STEP_LOG_THRESHOLD {
+            return false;
+        }
+        self.pause(now);
+        true
+    }
+}
+
+fn zoom_at(s: &mut State, factor: f32, pointer: Option<[f32; 2]>, continuous: bool, tx: &mut Tx) {
+    if !factor.is_finite() || factor <= 0. || (factor - 1.).abs() < 1e-5 {
+        tx.live_only();
+        return;
+    }
     let Some(d) = s.doc_mut() else { return };
     if d.data.pages.is_empty() {
         return;
     }
     let (w, h) = (d.pdf_last_stage_w, d.pdf_height);
+    let total = d.data.pages.len();
+    let max_cols = max_grid_cols(total);
     let old = page_top_offsets(d, w, h);
+    let (old_cols, old_cell_w, _old_grid_w, old_grid_left) = grid_geometry(d, w, h);
+    let [x, y] = pointer.unwrap_or([w / 2., h / 2.]);
+    let abs_x = d.pdf_scroll[0] + x;
     let abs_y = d.pdf_scroll[1] + y;
-    let idx = old
-        .partition_point(|&(top, height)| top + height < abs_y)
-        .min(old.len() - 1);
+    let idx = if old_cols >= 2 && pointer.is_none()
+        && old.get(d.page).is_some_and(|&(top, height)| {
+            top < d.pdf_scroll[1] + h && top + height > d.pdf_scroll[1]
+        })
+    {
+        d.page
+    } else if old_cols >= 2 {
+        let extra = GRID_LABEL_GAP + GRID_LABEL_H;
+        let row_first = old
+            .partition_point(|&(top, height)| top + height + extra < abs_y)
+            .min(old.len() - 1);
+        let row_start = (row_first / old_cols) * old_cols;
+        let row_end = (row_start + old_cols).min(old.len());
+        let stride = (old_cell_w + GRID_GAP).max(1.0);
+        let col = (((abs_x - old_grid_left) / stride).floor() as isize)
+            .clamp(0, (row_end - row_start).saturating_sub(1) as isize) as usize;
+        row_start + col
+    } else if d.pdf_fit_mode == PdfFitMode::Page {
+        ((abs_y / h.max(1.)) as usize).min(total - 1)
+    } else {
+        old.partition_point(|&(top, height)| top + height < abs_y)
+            .min(old.len() - 1)
+    };
     let (n, r) = d.data.pages[idx];
     let (pw, ph) = page_dimensions(d, n, r, w, h);
-    let dx = (d.pdf_scroll[0] + x - stack_width(d) / 2.) / pw;
-    let dy = (abs_y - old[idx].0) / ph;
-    let z = (pw / natural_width(page_size(d, n), r) * factor).clamp(0.1, 8.);
+    let ratio = page_ratio(d, n, r);
+    let fit_w = fit_page_width(ratio, w, h);
+    let zooming_out = factor < 1.;
+    if !continuous || (old_cols == 1 && !zooming_out) {
+        d.pdf_grid.pinch = PinchStep::default();
+    }
+
+    // Stop on the exact, centered page even if one wheel step crosses it.
+    if old_cols == 1 && zooming_out && pw > fit_w + 0.01 && pw * factor <= fit_w + 0.01 {
+        if continuous {
+            d.pdf_grid.pinch.pause(tx.clock());
+        }
+        d.page = idx;
+        fit(s, PdfFitMode::Page, tx);
+        return;
+    }
+
+    if old_cols >= 2 || (total >= 2 && zooming_out && pw <= fit_w + 0.01) {
+        if continuous && !d.pdf_grid.pinch.ready(tx.clock(), factor) {
+            tx.live_only();
+            return;
+        }
+        let mut target_cols = next_arrange_count(old_cols, max_cols, !zooming_out);
+        // Actual size or a restored zoom may already be smaller than two-up.
+        while zooming_out && target_cols < max_cols
+            && grid_page_width(ratio, w, h, target_cols) >= pw
+        {
+            target_cols = next_arrange_count(target_cols, max_cols, false);
+        }
+        if target_cols == old_cols {
+            tx.live_only();
+            return;
+        }
+        if target_cols == 1 {
+            // Zoom walks back through Fit Page. The grid button and clicks
+            // instead restore the exact reading mode saved before browsing.
+            d.pdf_grid.back = None;
+            exit_grid_to_page(s, Some(idx), true, tx);
+            return;
+        }
+        let before = capture_layout_snapshot(d, w, h, tx.clock());
+        if old_cols == 1 {
+            save_grid_back(d);
+        }
+        if d.pdf_grid.selected.len() <= 1 {
+            d.pdf_grid.selected = BTreeSet::from([idx]);
+            d.pdf_grid.anchor = Some(idx);
+        }
+        d.pdf_grid.confirm_delete = false;
+        d.pdf_fit_mode = PdfFitMode::Grid(target_cols);
+        d.page = idx;
+        d.pdf_anchor_page = idx;
+        d.pdf_anchor_frac = 0.;
+        d.pdf_pending_scroll = None;
+        d.pdf_page_input = TextEdit::new((idx + 1).to_string());
+        let new = page_top_offsets(d, w, h);
+        let (row_top, row_h) = new[idx];
+        let top = (row_top + row_h * 0.5 - y).max(0.0);
+        let id = d.id;
+        start_grid_flip(d, &before, [0.0, top], w, h, tx);
+        s.schedule_pdf_pages(id, w);
+        return;
+    }
+
+    clear_grid_flip(Some(d.id));
+    let nat_w = natural_width(page_size(d, n), r).max(1.);
+    let z = (pw / nat_w * factor).clamp(0.1, 8.);
+    let dx = (abs_x - stack_width(d) / 2.) / pw.max(1.0);
+    let dy = (abs_y - old[idx].0) / ph.max(1.0);
     d.pdf_fit_mode = PdfFitMode::Custom(z);
     let new = page_top_offsets(d, w, h);
     let (nw, nh) = page_dimensions(d, n, r, w, h);
@@ -659,14 +1678,50 @@ fn zoom_at(s: &mut State, factor: f32, x: f32, y: f32, tx: &mut Tx) {
     let id = d.id;
     s.schedule_pdf_pages(id, w);
 }
+
+fn toggle_grid(s: &mut State, tx: &mut Tx) {
+    let Some(d) = s.doc_mut() else { return };
+    if d.data.pages.len() < 2 {
+        return;
+    }
+    let (w, h) = (d.pdf_last_stage_w, d.pdf_height);
+    if grid_columns(d) >= 2 {
+        exit_grid_to_page(s, None, true, tx);
+        return;
+    }
+    let before = capture_layout_snapshot(d, w, h, tx.clock());
+    save_grid_back(d);
+    let target_cols = 4.min(max_grid_cols(d.data.pages.len())).max(2);
+    let page = d.page.min(d.data.pages.len() - 1);
+    d.pdf_fit_mode = PdfFitMode::Grid(target_cols);
+    d.page = page;
+    d.pdf_anchor_page = page;
+    d.pdf_anchor_frac = 0.0;
+    d.pdf_pending_scroll = None;
+    d.pdf_page_input = TextEdit::new((page + 1).to_string());
+    let offsets = page_top_offsets(d, w, h);
+    let y = offsets
+        .get(page)
+        .map(|&(top, ph)| (top - ((h - ph) * 0.5).max(STACK_PAD_Y)).max(0.0))
+        .unwrap_or(0.0);
+    let id = d.id;
+    start_grid_flip(d, &before, [0.0, y], w, h, tx);
+    s.schedule_pdf_pages(id, w);
+}
 fn zoom(s: &mut State, factor: f32, tx: &mut Tx) {
-    let Some(d) = s.doc() else { return };
-    zoom_at(s, factor, d.pdf_last_stage_w / 2., d.pdf_height / 2., tx);
+    zoom_at(s, factor, None, false, tx);
 }
 fn rotate(s: &mut State, tx: &mut Tx) {
     let Some(d) = s.doc_mut() else { return };
     d.pdf_rotation = (d.pdf_rotation + 1) % 4;
     prepare_opening_page(&mut d.data, 1);
+    let (w, h) = (d.pdf_last_stage_w, d.pdf_height);
+    restore_pdf_anchor(s, w, h, tx);
+}
+fn rotate_ccw(s: &mut State, tx: &mut Tx) {
+    let Some(d) = s.doc_mut() else { return };
+    d.pdf_rotation = (d.pdf_rotation + 3) % 4;
+    prepare_opening_page(&mut d.data, 3);
     let (w, h) = (d.pdf_last_stage_w, d.pdf_height);
     restore_pdf_anchor(s, w, h, tx);
 }
@@ -691,8 +1746,59 @@ fn jump(s: &mut State, n: usize, tx: &mut Tx) {
     scroll_to_page(s, n, w, h, tx);
 }
 
+fn grid_mounted_range(
+    offsets: &[(f32, f32)],
+    cols: usize,
+    scroll_y: f32,
+    stage_h: f32,
+) -> (usize, usize) {
+    let total = offsets.len();
+    if total == 0 {
+        return (0, 0);
+    }
+    let sy = scroll_y.max(0.0);
+    let vh = stage_h.max(1.0);
+    let extra = GRID_LABEL_GAP + GRID_LABEL_H;
+    let row_step = offsets
+        .first()
+        .map(|&(_, h)| h + grid_row_step_extra())
+        .unwrap_or(180.0);
+    let pad = (vh * GRID_OVERSCAN_FACTOR).max(row_step * 1.25);
+    let first_page = offsets
+        .partition_point(|&(top, h)| top + h + extra < sy - pad)
+        .min(total.saturating_sub(1));
+    let last_page = offsets
+        .partition_point(|&(top, _)| top <= sy + vh + pad)
+        .min(total);
+    let first_row = first_page / cols;
+    let end_row = last_page.div_ceil(cols).min(total.div_ceil(cols));
+    (first_row * cols, (end_row * cols).min(total))
+}
+
 pub fn render_order(d: &Doc, width: f32) -> Vec<usize> {
     let offsets = page_top_offsets(d, width, d.pdf_height);
+    if offsets.is_empty() {
+        return Vec::new();
+    }
+    let cols = grid_columns(d);
+    if cols >= 2 {
+        let sy = d.pdf_scroll[1].max(0.0);
+        let vh = d.pdf_height.max(1.0);
+        let extra = GRID_LABEL_GAP + GRID_LABEL_H;
+        // Prioritize strictly visible cards first, then the exact overscan range mounted by
+        // `read_stage` so no card ever mounts without already being queued.
+        let vis_first = offsets.partition_point(|&(top, h)| top + h + extra < sy);
+        let vis_last = offsets.partition_point(|&(top, _)| top <= sy + vh);
+        let (first, last) = grid_mounted_range(&offsets, cols, sy, vh);
+        let mut order = Vec::with_capacity(last.saturating_sub(first));
+        order.extend(vis_first..vis_last);
+        order.extend(vis_last..last);
+        order.extend((first..vis_first).rev());
+        if order.is_empty() {
+            order.push(d.page.min(offsets.len() - 1));
+        }
+        return order;
+    }
     let center = d.page.min(offsets.len() - 1);
     let y = offsets[center].0;
     let start = offsets.partition_point(|&(top, h)| top + h < y - d.pdf_height * 0.4);
@@ -716,7 +1822,7 @@ pub fn render_order(d: &Doc, width: f32) -> Vec<usize> {
     }
     order
 }
-pub fn key(s: &mut State, key: &rune::Key, tx: &mut Tx) -> bool {
+pub fn key(s: &mut State, key: &rune::Key, mods: rune::Mods, tx: &mut Tx) -> bool {
     use rune::Key;
     let Some(d) = s
         .doc()
@@ -725,9 +1831,16 @@ pub fn key(s: &mut State, key: &rune::Key, tx: &mut Tx) -> bool {
         return false;
     };
     let page = d.page;
+    let id = d.id;
     match key {
         Key::Text(c) if c == "f" => toggle_fullscreen(s, tx),
         Key::Text(c) if c == "t" => reflow(s),
+        Key::Home if d.pdf_mode == PdfViewMode::Reflow => {
+            tx.scroll_to_y(format!("pdf-reflow-scroll-{id}"), 0.);
+        }
+        Key::End if d.pdf_mode == PdfViewMode::Reflow => {
+            tx.scroll_to_bottom(format!("pdf-reflow-scroll-{id}"));
+        }
         _ if d.pdf_mode == PdfViewMode::Reflow => return false,
         Key::Command('g') => {
             let d = s.doc_mut().unwrap();
@@ -750,6 +1863,12 @@ pub fn key(s: &mut State, key: &rune::Key, tx: &mut Tx) -> bool {
             "1" => fit(s, PdfFitMode::Page, tx),
             "+" | "=" => zoom(s, 1.2, tx),
             "-" => zoom(s, 1. / 1.2, tx),
+            " " => tx.scroll_page(
+                format!("pdf-read-scroll-{id}"),
+                if mods.shift { -1 } else { 1 },
+            ),
+            "R" => rotate_ccw(s, tx),
+            "r" if mods.shift => rotate_ccw(s, tx),
             "r" => rotate(s, tx),
             _ => return false,
         },
@@ -1012,11 +2131,14 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
     let ic = &s.icons;
 
     let show_sidebar = d.pdf_sidebar_open && d.pdf_mode == PdfViewMode::Read && !fullscreen;
-    let sidebar_target = if show_sidebar { SIDEBAR_W } else { 0.0 };
+    let sidebar_target = if show_sidebar {
+        sidebar_width(d.pdf_side_tab)
+    } else {
+        0.0
+    };
     let annot_bar_open = d.pdf_mode == PdfViewMode::Read
         && !fullscreen
         && d.pdf_annots.as_ref().is_some_and(|a| a.toolbar_open);
-    let annot_dirty = d.pdf_annots.as_ref().is_some_and(|a| a.dirty);
 
     let (find_results, active_hit_idx) = if d.find_open {
         let (_, res, active) = current_find_results(d);
@@ -1223,7 +2345,8 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
                     .size(32., 30.)
                     .on_press(|s: &mut State, tx: &mut Tx| zoom(s, 1.2, tx)),
             );
-        let fit_segment = t
+        let in_grid = grid_columns(d) >= 2;
+        let mut fit_segment = t
             .segmented_track()
             .child(
                 t.segmented_icon_btn(
@@ -1243,6 +2366,21 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
                 )
                 .on_press(|s: &mut State, tx: &mut Tx| fit(s, PdfFitMode::Width, tx)),
             );
+        if total >= 2 {
+            fit_segment = fit_segment.child(
+                t.segmented_icon_btn(
+                    "pdf-grid",
+                    if in_grid {
+                        "Exit page grid"
+                    } else {
+                        "Page grid overview"
+                    },
+                    &ic.grid,
+                    in_grid,
+                )
+                .on_press(toggle_grid),
+            );
+        }
         let center_group = row()
             .key("pdf-scale-actions")
             .center_y()
@@ -1251,18 +2389,10 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
             .child(t.vdivider(16.))
             .child(fit_segment);
         if !d.find_open {
-            let mut view_actions = row()
+            let view_actions = row()
                 .key("pdf-view-actions")
                 .center_y()
                 .gap(side_gap);
-            if annot_dirty && !annot_bar_open {
-                view_actions = view_actions.child(
-                    t.ghost_icon_label("pdf-quick-save", "Save", &ic.save, false)
-                        .on_press(|s: &mut State, tx: &mut Tx| {
-                            crate::pdf_annot::ui::save_pdf(s, false, tx);
-                        }),
-                );
-            }
             right_group = view_actions
                 .child(
                     t.icon_btn(
@@ -1341,6 +2471,9 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
                 let id = d.id;
                 let target = (d.pdf_resume.is_none() && viewport_changed(d, w, h))
                     .then(|| resized_offset(d, w, h));
+                if viewport_changed(d, w, h) {
+                    clear_grid_flip(Some(id));
+                }
                 d.pdf_scale = tx.scale();
                 d.pdf_height = h;
                 d.pdf_last_stage_w = w;
@@ -1390,6 +2523,7 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
         }
     }
     if d.pdf_mode == PdfViewMode::Read
+        && grid_columns(d) < 2
         && let Some(picker) = crate::pdf_annot::ui::selection_picker(d, t, ic)
             .or_else(|| crate::pdf_annot::ui::selected_annot_bar(d, t, ic))
     {
@@ -1397,19 +2531,60 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
             && d.pdf_annots
                 .as_ref()
                 .is_some_and(|a| a.bar_dock == crate::pdf_annot::DockEdge::Top);
-        let top_y = toolbar_h
-            + if top_docked {
-                crate::pdf_annot::ui::BAR_INSET + crate::pdf_annot::ui::BAR_THICKNESS + 8.0
-            } else {
-                14.0
-            };
-        let left_x = sidebar_target + (avail_w - 280.0).max(0.0) * 0.5;
+        let top_clearance = if top_docked {
+            crate::pdf_annot::ui::BAR_INSET + crate::pdf_annot::ui::BAR_THICKNESS + 8.0
+        } else {
+            14.0
+        };
+        let approx_bar_size = [292.0, 38.0];
+        let [left_x, top_y] = crate::pdf_annot::ui::floating_target_rect(
+            d,
+            sidebar_target,
+            toolbar_h,
+            avail_w,
+            avail_h,
+        )
+        .map(|target| {
+            crate::pdf_annot::ui::floating_bar_pos(
+                target,
+                approx_bar_size,
+                sidebar_target,
+                toolbar_h,
+                avail_w,
+                avail_h,
+                top_clearance,
+            )
+        })
+        .unwrap_or_else(|| {
+            [
+                sidebar_target + (avail_w - approx_bar_size[0]).max(0.0) * 0.5,
+                toolbar_h + top_clearance,
+            ]
+        });
         root = root.child(
             row()
                 .key("pdf-annot-float-wrap")
                 .absolute(left_x, top_y)
                 .child(picker),
         );
+    }
+    if d.pdf_mode == PdfViewMode::Read && grid_columns(d) >= 2 {
+        let ops = &d.pdf_grid;
+        let show_bar = ops.selected.len() >= 2
+            || ops.confirm_delete
+            || d.pdf_pages_dirty
+            || !ops.undo.is_empty();
+        if show_bar {
+            root = root.child(grid_selection_bar(
+                d,
+                t,
+                ic,
+                ops,
+                sidebar_target,
+                avail_w,
+                height,
+            ));
+        }
     }
     if !hits.is_empty()
         && PDF_FIND_CACHE.with(|cache| cache.borrow_mut().doc_state_mut(d.id).results_open)
@@ -1427,7 +2602,151 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
     }
     root
 }
+fn grid_selection_bar(
+    d: &Doc,
+    t: &Theme,
+    ic: &crate::icons::Icons,
+    ops: &GridOps,
+    sidebar_w: f32,
+    avail_w: f32,
+    total_h: f32,
+) -> El {
+    let doc_id = d.id;
+    let sel_count = ops.selected.len().max(1);
+    let total = d.data.pages.len();
+    let can_delete = sel_count > 0 && sel_count < total;
+    let can_undo = !ops.undo.is_empty();
+    let bar_w = if ops.confirm_delete {
+        296.0
+    } else if sel_count == 1 && d.pdf_pages_dirty {
+        344.0
+    } else {
+        316.0
+    };
+    let left = sidebar_w + (avail_w - bar_w).max(0.0) * 0.5;
+    let top = (total_h - 58.0).max(TOOLBAR_H + 12.0);
+    let page_word = if sel_count == 1 { "page" } else { "pages" };
+
+    let mut bar = row()
+        .key("pdf-grid-sel-bar")
+        .absolute(left, top)
+        .h(42.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(12.0)
+        .fill(t.stage)
+        .border(1.0, if ops.confirm_delete { t.bad } else { t.edge })
+        .shadow(8.0, 26.0, color("#00000042"));
+
+    if ops.confirm_delete {
+        bar = bar
+            .child(
+                t.label(
+                    format!("Delete {sel_count} {page_word}?"),
+                    13.0,
+                    600.0,
+                    t.ink,
+                )
+                .px(4.0),
+            )
+            .child(el().grow(1.0))
+            .child(
+                row()
+                    .key("grid-del-cancel")
+                    .role("button")
+                    .focusable(true)
+                    .cursor(Cursor::Pointer)
+                    .h(28.0)
+                    .px(10.0)
+                    .center()
+                    .radius(7.0)
+                    .hover(t.hover)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if let Some(d) = s.doc_mut().filter(|d| d.id == doc_id) {
+                            d.pdf_grid.confirm_delete = false;
+                        }
+                        tx.animated();
+                    })
+                    .child(t.label("Cancel", 12.5, 500.0, t.muted)),
+            )
+            .child(
+                row()
+                    .key("grid-del-confirm")
+                    .role("button")
+                    .focusable(true)
+                    .cursor(Cursor::Pointer)
+                    .h(28.0)
+                    .px(11.0)
+                    .center()
+                    .radius(7.0)
+                    .fill(t.bad)
+                    .press_scale(0.95)
+                    .press_motion(ease(0.08), ease(0.14))
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        confirm_or_delete_selected(s, doc_id, true);
+                    })
+                    .child(t.label("Delete", 12.5, 600.0, color("#ffffff"))),
+            );
+    } else {
+        let status = if sel_count >= 2 {
+            format!("{sel_count} selected")
+        } else if d.pdf_pages_dirty {
+            "Unsaved order · Ctrl+S".into()
+        } else {
+            format!("Page {}", d.page + 1)
+        };
+        bar = bar
+            .child(t.label(status, 12.5, 600.0, t.ink).px(4.0))
+            .child(el().grow(1.0))
+            .child(
+                t.icon_btn("grid-move-left", "Move left (Alt+←)", &ic.chevron_left, false)
+                    .size(28.0, 28.0)
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        nudge_selected_pages(s, doc_id, -1);
+                    }),
+            )
+            .child(
+                t.icon_btn("grid-move-right", "Move right (Alt+→)", &ic.chevron_right, false)
+                    .size(28.0, 28.0)
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        nudge_selected_pages(s, doc_id, 1);
+                    }),
+            );
+        if can_undo {
+            bar = bar.child(
+                t.icon_btn("grid-undo", "Undo page change (Ctrl+Z)", &ic.undo, false)
+                    .size(28.0, 28.0)
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        restore_grid_pages(s, doc_id, false);
+                    }),
+            );
+        }
+        if can_delete {
+            bar = bar.child(
+                row()
+                    .key("grid-del-ask")
+                    .role("button")
+                    .label(format!("Delete {sel_count} {page_word}"))
+                    .focusable(true)
+                    .cursor(Cursor::Pointer)
+                    .h(28.0)
+                    .px(10.0)
+                    .center()
+                    .radius(7.0)
+                    .hover(t.hover)
+                    .on_press(move |s: &mut State, _tx: &mut Tx| {
+                        confirm_or_delete_selected(s, doc_id, false);
+                    })
+                    .child(t.label("Delete", 12.5, 600.0, t.bad)),
+            );
+        }
+    }
+    bar.w(bar_w)
+}
+
 fn pdf_sidebar(d: &Doc, t: &Theme, ic: &crate::icons::Icons, avail_w: f32, avail_h: f32) -> El {
+    let sb_w = sidebar_width(d.pdf_side_tab);
     let mut tabs = t.segmented_track();
     for (key, title, icon, tab) in [
         ("ps-pages", "Page thumbnails", &ic.layers, PdfSideTab::Pages),
@@ -1455,7 +2774,7 @@ fn pdf_sidebar(d: &Doc, t: &Theme, ic: &crate::icons::Icons, avail_w: f32, avail
         );
     }
     let tab_bar = row()
-        .w(SIDEBAR_W)
+        .w(sb_w)
         .h(TOOLBAR_H)
         .center()
         .border_sides([0., 0., 1., 0.], t.line)
@@ -1510,7 +2829,7 @@ fn pdf_sidebar(d: &Doc, t: &Theme, ic: &crate::icons::Icons, avail_w: f32, avail
                     .shadow(3., 10., t.paper_shadow)
                     .border(
                         if selected { 2.0 } else { 1.0 },
-                        if selected { t.orange } else { t.edge },
+                        if selected { t.accent } else { t.edge },
                     );
                 if let Some(px) = &d.pdf_scan {
                     frame = frame.child(scan_layer(px, rot, dw, dh));
@@ -1545,7 +2864,7 @@ fn pdf_sidebar(d: &Doc, t: &Theme, ic: &crate::icons::Icons, avail_w: f32, avail
                         .on_press(move |s: &mut State, tx: &mut Tx| {
                             scroll_to_page(s, idx, avail_w, avail_h, tx);
                         })
-                        .child(frame.group_border(if selected { t.orange } else { t.soft }))
+                        .child(frame.group_border(if selected { t.accent } else { t.soft }))
                         .child(t.label(
                             format!("{}", idx + 1),
                             12.0,
@@ -1563,7 +2882,7 @@ fn pdf_sidebar(d: &Doc, t: &Theme, ic: &crate::icons::Icons, avail_w: f32, avail
             items
         }
         PdfSideTab::Outline => {
-            let mut items = col().w(SIDEBAR_W).padding(12.0).gap(4.0);
+            let mut items = col().w(sb_w).padding(12.0).gap(4.0);
             if d.pdf_meta.outline.is_empty() {
                 items = items.child(
                     col()
@@ -1579,10 +2898,20 @@ fn pdf_sidebar(d: &Doc, t: &Theme, ic: &crate::icons::Icons, avail_w: f32, avail
                         ),
                 );
             } else {
+                let active_outline = d
+                    .pdf_meta
+                    .outline
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, _, target_page))| {
+                        target_page.saturating_sub(1) as usize <= d.page
+                    })
+                    .last()
+                    .map(|(i, _)| i);
                 for (oi, (depth, title, target_page)) in d.pdf_meta.outline.iter().enumerate() {
                     let target_idx = target_page.saturating_sub(1) as usize;
                     let pad_l = (8.0 + (*depth as f32) * 12.0).min(48.0);
-                    let active = target_idx == d.page;
+                    let active = active_outline == Some(oi);
                     items = items.child(
                         row()
                             .key(format!("out-{oi}"))
@@ -1625,7 +2954,7 @@ fn pdf_sidebar(d: &Doc, t: &Theme, ic: &crate::icons::Icons, avail_w: f32, avail
         }
         PdfSideTab::Info => {
             let m = &d.pdf_meta;
-            let mut items = col().w(SIDEBAR_W).padding(14.0).gap(10.0);
+            let mut items = col().w(sb_w).padding(14.0).gap(10.0);
             let rows = [
                 ("File", d.source_name()),
                 ("Size", format_bytes(d.data.info.file_size)),
@@ -1654,7 +2983,7 @@ fn pdf_sidebar(d: &Doc, t: &Theme, ic: &crate::icons::Icons, avail_w: f32, avail
     };
 
     col()
-        .w(SIDEBAR_W)
+        .w(sb_w)
         .h_full()
         .fill(t.stage)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
@@ -1669,7 +2998,7 @@ fn pdf_sidebar(d: &Doc, t: &Theme, ic: &crate::icons::Icons, avail_w: f32, avail
                         s.inspect_pdf();
                     }
                 })
-                .w(SIDEBAR_W)
+                .w(sb_w)
                 .grow(1.0)
                 .scroll(ScrollSpec {
                     stick_bottom: false,
@@ -1707,7 +3036,9 @@ fn scan_layer(px: &rune::Pixels, rot: u8, w: f32, h: f32) -> El {
         .absolute((w - iw) * 0.5, (h - ih) * 0.5)
 }
 
-/// Continuous vertical scrolling stack of ALL PDF pages with native text selection.
+/// Unified continuous & adaptive page canvas (`[1, 2, 4, 8, 16]` columns matching Darkline).
+/// Every page sheet lives directly under `pdf-canvas` with identical keys across column
+/// transitions so Rune smoothly FLIP-animates pages between reading and grid overview.
 fn read_stage(
     d: &Doc,
     t: &Theme,
@@ -1735,79 +3066,211 @@ fn read_stage(
 
     let offsets = page_top_offsets(d, stage_w, stage_h);
     let stack_w = stack_width(d);
-    let whole_page = d.pdf_fit_mode == PdfFitMode::Page;
-    let mut stack = col()
-        .key("pdf-page-stack")
-        .w(stack_w)
-        .items_center()
-        .px(STACK_PAD_X);
+    let (cols, cell_w, _grid_w, grid_left) = grid_geometry(d, stage_w, stage_h);
+    let is_grid = cols >= 2;
+    let total = d.data.pages.len();
 
-    // Scroll, spacers and hit testing commit directly to the target layout.
-    // Only the sheet inside its fixed slot can move, so a late page and the
-    // first page follow the same short path regardless of the scroll offset.
-    let center = d.page.min(offsets.len() - 1);
-    let y = offsets[center].0;
-    let (start, end) = mounted_range(&offsets, center, stage_h);
-    if start > 0 {
-        let before = if whole_page {
-            start as f32 * stage_h
-        } else {
-            offsets[start].0 - STACK_PAD_Y
-        };
-        stack = stack.child(el().key("pdf-spacer-top").h(before.max(0.)));
+    let content_h = canvas_height(d, &offsets, cols, stage_h);
+
+    let (start, end, center_y) = if is_grid {
+        let sy = d.pdf_scroll[1].max(0.0);
+        let (s, e) = grid_mounted_range(&offsets, cols, sy, stage_h);
+        (s, e, sy + stage_h * 0.5)
+    } else {
+        let center = d.page.min(offsets.len() - 1);
+        let (s, e) = mounted_range(&offsets, center, stage_h);
+        (s, e, offsets[center].0)
+    };
+
+    let active_flip = GRID_FLIP.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|f| flip_is_live_for(f, d, stage_w, stage_h))
+            .cloned()
+    });
+    let flip_map: HashMap<usize, FlipEntry> = active_flip
+        .as_ref()
+        .map(|f| f.entries.iter().copied().map(|e| (e.page_idx, e)).collect())
+        .unwrap_or_default();
+
+    // Draw leaving/passing pages behind staying pages so FLIP transitions layer cleanly.
+    let mut draw_order: Vec<usize> = (start..end).collect();
+    if let Some(fl) = active_flip.as_ref() {
+        for entry in &fl.entries {
+            if entry.page_idx < total && !draw_order.contains(&entry.page_idx) {
+                draw_order.push(entry.page_idx);
+            }
+        }
+        draw_order.sort_by_key(|idx| match flip_map.get(idx) {
+            Some(e) if e.leaving => 0u8,
+            Some(e) if e.passing => 1u8,
+            _ => 2u8,
+        });
     }
-    for (idx, &(orig_n, rot)) in d.data.pages.iter().enumerate().take(end).skip(start) {
-        let (width, height) = page_dimensions(d, orig_n, rot, stage_w, stage_h);
-        let (pw, ph) = if whole_page {
-            let w = (stage_w - 2. * STACK_PAD_X).max(240.);
-            (w, w / page_ratio(d, orig_n, rot))
+
+    let mut canvas = el().key("pdf-canvas").size(stack_w, content_h);
+    let doc_id = d.id;
+    let active_page = d.page;
+    let grid_ops = is_grid.then_some(&d.pdf_grid);
+    let drag_state = grid_ops.and_then(|o| o.page_drag.as_ref()).filter(|pd| pd.started);
+    let marquee_state = grid_ops.and_then(|o| o.marquee.as_ref()).filter(|m| m.started);
+
+    // Background drag layer for rubber-band marquee selection on empty grid space.
+    if is_grid && active_flip.is_none() {
+        canvas = canvas.child(
+            el().key("pdf-grid-marquee-bg")
+                .size(stack_w, content_h)
+                .absolute(0.0, 0.0)
+                .on_drag(move |s: &mut State, drag: &mut rune::Drag, tx: &mut Tx| {
+                    let Some(d) = s.doc_mut().filter(|d| d.id == doc_id) else {
+                        return;
+                    };
+                    match drag.phase {
+                        rune::Phase::Down => {
+                            let additive = drag.press_mods.ctrl
+                                || drag.press_mods.cmd
+                                || drag.press_mods.shift;
+                            let base_sel = if additive {
+                                grid_selection_for(d)
+                            } else {
+                                BTreeSet::new()
+                            };
+                            {
+                                let ops = &mut d.pdf_grid;
+                                ops.marquee = Some(MarqueeDrag {
+                                    start: [drag.start_x, drag.start_y],
+                                    curr: [drag.x, drag.y],
+                                    base_sel,
+                                    started: false,
+                                });
+                            }
+                            tx.live_only();
+                        }
+                        rune::Phase::Move => {
+                            let dist = drag.dx.hypot(drag.dy);
+                            if dist < GRID_MARQUEE_THRESHOLD {
+                                tx.live_only();
+                                return;
+                            }
+                            let offsets = page_top_offsets(d, stage_w, stage_h);
+                            let (c, cw, _gw, gl) = grid_geometry(d, stage_w, stage_h);
+                            let sw = stack_width(d);
+                            {
+                                let ops = &mut d.pdf_grid;
+                                if let Some(mq) = ops.marquee.as_mut() {
+                                    mq.started = true;
+                                    mq.curr = [drag.x, drag.y];
+                                    let mut next = mq.base_sel.clone();
+                                    let rect = [mq.start[0], mq.start[1], mq.curr[0], mq.curr[1]];
+                                    next.extend(marquee_hits(
+                                        d, &offsets, c, cw, gl, sw, stage_w, stage_h, rect,
+                                    ));
+                                    d.pdf_grid.selected = next;
+                                    d.pdf_grid.confirm_delete = false;
+                                }
+                            }
+                        }
+                        rune::Phase::Up => {
+                            let was_started = {
+                                let ops = &mut d.pdf_grid;
+                                let mq = ops.marquee.take();
+                                let started = mq.is_some_and(|x| x.started);
+                                if !started && !drag.cancelled() {
+                                    ops.selected.clear();
+                                    ops.selected.insert(d.page);
+                                    ops.anchor = Some(d.page);
+                                    ops.confirm_delete = false;
+                                }
+                                started
+                            };
+                            if !was_started && drag.cancelled() {
+                                tx.live_only();
+                            }
+                        }
+                    }
+                }),
+        );
+    }
+
+    for idx in draw_order {
+        let (orig_n, rot) = d.data.pages[idx];
+        let (pw, ph) = page_dimensions(d, orig_n, rot, stage_w, stage_h);
+        let (row_top, row_h) = offsets[idx];
+        let (left, top) =
+            page_sheet_origin(idx, cols, cell_w, grid_left, stack_w, row_top, row_h, pw, ph);
+        let flip_entry = flip_map.get(&idx).copied();
+        let is_leaving = flip_entry.is_some_and(|e| e.leaving);
+        let is_selected = is_grid
+            && !is_leaving
+            && grid_ops
+                .as_ref()
+                .is_some_and(|o| o.selected.contains(&idx));
+        let is_dragged_source = drag_state
+            .as_ref()
+            .is_some_and(|pd| pd.indices.contains(&idx));
+        let is_active = is_selected || (is_grid && !is_leaving && idx == active_page);
+        let border_color = if is_active {
+            t.accent
+        } else if t.light {
+            color("#0f111a14")
         } else {
-            (width, height)
+            color("#ffffff18")
         };
-        let (slot_h, inset) = if whole_page {
-            (stage_h, (stage_h - height) * 0.5)
-        } else {
-            (height + PAGE_GAP, STACK_PAD_Y)
-        };
-        let scale = page_display_scale(d, orig_n, rot, pw, ph);
+
+        // Only grid transitions need a transform. Scrolling uses stable sheet positions.
         let mut sheet = el()
             .key(format!("pdf-sheet-{idx}-{orig_n}-{rot}"))
             .size(pw, ph)
-            .absolute((stack_w - 2. * STACK_PAD_X - pw) * 0.5, 0.)
-            .animated_changes()
-            .origin(0.5, 0.)
-            .scale(width / pw)
-            .scale_motion(ease(0.18))
-            .offset(0., inset)
-            .offset_motion(ease(0.18))
+            .absolute(left, top)
             .radius(4.0)
             .clip_rounded(4.0)
             .fill(color("#ffffff"))
-            .shadow(6., 22., t.paper_shadow)
-            .border(
-                1.0,
-                if t.light {
-                    color("#0f111a14")
-                } else {
-                    color("#ffffff14")
-                },
+            .border(1.0, if is_active { t.accent } else { border_color });
+        if cols < 8 {
+            sheet = sheet.shadow(
+                if is_grid { 2.0 } else { 6.0 },
+                if is_grid { 8.0 } else { 22.0 },
+                t.paper_shadow,
             );
+        }
 
-        // Layer 1: Rendered high-DPI PDF page raster
+        if let (Some(fl), Some(fe)) = (active_flip.as_ref(), flip_entry) {
+            let (off, sc) = if fl.armed {
+                (fe.from_offset, fe.from_scale)
+            } else {
+                (fe.to_offset, fe.to_scale)
+            };
+            let sp = if fe.leaving { EXIT_SPRING } else { MOVE_SPRING };
+            sheet = sheet
+                .origin(0.0, 0.0)
+                .offset(off[0], off[1])
+                .scale(sc)
+                .animated_changes()
+                .offset_motion(sp)
+                .scale_motion(sp);
+        }
+
+        // Layer 1: Rendered PDF page raster. In 4/8/16-up overview grids prefer the
+        // consistent thumbnail cache so cards never pop between sharp LRU evictions and previews.
+        let raster_px = if cols >= 4 {
+            d.thumbs
+                .get(&(orig_n, rot))
+                .map(|(px, _, _)| px)
+                .or_else(|| d.pdf_page_renders.get(&(orig_n, rot)).map(|(px, _)| px))
+        } else {
+            d.pdf_page_renders
+                .get(&(orig_n, rot))
+                .map(|(px, _)| px)
+                .or_else(|| d.thumbs.get(&(orig_n, rot)).map(|(px, _, _)| px))
+        };
         if let Some(px) = &d.pdf_scan {
             sheet = sheet.child(scan_layer(px, rot, pw, ph));
-        } else if let Some((px, _)) = d.pdf_page_renders.get(&(orig_n, rot)) {
+        } else if let Some(px) = raster_px {
             sheet = sheet.child(
-                el().w_full()
+                el().key(format!("pdf-img-{idx}"))
+                    .w_full()
                     .h_full()
                     .pixels_fit(px, SurfaceFit::Fit)
-                    .absolute(0.0, 0.0),
-            );
-        } else if let Some((tpx, _, _)) = d.thumbs.get(&(orig_n, rot)) {
-            sheet = sheet.child(
-                el().w_full()
-                    .h_full()
-                    .pixels_fit(tpx, SurfaceFit::Fit)
                     .absolute(0.0, 0.0),
             );
         } else {
@@ -1816,28 +3279,30 @@ fn read_stage(
                     .w_full()
                     .h_full()
                     .center()
-                    .child(t.mono(format!("Page {}", idx + 1), 13.0, 500.0, color("#888888")))
+                    .child(t.mono(
+                        if is_grid {
+                            format!("{}", idx + 1)
+                        } else {
+                            format!("Page {}", idx + 1)
+                        },
+                        if is_grid {
+                            (ph * 0.1).clamp(10.0, 16.0)
+                        } else {
+                            13.0
+                        },
+                        500.0,
+                        color("#888888"),
+                    ))
                     .absolute(0.0, 0.0),
             );
         }
 
         #[cfg(target_os = "linux")]
-        if rot == 0 {
-            // Tile keys use the final viewport resolution. Map their positions
-            // back into the sheet's unscaled coordinates on high-DPI displays.
-            if width < pw {
-                let detail = el()
-                    .size(width, height)
-                    .absolute(0., 0.)
-                    .origin(0., 0.)
-                    .scale(pw / width)
-                    .instant_changes();
-                sheet = sheet.child(d.tiles.draw(detail, orig_n, width, height, d.pdf_scale));
-            } else {
-                sheet = d.tiles.draw(sheet, orig_n, pw, ph, d.pdf_scale);
-            }
+        if !is_grid && !is_leaving && rot == 0 {
+            sheet = d.tiles.draw(sheet, orig_n, pw, ph, d.pdf_scale);
         }
-        // Search hits are in page order. Only build highlights for mounted pages.
+
+        // Layer 1.25: Search highlights on mounted pages.
         let start_hit = search_hits.partition_point(|hit| hit.page_idx < idx);
         let page_hits = &search_hits[start_hit..];
         let mut previous = None;
@@ -1848,7 +3313,6 @@ fn read_stage(
         {
             let Some(rect) = hit.rect else { continue };
             let active = start_hit + i == active_hit_idx;
-            // Several matches can share a word. Draw its box just once.
             if !active
                 && (previous == Some(rect)
                     || search_hits
@@ -1864,16 +3328,17 @@ fn read_stage(
                     .size((dr.w * pw + 2.).max(3.), (dr.h * ph).max(3.))
                     .radius(2.)
                     .fill(if active {
-                        color("#ff941963")
+                        color("#3b6eff5c")
                     } else {
-                        color("#ffda004a")
+                        color("#7f9cff3d")
                     })
-                    .border(if active { 1. } else { 0. }, color("#b0540080"))
-                    .absolute((dr.x * pw - 1.).max(0.), dr.y * ph),
+                    .border(if active { 1. } else { 0. }, color("#2452ffaa"))
+                    .absolute((dr.x * pw - 1.).max(0.), dr.y * ph)
+                    .inert(),
             );
         }
-        // Layer 1.5: Cached per-page annotation overlays (at most 2 Els: Multiply + Normal)
-        // plus active live stroke buffer while drawing.
+
+        // Ink and markup sit above the page and below text selection.
         sheet = crate::pdf_annot::ui::render_page_overlays(
             sheet,
             d,
@@ -1883,82 +3348,331 @@ fn read_stage(
             pw,
             ph,
         );
-        // Layer 2: Selectable text layer in Read mode (real cross-line Rune selection_group!)
-        // Raster overscan is wider than the area that can contain a pointer
-        // selection. Avoid shaping invisible text on the outer prefetch pages.
-        let (page_y, page_h) = offsets[idx];
-        if page_y + page_h >= y - stage_h && page_y <= y + offsets[center].1 + stage_h {
-            if let Some(runs) = d.pdf_runs.get(orig_n.saturating_sub(1) as usize) {
-                // Keep a single upright coordinate system for text. Rotate
-                // the group as a unit so selection follows vertical lines too.
-                let (text_w, text_h) = if rot % 2 == 0 { (pw, ph) } else { (ph, pw) };
-                let mut sel_layer = el()
-                    .key(format!("pdf-sel-{orig_n}"))
-                    .size(text_w, text_h)
-                    .selection_group(true)
-                    .on_selection_change(move |s: &mut State, change, tx| {
-                        crate::pdf_annot::ui::on_text_selection_change(s, orig_n, idx, change, tx);
-                    })
-                    .selection_menu(
-                        crate::pdf_annot::ui::build_selection_menu,
-                        crate::pdf_annot::ui::on_selection_menu_pick,
-                    )
-                    .rotate(rot as f32 * std::f32::consts::FRAC_PI_2)
-                    .absolute((pw - text_w) * 0.5, (ph - text_h) * 0.5);
-                let widths = page_run_widths(d.id, orig_n, runs);
-                for (ri, run) in runs.iter().enumerate() {
-                    let rx = run.rect.x * text_w;
-                    let ry = run.rect.y * text_h;
-                    let rw = (run.rect.w * text_w).max(1.);
-                    let rh = (run.rect.h * text_h).max(1.);
-                    // A point size alone can't predict the advance of another
-                    // font. Measure once at one cached size, then fit the PDF line.
-                    let advance = widths[ri];
-                    let fs = if advance > 0. {
-                        16. * rw / advance
-                    } else {
-                        run.size * scale
+
+        if !is_grid && !is_leaving {
+            // Layer 2: Selectable text layer in single-column Read mode only.
+            let scale = page_display_scale(d, orig_n, rot, pw, ph);
+            if row_top + row_h >= center_y - stage_h && row_top <= center_y + row_h + stage_h {
+                if let Some(runs) = d.pdf_runs.get(orig_n.saturating_sub(1) as usize) {
+                    let (text_w, text_h) = if rot % 2 == 0 { (pw, ph) } else { (ph, pw) };
+                    let mut sel_layer = el()
+                        .key(format!("pdf-sel-{orig_n}"))
+                        .size(text_w, text_h)
+                        .selection_group(true)
+                        .on_selection_change(move |s: &mut State, change, tx| {
+                            crate::pdf_annot::ui::on_text_selection_change(
+                                s, orig_n, idx, change, tx,
+                            );
+                        })
+                        .selection_menu(
+                            crate::pdf_annot::ui::build_selection_menu,
+                            crate::pdf_annot::ui::on_selection_menu_pick,
+                        )
+                        .rotate(rot as f32 * std::f32::consts::FRAC_PI_2)
+                        .absolute((pw - text_w) * 0.5, (ph - text_h) * 0.5);
+                    let widths = page_run_widths(d.id, orig_n, runs);
+                    for (ri, run) in runs.iter().enumerate() {
+                        let rx = run.rect.x * text_w;
+                        let ry = run.rect.y * text_h;
+                        let rw = (run.rect.w * text_w).max(1.);
+                        let rh = (run.rect.h * text_h).max(1.);
+                        let advance = widths[ri];
+                        let fs = if advance > 0. {
+                            16. * rw / advance
+                        } else {
+                            run.size * scale
+                        }
+                        .clamp(1., 240.);
+                        sel_layer = sel_layer.child(
+                            el().key(format!("pr-{orig_n}-{ri}"))
+                                .w(rw + 2.)
+                                .h(rh)
+                                .child(
+                                    rune::text(run.text.clone())
+                                        .key(format!("pt-{orig_n}-{ri}"))
+                                        .font(sans(fs, 400.).tracking(0.).lh(rh))
+                                        .color(Color::TRANSPARENT)
+                                        .selectable(true)
+                                        .selection_color(color("#1f4bff42")),
+                                )
+                                .absolute(rx, ry),
+                        );
                     }
-                    .clamp(1., 240.);
-                    sel_layer = sel_layer.child(
-                        el().key(format!("pr-{orig_n}-{ri}"))
-                            .w(rw + 2.)
-                            .h(rh)
-                            .child(
-                                rune::text(run.text.clone())
-                                    .key(format!("pt-{orig_n}-{ri}"))
-                                    .font(sans(fs, 400.).tracking(0.).lh(rh))
-                                    .color(Color::TRANSPARENT)
-                                    .selectable(true)
-                                    .selection_color(color("#1f4bff42")),
-                            )
-                            .absolute(rx, ry),
-                    );
+                    sheet = sheet.child(sel_layer);
                 }
-                sheet = sheet.child(sel_layer);
+            }
+            sheet = crate::pdf_annot::ui::attach_sheet_handlers(sheet, d, idx, orig_n, rot, pw, ph);
+        }
+
+        if is_grid && !is_leaving {
+            if is_dragged_source {
+                sheet = sheet.child(
+                    el().key(format!("pdf-gdim-{idx}"))
+                        .w_full()
+                        .h_full()
+                        .absolute(0.0, 0.0)
+                        .fill(color("#00000048"))
+                        .inert(),
+                );
+            } else if is_selected && grid_ops.as_ref().is_some_and(|o| o.selected.len() > 1) {
+                sheet = sheet.child(
+                    el().key(format!("pdf-gtint-{idx}"))
+                        .w_full()
+                        .h_full()
+                        .absolute(0.0, 0.0)
+                        .fill(Color { a: 0.10, ..t.accent })
+                        .inert(),
+                );
             }
         }
-        sheet = crate::pdf_annot::ui::attach_sheet_handlers(sheet, d, idx, orig_n, rot, pw, ph);
 
-        stack = stack.child(
-            el().key(format!("pdf-slot-{idx}"))
-                .size(stack_w - 2. * STACK_PAD_X, slot_h)
-                .clip_rounded(0.)
-                .child(sheet),
+        canvas = canvas.child(sheet);
+
+        if is_grid && !is_leaving {
+            // Unclipped outer selection ring (matches Darkline's grid_marks).
+            if is_active {
+                let mut ring = el()
+                    .key(format!("pdf-gfocus-{idx}"))
+                    .size(pw + 7.0, ph + 7.0)
+                    .absolute(left - 3.5, top - 3.5)
+                    .radius(7.0)
+                    .border(2.5, t.accent)
+                    .inert();
+                if let (Some(fl), Some(fe)) = (active_flip.as_ref(), flip_entry) {
+                    let (off, sc) = if fl.armed {
+                        (fe.from_offset, fe.from_scale)
+                    } else {
+                        (fe.to_offset, fe.to_scale)
+                    };
+                    ring = ring
+                        .origin(0.0, 0.0)
+                        .offset(off[0], off[1])
+                        .scale(sc)
+                        .animated_changes()
+                        .offset_motion(MOVE_SPRING)
+                        .scale_motion(MOVE_SPRING);
+                }
+                canvas = canvas.child(ring);
+            }
+
+            // Page number label centered under the sheet (follows flip bottom-center).
+            let mut label = el()
+                .key(format!("pdf-glabel-{idx}"))
+                .size(pw + 12.0, GRID_LABEL_H)
+                .center()
+                .absolute(left - 6.0, top + ph + GRID_LABEL_GAP)
+                .inert()
+                .child(t.label(
+                    format!("{}", idx + 1),
+                    11.5,
+                    if is_active { 600.0 } else { 500.0 },
+                    if is_active { t.ink } else { t.soft },
+                ));
+            if let (Some(fl), Some(fe)) = (active_flip.as_ref(), flip_entry) {
+                let ([ox, oy], sc) = if fl.armed {
+                    (fe.from_offset, fe.from_scale)
+                } else {
+                    (fe.to_offset, fe.to_scale)
+                };
+                let lx = ox + (sc - 1.0) * (pw * 0.5);
+                let ly = oy + (sc - 1.0) * ph;
+                label = label
+                    .offset(lx, ly)
+                    .animated_changes()
+                    .offset_motion(MOVE_SPRING);
+            }
+            canvas = canvas.child(label);
+
+            // Full-cell interactive hit target covering the sheet, cell margins, AND label:
+            // - Plain click: select page
+            // - Ctrl/Cmd+Click: toggle page in multi-selection
+            // - Shift+Click: select contiguous range
+            // - Double-click: zoom into reading that page
+            // - Drag (>= 8px): rearrange single page or full multi-selected block
+            if active_flip.is_none() {
+                let col = idx % cols;
+                let cell_left = grid_left + col as f32 * (cell_w + GRID_GAP);
+                canvas = canvas.child(
+                    el().key(format!("pdf-ghit-{idx}"))
+                        .size(cell_w, row_h + GRID_LABEL_GAP + GRID_LABEL_H)
+                        .absolute(cell_left, row_top)
+                        .cursor(if drag_state.is_some() {
+                            Cursor::Grabbing
+                        } else {
+                            Cursor::Pointer
+                        })
+                        .focusable(true)
+                        .role("button")
+                        .label(format!("Page {}", idx + 1))
+                        .on_drag(move |s: &mut State, drag: &mut rune::Drag, tx: &mut Tx| {
+                            let Some(d) = s.doc_mut().filter(|d| d.id == doc_id) else {
+                                return;
+                            };
+                            let total_pages = d.data.pages.len();
+                            match drag.phase {
+                                rune::Phase::Down => {
+                                    tx.live_only();
+                                }
+                                rune::Phase::Move => {
+                                    let dist = drag.dx.hypot(drag.dy);
+                                    if dist < GRID_DRAG_THRESHOLD {
+                                        tx.live_only();
+                                        return;
+                                    }
+                                    let offsets = page_top_offsets(d, stage_w, stage_h);
+                                    let (c, cw, _gw, gl) = grid_geometry(d, stage_w, stage_h);
+                                    let cx = cell_left + drag.x;
+                                    let cy = row_top + drag.y;
+                                    let next_slot = compute_drop_slot(&offsets, c, cw, gl, cx, cy);
+                                    let mut changed = false;
+                                    {
+                                        let ops = &mut d.pdf_grid;
+                                        if ops.page_drag.is_none() {
+                                            if !ops.selected.contains(&idx) {
+                                                ops.selected.clear();
+                                                ops.selected.insert(idx);
+                                                ops.anchor = Some(idx);
+                                            }
+                                            ops.selected.retain(|&i| i < total_pages);
+                                            let indices: Vec<usize> =
+                                                ops.selected.iter().copied().collect();
+                                            ops.confirm_delete = false;
+                                            ops.page_drag = Some(PageDrag {
+                                                indices,
+                                                curr_x: cx,
+                                                curr_y: cy,
+                                                drop_slot: next_slot,
+                                                started: true,
+                                            });
+                                            changed = true;
+                                        } else if let Some(pd) = ops.page_drag.as_mut() {
+                                            if pd.drop_slot != next_slot
+                                                || (pd.curr_x - cx).abs() > 3.0
+                                                || (pd.curr_y - cy).abs() > 3.0
+                                            {
+                                                pd.drop_slot = next_slot;
+                                                pd.curr_x = cx;
+                                                pd.curr_y = cy;
+                                                changed = true;
+                                            }
+                                        }
+                                    }
+                                    if !changed {
+                                        tx.live_only();
+                                    }
+                                }
+                                rune::Phase::Up => {
+                                    let taken_drag = d.pdf_grid.page_drag.take();
+                                    if drag.cancelled() {
+                                        return;
+                                    }
+                                    if let Some(pd) = taken_drag.filter(|pd| pd.started) {
+                                        let sel: BTreeSet<usize> =
+                                            pd.indices.into_iter().collect();
+                                        if let Some((next_pages, next_sel)) =
+                                            reorder_pages(&d.data.pages, &sel, pd.drop_slot)
+                                        {
+                                            let focus = *next_sel.iter().next().unwrap_or(&0);
+                                            apply_page_mutation(
+                                                s,
+                                                doc_id,
+                                                next_pages,
+                                                next_sel,
+                                                focus,
+                                            );
+                                        }
+                                        return;
+                                    }
+                                    let mods = drag.press_mods;
+                                    let mod_toggle = mods.ctrl || mods.cmd;
+                                    if drag.clicks >= 2 && !mod_toggle && !mods.shift {
+                                        exit_grid_to_page(s, Some(idx), true, tx);
+                                        return;
+                                    }
+                                    {
+                                        let ops = &mut d.pdf_grid;
+                                        ops.confirm_delete = false;
+                                        if mod_toggle {
+                                            if ops.selected.contains(&idx) {
+                                                if ops.selected.len() > 1 {
+                                                    ops.selected.remove(&idx);
+                                                }
+                                            } else {
+                                                ops.selected.insert(idx);
+                                            }
+                                            ops.anchor = Some(idx);
+                                        } else if mods.shift {
+                                            let anchor =
+                                                ops.anchor.unwrap_or(active_page).min(total_pages - 1);
+                                            let lo = anchor.min(idx);
+                                            let hi = anchor.max(idx);
+                                            ops.selected = (lo..=hi).collect();
+                                        } else {
+                                            ops.selected.clear();
+                                            ops.selected.insert(idx);
+                                            ops.anchor = Some(idx);
+                                        }
+                                    }
+                                    d.page = idx;
+                                    d.pdf_anchor_page = idx;
+                                    d.pdf_anchor_frac = 0.0;
+                                    d.pdf_page_input = TextEdit::new((idx + 1).to_string());
+                                }
+                            }
+                        }),
+                );
+            }
+        }
+    }
+
+    if let Some(pd) = drag_state {
+        if let Some([bx, by, bw, bh]) =
+            drop_bar_geometry(&offsets, cols, cell_w, grid_left, pd.drop_slot)
+        {
+            canvas = canvas.child(
+                el().key("pdf-grid-drop-bar")
+                    .size(bw, bh)
+                    .absolute(bx, by)
+                    .radius(2.0)
+                    .fill(t.accent)
+                    .inert(),
+            );
+        }
+        let n = pd.indices.len();
+        let pill_label = if n == 1 {
+            format!("Move page {}", pd.indices[0] + 1)
+        } else {
+            format!("Move {n} pages")
+        };
+        canvas = canvas.child(
+            row()
+                .key("pdf-grid-drag-pill")
+                .absolute(pd.curr_x + 14.0, (pd.curr_y - 16.0).max(4.0))
+                .h(28.0)
+                .px(10.0)
+                .center()
+                .radius(8.0)
+                .fill(t.accent)
+                .shadow(4.0, 14.0, color("#00000045"))
+                .inert()
+                .child(t.label(pill_label, 12.0, 600.0, t.action_ink)),
         );
     }
-    if end < offsets.len() {
-        let (top, h) = offsets[offsets.len() - 1];
-        let after = if whole_page {
-            (offsets.len() - end) as f32 * stage_h
-        } else {
-            top + h - offsets[end].0 + PAGE_GAP
-        };
-        stack = stack.child(el().key("pdf-spacer-bottom").h(after.max(0.)));
-    }
 
-    if !whole_page {
-        stack = stack.child(el().h(STACK_PAD_Y));
+    if let Some(mq) = marquee_state {
+        let x0 = mq.start[0].min(mq.curr[0]);
+        let y0 = mq.start[1].min(mq.curr[1]);
+        let mw = (mq.curr[0] - mq.start[0]).abs().max(2.0);
+        let mh = (mq.curr[1] - mq.start[1]).abs().max(2.0);
+        canvas = canvas.child(
+            el().key("pdf-grid-marquee")
+                .size(mw, mh)
+                .absolute(x0, y0)
+                .radius(3.0)
+                .fill(Color { a: 0.14, ..t.accent })
+                .border(1.5, t.accent)
+                .inert(),
+        );
     }
 
     col()
@@ -1972,11 +3686,14 @@ fn read_stage(
             if !(e.mods.ctrl || e.mods.cmd) {
                 return false;
             }
-            zoom_at(s, (e.dy / 240.).clamp(-0.35, 0.35).exp(), e.x, e.y, tx);
+            if !e.cancelled && !e.momentum {
+                let factor = (e.dy / 240.).clamp(-0.35, 0.35).exp();
+                zoom_at(s, factor, Some([e.x, e.y]), e.precise && !e.notch, tx);
+            }
             true
         })
         .on_magnify(|s: &mut State, e: rune::MagnifyEvent, tx| {
-            zoom_at(s, 1. + e.delta, e.x, e.y, tx);
+            zoom_at(s, 1. + e.delta, Some([e.x, e.y]), true, tx);
             true
         })
         .on_scroll_offset_state(move |s: &mut State, pos: ScrollPos, tx: &mut Tx| {
@@ -1989,17 +3706,15 @@ fn read_stage(
                     tx.live_only();
                     return;
                 }
-                // Apply any pending jump from Pages grid / Reset / Find once Read mounts.
                 let offsets = page_top_offsets(d, stage_w, stage_h);
                 if let Some(target_idx) = d.pdf_pending_scroll.take() {
                     let pending_rect = take_pending_find_rect(d.id, target_idx);
                     let idx = target_idx.min(d.data.pages.len().saturating_sub(1));
                     let rot = d.data.pages.get(idx).map(|p| p.1).unwrap_or(0);
-                    let viewport_h = stage_h;
                     let y = offsets
                         .get(idx)
                         .map(|&(top, h)| {
-                            find_scroll_y(top, h, pending_rect, rot, viewport_h, d.pdf_fit_mode)
+                            find_scroll_y(top, h, pending_rect, rot, stage_h, d.pdf_fit_mode)
                         })
                         .unwrap_or(0.0);
                     let frac = pending_rect
@@ -2018,9 +3733,6 @@ fn read_stage(
                     tx.scroll_to_instant(&format!("pdf-read-scroll-{}", d.id), x, y);
                     return;
                 }
-                // Rune reports the previous pixel offset against the new viewport
-                // before on_layout_tx. Don't treat this as a user scroll and lose
-                // the anchor needed to position the resized document.
                 if d.pdf_resume.is_some() || viewport_changed(d, pos.viewport[0], pos.viewport[1]) {
                     tx.live_only();
                     return;
@@ -2029,43 +3741,65 @@ fn read_stage(
                 let moved = d.pdf_scroll.map(|x| (x / 128.) as i32)
                     != pos.offset.map(|x| (x / 128.) as i32);
                 d.pdf_scroll = pos.offset;
+                if pos.source != rune::ScrollSource::None {
+                    clear_grid_flip(Some(d.id));
+                }
                 let prev = d.page;
-                let anchor_y = pos.offset[1] + STACK_PAD_Y;
-                let index_at = |y: f32| {
-                    if d.pdf_fit_mode == PdfFitMode::Page {
-                        return ((y / stage_h) as usize).min(offsets.len() - 1);
-                    }
-                    offsets
-                        .partition_point(|&(top, h)| top + h + PAGE_GAP * 0.5 < y)
-                        .min(offsets.len() - 1)
-                };
-                d.page = index_at(pos.offset[1] + pos.viewport[1] * 0.5);
-                if d.pdf_fit_mode == PdfFitMode::Page {
-                    let slot = pos.offset[1].max(0.) / stage_h.max(1.);
-                    d.pdf_anchor_page = (slot as usize).min(offsets.len() - 1);
-                    d.pdf_anchor_frac = slot.fract();
-                } else {
-                    d.pdf_anchor_page = index_at(anchor_y);
+                let cols = grid_columns(d);
+                if cols >= 2 {
+                    let prev_anchor = d.pdf_anchor_page;
+                    let anchor_y = pos.offset[1] + STACK_PAD_Y;
+                    let extra = GRID_LABEL_GAP + GRID_LABEL_H + GRID_GAP * 0.5;
+                    let row_first = offsets
+                        .partition_point(|&(top, h)| top + h + extra < anchor_y)
+                        .min(offsets.len() - 1);
+                    d.pdf_anchor_page = (row_first / cols) * cols;
                     let (top, h) = offsets[d.pdf_anchor_page];
                     d.pdf_anchor_frac = ((anchor_y - top) / h.max(1.)).clamp(0., 1.);
-                }
-                if d.page != prev {
-                    d.pdf_page_input = TextEdit::new((d.page + 1).to_string());
-                    Some(d.id)
-                } else {
-                    tx.live_only();
-                    #[cfg(target_os = "linux")]
-                    if moved {
-                        crate::tiles::request(s);
+                    if d.pdf_anchor_page / cols != prev_anchor / cols {
+                        Some(d.id)
+                    } else {
+                        tx.live_only();
+                        None
                     }
-                    None
+                } else {
+                    let anchor_y = pos.offset[1] + STACK_PAD_Y;
+                    let index_at = |y: f32| {
+                        if d.pdf_fit_mode == PdfFitMode::Page {
+                            return ((y / stage_h) as usize).min(offsets.len() - 1);
+                        }
+                        offsets
+                            .partition_point(|&(top, h)| top + h + PAGE_GAP * 0.5 < y)
+                            .min(offsets.len() - 1)
+                    };
+                    d.page = index_at(pos.offset[1] + pos.viewport[1] * 0.5);
+                    if d.pdf_fit_mode == PdfFitMode::Page {
+                        let slot = pos.offset[1].max(0.) / stage_h.max(1.);
+                        d.pdf_anchor_page = (slot as usize).min(offsets.len() - 1);
+                        d.pdf_anchor_frac = slot.fract();
+                    } else {
+                        d.pdf_anchor_page = index_at(anchor_y);
+                        let (top, h) = offsets[d.pdf_anchor_page];
+                        d.pdf_anchor_frac = ((anchor_y - top) / h.max(1.)).clamp(0., 1.);
+                    }
+                    if d.page != prev {
+                        d.pdf_page_input = TextEdit::new((d.page + 1).to_string());
+                        Some(d.id)
+                    } else {
+                        tx.live_only();
+                        #[cfg(target_os = "linux")]
+                        if moved {
+                            crate::tiles::request(s);
+                        }
+                        None
+                    }
                 }
             };
             if let Some(id) = changed_id {
                 s.schedule_pdf_pages(id, stage_w);
             }
         })
-        .child(stack)
+        .child(canvas)
         .scroll_bars_xy_styled(
             ScrollBarStyle::native(t.edge, t.soft).always_visible(),
             ScrollBarStyle::native(t.edge, t.soft).horizontal(),
@@ -2362,5 +4096,366 @@ mod fit_tests {
             assert!(win_start <= start);
             assert!(win_end >= (start + 9).min(100));
         }
+    }
+
+    #[test]
+    fn zoom_crosses_fit_page_in_both_directions_without_losing_focus() {
+        for (w, h, rot) in [(1800., 840., 0), (3440., 960., 0), (760., 1100., 1)] {
+            let mut s = State::new();
+            let mut d = State::make_doc(31, None, "notes".into(), Kind::Pdf);
+            d.data.pages = (1..=16).map(|n| (n, rot)).collect();
+            d.pdf_last_stage_w = w;
+            d.pdf_height = h;
+            d.page = 6;
+            s.docs.push(d);
+            s.active = Some(0);
+            let mut tx = Tx::default();
+            fit(&mut s, PdfFitMode::Page, &mut tx);
+            let width = |s: &State| page_dimensions(s.doc().unwrap(), 7, rot, w, h).0;
+            let fit_width = width(&s);
+            zoom(&mut s, 1.2, &mut tx);
+            assert_eq!(grid_columns(s.doc().unwrap()), 1);
+            assert!(width(&s) > fit_width);
+            zoom(&mut s, 0.7, &mut tx);
+            assert_eq!(s.doc().unwrap().pdf_fit_mode, PdfFitMode::Page);
+            assert_eq!(s.doc().unwrap().pdf_scroll, [0., 6. * h]);
+            for cols in [2, 4, 8, 16] {
+                let previous = width(&s);
+                zoom(&mut s, 0.8, &mut tx);
+                assert_eq!(grid_columns(s.doc().unwrap()), cols);
+                assert!(width(&s) < previous);
+                assert_eq!(s.doc().unwrap().page, 6);
+            }
+            for cols in [8, 4, 2, 1] {
+                let previous = width(&s);
+                zoom(&mut s, 1.2, &mut tx);
+                assert_eq!(grid_columns(s.doc().unwrap()), cols);
+                assert!(width(&s) > previous);
+            }
+            assert_eq!(s.doc().unwrap().pdf_fit_mode, PdfFitMode::Page);
+            assert_eq!(s.doc().unwrap().page, 6);
+        }
+    }
+
+    #[test]
+    fn reading_zoom_and_grid_are_stable_across_resize() {
+        let mut s = State::new();
+        let mut d = State::make_doc(32, None, "notes".into(), Kind::Pdf);
+        d.data.pages = (1..=40).map(|n| (n, 0)).collect();
+        d.pdf_ratios = vec![0.7; 40];
+        d.pdf_ratios[39] = 2.;
+        d.pdf_last_stage_w = 1800.;
+        d.pdf_height = 840.;
+        s.docs.push(d);
+        s.active = Some(0);
+        let mut tx = Tx::default();
+        for z in [0.35, 1., 1.08] {
+            fit(&mut s, PdfFitMode::Custom(z), &mut tx);
+            assert_eq!(grid_columns(s.doc().unwrap()), 1);
+            toggle_grid(&mut s, &mut tx);
+            for w in [600., 3400.] {
+                let d = s.doc_mut().unwrap();
+                d.pdf_last_stage_w = w;
+                let (cols, cell, _, _) = grid_geometry(d, w, 840.);
+                assert_eq!(cols, 4);
+                assert!(page_dimensions(d, 40, 0, w, 840.).0 <= cell);
+            }
+            toggle_grid(&mut s, &mut tx);
+            assert_eq!(s.doc().unwrap().pdf_fit_mode, PdfFitMode::Custom(z));
+        }
+    }
+
+    #[test]
+    fn pinch_steps_accumulate_small_events_but_ignore_inertia_and_reversals() {
+        let mut pinch = PinchStep::default();
+        for i in 0..7 {
+            assert!(!pinch.ready(12. + i as f64 * 0.01, 1.02));
+        }
+        assert!(pinch.ready(12.07, 1.02));
+        assert!(!pinch.ready(12.08, 1.4));
+        assert!(!pinch.ready(12.3, 1.1));
+        assert!(!pinch.ready(12.31, 0.9));
+        assert!(pinch.ready(12.32, 0.9));
+        assert!(!pinch.ready(13., 0.9));
+        assert!(!pinch.ready(14., 0.9));
+    }
+
+    #[test]
+    fn continuous_zoom_stops_at_fit_and_small_deltas_cannot_open_the_grid() {
+        let mut s = State::empty();
+        let mut d = State::make_doc(1, None, "book".into(), Kind::Pdf);
+        d.data.pages = (1..=9).map(|n| (n, 0)).collect();
+        d.pdf_last_stage_w = 1800.;
+        d.pdf_height = 796.;
+        d.pdf_fit_mode = PdfFitMode::Custom(0.75);
+        s.docs.push(d);
+        s.active = Some(0);
+        let mut tx = Tx::default();
+        for factor in [0.95, 0.98, 0.97, 0.98, 1.] {
+            zoom_at(&mut s, factor, Some([900., 398.]), true, &mut tx);
+            assert_eq!(s.doc().unwrap().pdf_fit_mode, PdfFitMode::Page);
+        }
+        zoom_at(&mut s, 1.02, Some([900., 398.]), true, &mut tx);
+        let d = s.doc().unwrap();
+        assert_eq!(grid_columns(d), 1);
+        assert!(matches!(d.pdf_fit_mode, PdfFitMode::Custom(_)));
+    }
+
+    #[test]
+    fn grid_columns_follow_document_size_and_explicit_mode() {
+        let mut d = State::make_doc(1, None, "notes".into(), Kind::Pdf);
+        d.data.pages = (1..=9).map(|n| (n, 0)).collect();
+        d.pdf_ratios = vec![8.5 / 11.0; 9];
+
+        // Fit modes always stay single-column.
+        d.pdf_fit_mode = PdfFitMode::Width;
+        assert_eq!(grid_columns(&d), 1);
+        d.pdf_fit_mode = PdfFitMode::Page;
+        assert_eq!(grid_columns(&d), 1);
+
+        // Single-page PDFs never enter multi-column grid.
+        let mut single = State::make_doc(2, None, "one".into(), Kind::Pdf);
+        single.data.pages = vec![(1, 0)];
+        single.pdf_ratios = vec![8.5 / 11.0];
+        single.pdf_fit_mode = PdfFitMode::Grid(4);
+        assert_eq!(grid_columns(&single), 1);
+
+        // 9-page PDF follows Darkline ladder [1, 2, 4, 8] (never wasteful 16-up).
+        for expected in [2, 4, 8] {
+            d.pdf_fit_mode = PdfFitMode::Grid(expected);
+            assert_eq!(grid_columns(&d), expected);
+        }
+        // Preview resolution scales down cleanly for overview cards.
+        d.pdf_scale = 1.0;
+        let pw8 = preview_edge(&d, (1, 0), 1920., 1080.);
+        assert!(pw8 <= pdf::PREVIEW_EDGE && pw8 >= 128);
+        assert!(pw8 <= 256, "expected tiny 8-up preview, got {pw8}");
+
+        // 24-page PDF supports 16-up too.
+        d.data.pages = (1..=24).map(|n| (n, 0)).collect();
+        d.pdf_ratios = vec![8.5 / 11.0; 24];
+        d.pdf_fit_mode = PdfFitMode::Grid(16);
+        assert_eq!(grid_columns(&d), 16);
+        assert!(preview_edge(&d, (1, 0), 1920., 1080.) <= 128);
+    }
+
+    #[test]
+    fn grid_offsets_share_monotonic_row_tops_and_toggle_restores_back() {
+        let mut s = State::new();
+        let mut d = State::make_doc(1, None, "notes".into(), Kind::Pdf);
+        d.data.pages = (1..=9).map(|n| (n, 0)).collect();
+        d.pdf_ratios = vec![8.5 / 11.0; 9];
+        d.pdf_fit_mode = PdfFitMode::Page;
+        d.pdf_last_stage_w = 1920.0;
+        d.pdf_height = 1080.0;
+        d.page = 5;
+        d.pdf_scroll = [0.0, 5400.0];
+        s.docs.push(d);
+        s.active = Some(0);
+
+        let mut tx = Tx::default();
+        toggle_grid(&mut s, &mut tx);
+        let d = s.doc().unwrap();
+        let cols = grid_columns(d);
+        assert_eq!(cols, 4);
+        assert!(stack_width(d) <= 1920.0 + 0.5, "grid must fill viewport with no horizontal overflow");
+        let offsets = page_top_offsets(d, 1920., 1080.);
+        assert_eq!(offsets.len(), 9);
+        assert_eq!(offsets[0].0, offsets[3].0);
+        assert!(offsets[4].0 > offsets[0].0 + offsets[0].1);
+        assert!(offsets[8].0 > offsets[4].0 + offsets[4].1);
+        assert_eq!(d.page, 5);
+
+        let order = render_order(d, 1920.);
+        assert!(order.contains(&8));
+
+        // Toggling grid again restores saved Fit Page mode and scroll offset for page 5.
+        toggle_grid(&mut s, &mut tx);
+        let d = s.doc().unwrap();
+        assert_eq!(d.pdf_fit_mode, PdfFitMode::Page);
+        assert_eq!(d.page, 5);
+        assert_eq!(d.pdf_scroll, [0.0, 5400.0]);
+    }
+
+    #[test]
+    fn grid_flip_preserves_exact_screen_rect_on_frame_zero_and_chains_midflight() {
+        let mut s = State::new();
+        let mut d = State::make_doc(1, None, "notes".into(), Kind::Pdf);
+        d.data.pages = (1..=9).map(|n| (n, 0)).collect();
+        d.pdf_ratios = vec![8.5 / 11.0; 9];
+        d.pdf_fit_mode = PdfFitMode::Page;
+        d.pdf_last_stage_w = 1920.0;
+        d.pdf_height = 1080.0;
+        d.page = 5;
+        d.pdf_scroll = [0.0, 5400.0];
+        s.docs.push(d);
+        s.active = Some(0);
+
+        let before = capture_layout_snapshot(s.doc().unwrap(), 1920.0, 1080.0, 0.0);
+        let old_p5 = before.rects[&5];
+
+        // Transition 1-col (page 5 at y=5400) -> 4-up grid.
+        let mut tx = Tx::default();
+        toggle_grid(&mut s, &mut tx);
+
+        let d = s.doc().unwrap();
+        let offsets = page_top_offsets(d, 1920.0, 1080.0);
+        let (cols, cell_w, _, grid_left) = grid_geometry(d, 1920.0, 1080.0);
+        let (pw, ph) = page_dimensions(d, d.data.pages[5].0, d.data.pages[5].1, 1920.0, 1080.0);
+        let (left, top) = page_sheet_origin(
+            5,
+            cols,
+            cell_w,
+            grid_left,
+            stack_width(d),
+            offsets[5].0,
+            offsets[5].1,
+            pw,
+            ph,
+        );
+        let place = [left - d.pdf_scroll[0], top - d.pdf_scroll[1]];
+
+        let fl = GRID_FLIP.with(|slot| slot.borrow().clone()).expect("flip armed");
+        assert!(fl.armed);
+        let entry = fl.entries.iter().find(|e| e.page_idx == 5).expect("page 5 flip");
+        // Frame 0 painted rect must equal page 5's old screen rect to sub-pixel precision.
+        assert!((place[0] + entry.from_offset[0] - old_p5[0]).abs() < 0.05);
+        assert!((place[1] + entry.from_offset[1] - old_p5[1]).abs() < 0.05);
+        assert!((pw * entry.from_scale - old_p5[2]).abs() < 0.05);
+        assert_eq!(entry.to_offset, [0.0, 0.0]);
+        assert_eq!(entry.to_scale, 1.0);
+
+        // Frame 1 poll disarms and starts spring.
+        let mut tx1 = Tx::default();
+        assert!(poll(&mut s, 10.0, &mut tx1));
+        assert!(tx1.asked_motion && !tx1.commit.snaps());
+
+        // Mid-flight sample must lie strictly between `from` and `to`.
+        let mid_snap = capture_layout_snapshot(s.doc().unwrap(), 1920.0, 1080.0, 10.08);
+        let mid_p5 = mid_snap.rects[&5];
+        assert!(mid_p5[2] > pw && mid_p5[2] < old_p5[2]);
+
+        // Clicking a different page in grid and exiting via toggle_grid must keep the clicked page.
+        if let Some(d) = s.doc_mut() {
+            d.page = 2;
+        }
+        let mut tx2 = Tx::default();
+        exit_grid_to_page(&mut s, None, false, &mut tx2);
+        let d = s.doc().unwrap();
+        assert_eq!(d.page, 2);
+        assert_eq!(d.pdf_fit_mode, PdfFitMode::Page);
+    }
+
+    #[test]
+    fn grid_zoom_steps_both_directions_around_pointer() {
+        let mut s = State::new();
+        let mut d = State::make_doc(1, None, "notes".into(), Kind::Pdf);
+        d.data.pages = (1..=9).map(|n| (n, 0)).collect();
+        d.pdf_ratios = vec![8.5 / 11.0; 9];
+        d.pdf_fit_mode = PdfFitMode::Grid(4);
+        d.pdf_last_stage_w = 1920.0;
+        d.pdf_height = 1080.0;
+        let offsets = page_top_offsets(&d, 1920., 1080.);
+        let (cols, cell_w, _, grid_left) = grid_geometry(&d, 1920., 1080.);
+        assert_eq!(cols, 4);
+        let px = grid_left + cell_w + GRID_GAP + cell_w * 0.5;
+        let py = offsets[1].0 + offsets[1].1 * 0.5;
+        d.pdf_scroll = [0.0, 0.0];
+        s.docs.push(d);
+        s.active = Some(0);
+
+        let mut tx = Tx::default();
+        // 4 -> 8 on zoom out
+        zoom_at(&mut s, 0.8, Some([px, py]), false, &mut tx);
+        assert_eq!(grid_columns(s.doc().unwrap()), 8);
+        assert_eq!(s.doc().unwrap().page, 1);
+
+        // 8 -> 4 -> 2 -> 1 on zoom in
+        zoom_at(&mut s, 1.25, Some([px, py]), false, &mut tx);
+        assert_eq!(grid_columns(s.doc().unwrap()), 4);
+        zoom_at(&mut s, 1.25, Some([px, py]), false, &mut tx);
+        assert_eq!(grid_columns(s.doc().unwrap()), 2);
+        zoom_at(&mut s, 1.25, Some([px, py]), false, &mut tx);
+        assert_eq!(grid_columns(s.doc().unwrap()), 1);
+    }
+
+    #[test]
+    fn grid_reorder_moves_single_and_multi_selection_blocks() {
+        let pages: Vec<(u32, u8)> = (1..=6).map(|n| (n, 0)).collect();
+
+        // Single page forward: move page 2 (idx 1) before idx 5 (after page 5).
+        let sel: BTreeSet<usize> = [1].into_iter().collect();
+        let (out, new_sel) = reorder_pages(&pages, &sel, 5).unwrap();
+        assert_eq!(
+            out.iter().map(|p| p.0).collect::<Vec<_>>(),
+            vec![1, 3, 4, 5, 2, 6]
+        );
+        assert_eq!(new_sel, [4].into_iter().collect());
+
+        // Non-contiguous multi-select block: move pages 1 and 4 (idx 0, 3) to end.
+        let sel: BTreeSet<usize> = [0, 3].into_iter().collect();
+        let (out, new_sel) = reorder_pages(&pages, &sel, 6).unwrap();
+        assert_eq!(
+            out.iter().map(|p| p.0).collect::<Vec<_>>(),
+            vec![2, 3, 5, 6, 1, 4]
+        );
+        assert_eq!(new_sel, [4, 5].into_iter().collect());
+
+        // No-op drop returns None.
+        assert!(reorder_pages(&pages, &sel, 0).is_some());
+        assert!(reorder_pages(&pages, &[0].into_iter().collect(), 1).is_none());
+    }
+
+    #[test]
+    fn grid_delete_requires_confirmation_keeps_one_page_and_undoes() {
+        let mut s = State::new();
+        let mut d = State::make_doc(77, None, "notes".into(), Kind::Pdf);
+        d.data.pages = (1..=5).map(|n| (n, 0)).collect();
+        d.pdf_ratios = vec![8.5 / 11.0; 5];
+        d.pdf_fit_mode = PdfFitMode::Grid(4);
+        d.pdf_last_stage_w = 1920.0;
+        d.pdf_height = 1080.0;
+        s.docs.push(d);
+        s.active = Some(0);
+
+        // Selecting all 5 pages refuses deletion.
+        {
+            let ops = &mut s.doc_mut().unwrap().pdf_grid;
+            ops.selected = (0..5).collect();
+        }
+        confirm_or_delete_selected(&mut s, 77, true);
+        assert_eq!(s.doc().unwrap().data.pages.len(), 5);
+        assert!(s.message.contains("Can't delete"));
+
+        // Selecting 2 pages: first call arms confirmation without deleting.
+        {
+            let ops = &mut s.doc_mut().unwrap().pdf_grid;
+            ops.selected = [1, 3].into_iter().collect();
+        }
+        confirm_or_delete_selected(&mut s, 77, false);
+        assert_eq!(s.doc().unwrap().data.pages.len(), 5);
+        assert!(s.doc().unwrap().pdf_grid.confirm_delete);
+
+        // Second call confirms deletion.
+        confirm_or_delete_selected(&mut s, 77, false);
+        assert_eq!(
+            s.doc().unwrap().data.pages.iter().map(|p| p.0).collect::<Vec<_>>(),
+            vec![1, 3, 5]
+        );
+        assert!(s.doc().unwrap().pdf_pages_dirty);
+
+        // Undo restores all 5 pages and clears dirty; redo reapplies deletion and marks dirty again.
+        restore_grid_pages(&mut s, 77, false);
+        assert_eq!(s.doc().unwrap().data.pages.len(), 5);
+        assert!(!s.doc().unwrap().pdf_pages_dirty);
+        s.doc_mut().unwrap().pdf_anchor_page = 4;
+        restore_grid_pages(&mut s, 77, true);
+        assert_eq!(
+            s.doc().unwrap().data.pages.iter().map(|p| p.0).collect::<Vec<_>>(),
+            vec![1, 3, 5]
+        );
+        assert!(s.doc().unwrap().pdf_pages_dirty);
+        assert_eq!(s.doc().unwrap().pdf_anchor_page, 2);
+        s.doc_mut().unwrap().pdf_grid.clear_history();
     }
 }

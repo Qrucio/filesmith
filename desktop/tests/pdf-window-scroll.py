@@ -102,6 +102,91 @@ def exercise(app, zoom, scale, annotated):
     print(f"{zoom=}, {scale=}, {annotated=}: {samples} samples passed", flush=True)
 
 
+def exercise_grid(annotated):
+    """Watch all four columns during a fast scroll in each direction."""
+    subprocess.run(["xdotool", "mousemove", "20", "400"], check=True)
+    time.sleep(0.5)
+    samples = 0
+    for button in (5, 4):
+        motion = set()
+        with subprocess.Popen(["xdotool", "click", "--repeat", "26", "--delay", "45",
+                               str(button)]) as wheel:
+            end = time.monotonic() + 1.9
+            while time.monotonic() < end:
+                im = ImageGrab.grab(bbox=(0, 0, 1800, 840), xdisplay=os.environ["DISPLAY"])
+                samples += 1
+                coverage = []
+                for center in (230, 677, 1124, 1571):
+                    # On the letter fixture the green rail is 42px left of the ink.
+                    strip = im.crop((center - 42, 55, center - 41, 835)).tobytes()
+                    motion.add(strip)
+                    coverage.append(sum(g > 130 and r < 100 for r, g in zip(strip[::3], strip[1::3])))
+                    if annotated:
+                        ink = im.crop((center, 55, center + 1, 835)).tobytes()
+                        coverage.append(sum(r > 130 and g < 100 for r, g in zip(ink[::3], ink[1::3])))
+                # Three gutters and rounded stroke ends can fall within the sample.
+                if min(coverage) < 620:
+                    im.save("pdf-grid-failure.png")
+                    raise AssertionError(f"grid sample {samples}, rail/ink coverage {coverage}")
+                time.sleep(0.005)
+            assert wheel.wait() == 0
+        if len(motion) < 8:
+            raise AssertionError("Too little movement to test grid scrolling")
+    print(f"Grid {annotated=}: {samples} samples passed", flush=True)
+
+
+def exercise_zoom(app, annotated):
+    """Widen the window until two sheets could fit, then exercise each zoom control."""
+    window = subprocess.check_output(
+        ["xdotool", "search", "--onlyvisible", "--pid", str(app.pid)], text=True
+    ).splitlines()[-1]
+
+    def check(label, columns, *command):
+        subprocess.run(["xdotool", *command], check=True)
+        time.sleep(0.6)  # Let the grid animation settle before counting rails.
+        deadline = time.monotonic() + 4
+        while True:
+            im = ImageGrab.grab(bbox=(0, 0, 1800, 840), xdisplay=os.environ["DISPLAY"])
+            # Each sheet has one green rail. Probe several rows to skip page gaps.
+            rows = []
+            for y in (230, 420, 570):
+                row = im.crop((0, y, 1800, y + 1)).tobytes()
+                green = [r < 100 and g > 130 and b < 110
+                         for r, g, b in zip(row[::3], row[1::3], row[2::3])]
+                runs = sum(on and not prev for prev, on in zip([False] + green, green))
+                rows.append((runs, sum(green)))
+            count, pixels = max(rows)
+            if count == columns:
+                return pixels / count
+            if time.monotonic() >= deadline:
+                im.save("pdf-zoom-failure.png")
+                raise AssertionError(f"{label}: expected {columns} columns, saw {rows}")
+            time.sleep(0.1)
+
+    check("resize at 108%", 1, "windowsize", window, "1800", "840",
+          "windowfocus", window, "mousemove", "900", "400", "key", "Home")
+    fit = check("fit page button", 1, "mousemove", "935", "22", "click", "1")
+    bigger = check("zoom in from fit", 1, "key", "equal")
+    assert bigger > fit + 4, (fit, bigger)
+    back = check("stop at fit", 1, "key", "minus")
+    assert abs(back - fit) <= 2, (fit, back)
+    two = check("zoom past fit", 2, "key", "minus")
+    assert two < fit - 3, (fit, two)
+    check("zoom out button", 4, "mousemove", "798", "22", "click", "1")
+    check("zoom in button", 2, "mousemove", "882", "22", "click", "1")
+    back = check("wheel to fit", 1, "mousemove", "480", "400", "keydown", "Control_L",
+                 "click", "4", "keyup", "Control_L")
+    assert abs(back - fit) <= 2, (fit, back)
+    check("grid button", 4, "mousemove", "1003", "22", "click", "1")
+    back = check("restore from grid", 1, "click", "1")
+    assert abs(back - fit) <= 2, (fit, back)
+    check("reopen grid", 4, "click", "1")
+    exercise_grid(annotated)
+    check("open page after animation", 1, "mousemove", "680", "200",
+          "click", "--repeat", "2", "--delay", "90", "1")
+    print("Resize, fit, keyboard, wheel, grid button and page activation passed", flush=True)
+
+
 def main(binary):
     version = subprocess.check_output([binary, "--version"], text=True).split()[0]
     assert version in ("filesmith", "filesmith-dev")
@@ -120,6 +205,8 @@ def main(binary):
             with subprocess.Popen([binary], env=env) as app:
                 try:
                     exercise(app, zoom, scale, annotated)
+                    if zoom == 1.08 and scale == 1:
+                        exercise_zoom(app, annotated)
                 finally:
                     app.terminate()
 

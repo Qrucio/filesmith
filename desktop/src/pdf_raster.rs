@@ -2,6 +2,19 @@
 use std::path::Path;
 pub const QUICK_LIMIT: usize = 500;
 
+/// True when the native PDF renderer hides `/Highlight`, `/Underline`, `/StrikeOut`,
+/// and `/Ink` annotations in memory so the interactive annotation layer owns them exclusively.
+pub fn hides_markup() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        native::hides_markup()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Renderers {
     #[cfg(target_os = "linux")]
@@ -29,7 +42,7 @@ impl Renderers {
     pub fn tile(&self, path: &Path, tile: crate::tiles::Tile) -> Option<image::RgbaImage> {
         let cached = self.idle.lock().unwrap().pop();
         let mut doc = cached.or_else(|| native::Document::open(path))?;
-        let result = doc.region(tile.page, tile.bounds(), [tile.width, tile.height]);
+        let result = doc.region(tile.page, tile.bounds(), [tile.width, tile.height], true);
         self.idle.lock().unwrap().push(doc);
         result
     }
@@ -76,6 +89,7 @@ mod native {
 
     unsafe extern "C" {
         fn fs_pdf_init(library: *const c_char) -> i32;
+        fn fs_pdf_has_hide_markup() -> i32;
         fn fs_pdf_open(path: *const c_char) -> *mut c_void;
         fn fs_pdf_count(doc: *mut c_void) -> i32;
         fn fs_pdf_size(doc: *mut c_void, index: i32, w: *mut f64, h: *mut f64) -> i32;
@@ -89,8 +103,23 @@ mod native {
             full_h: i32,
             x: i32,
             y: i32,
+            hide_markup: i32,
             rgba: *mut u8,
         ) -> i32;
+    }
+
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+    fn ensure_init() -> bool {
+        *AVAILABLE.get_or_init(|| {
+            let library = crate::runtime::file("libpoppler-glib.so.8");
+            CString::new(library.as_os_str().as_bytes())
+                .is_ok_and(|name| unsafe { fs_pdf_init(name.as_ptr()) != 0 })
+        })
+    }
+
+    pub fn hides_markup() -> bool {
+        ensure_init() && unsafe { fs_pdf_has_hide_markup() != 0 }
     }
 
     pub struct Document(NonNull<c_void>);
@@ -105,12 +134,7 @@ mod native {
     impl Document {
         pub fn open(path: &Path) -> Option<Self> {
             let path = CString::new(std::path::absolute(path).ok()?.as_os_str().as_bytes()).ok()?;
-            static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            if !AVAILABLE.get_or_init(|| {
-                let library = crate::runtime::file("libpoppler-glib.so.8");
-                CString::new(library.as_os_str().as_bytes())
-                    .is_ok_and(|name| unsafe { fs_pdf_init(name.as_ptr()) != 0 })
-            }) {
+            if !ensure_init() {
                 return None;
             }
             NonNull::new(unsafe { fs_pdf_open(path.as_ptr()) }).map(Self)
@@ -157,7 +181,7 @@ mod native {
             if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 6_100_000 {
                 return None;
             }
-            let image = self.region(page, [0, 0, w, h], [w, h])?;
+            let image = self.region(page, [0, 0, w, h], [w, h], !small)?;
             Some(match rotation % 4 {
                 1 => image::imageops::rotate90(&image),
                 2 => image::imageops::rotate180(&image),
@@ -170,6 +194,7 @@ mod native {
             page: u32,
             [x, y, w, h]: [u32; 4],
             [full_w, full_h]: [u32; 2],
+            hide_markup: bool,
         ) -> Option<image::RgbaImage> {
             if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 6_100_000 {
                 return None;
@@ -188,6 +213,7 @@ mod native {
                     full_h as i32,
                     x as i32,
                     y as i32,
+                    i32::from(hide_markup),
                     data.as_mut_ptr(),
                 )
             } == 0

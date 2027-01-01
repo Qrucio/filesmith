@@ -195,6 +195,14 @@ impl SlashState {
                 self.selected = (self.selected.min(count - 1) + count - 1) % count;
                 KeyResult::Handled
             }
+            Key::Home if plain => {
+                self.selected = 0;
+                KeyResult::Handled
+            }
+            Key::End if plain => {
+                self.selected = count - 1;
+                KeyResult::Handled
+            }
             Key::Escape => {
                 self.dismissed_at = Some(slash_byte);
                 KeyResult::Handled
@@ -570,6 +578,30 @@ mod tests {
         let mut te = TextEdit::new("/");
         te.set_caret(1);
         slash.sync(&te, false);
+        assert!(matches!(
+            slash.handle_key(
+                &mut te,
+                false,
+                &rune::KeyEvent {
+                    key: Key::End,
+                    mods: rune::Mods::default()
+                }
+            ),
+            KeyResult::Handled
+        ));
+        assert_eq!(slash.selected, ITEMS.len() - 1);
+        assert!(matches!(
+            slash.handle_key(
+                &mut te,
+                false,
+                &rune::KeyEvent {
+                    key: Key::Home,
+                    mods: rune::Mods::default()
+                }
+            ),
+            KeyResult::Handled
+        ));
+        assert_eq!(slash.selected, 0);
         assert!(matches!(
             slash.handle_key(
                 &mut te,

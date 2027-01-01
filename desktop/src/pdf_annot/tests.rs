@@ -488,27 +488,9 @@ fn real_sample_pdf_save_and_reload_round_trip() {
 }
 
 #[test]
-fn rasterizer_separates_multiply_and_normal_layers_and_avoids_highlighter_beading() {
-    let mut ann = PdfAnnotState::new();
+fn empty_ink_allocates_no_mask_and_highlighter_retracing_preserves_opacity() {
     let page_pt = (612.0, 792.0);
-    // Empty page returns (None, None) -> zero texture allocation.
-    assert_eq!(
-        raster::raster_page_overlays(&[], (200, 260), 0, page_pt, None),
-        (None, None)
-    );
-    ann.add_annotation(
-        0,
-        HIGHLIGHT_COLORS[0].1,
-        HIGHLIGHT_OPACITY,
-        AnnotKind::Markup {
-            kind: MarkupKind::Highlight,
-            rects: Box::new([PdfRect::clamped(0.2, 0.2, 0.6, 0.3)]),
-        },
-        page_pt,
-    );
-    let (mul, norm) = raster::raster_page_overlays(ann.page_annots(0), (200, 260), 0, page_pt, None);
-    assert!(mul.is_some());
-    assert!(norm.is_none());
+    assert!(raster::raster_ink_mask(&[], 4., 0, 200., 260., 1., page_pt).is_none());
 
     // Live highlighter stroke crossing itself must NOT double-darken overlap alpha!
     let mut live = LiveStroke::begin(
@@ -601,23 +583,19 @@ fn stress_many_annotations_stay_fast_compact_and_cache_bounded() {
         t0.elapsed()
     );
 
-    // LRU overlay cache must never exceed MAX_OVERLAY_CACHE_PAGES even when scrolling 50 pages.
+    // LRU stroke-mask cache must never exceed MAX_CACHED_STROKES even across 50 pages.
     let mut cache = ui::OverlayCache::default();
+    let mut queried = 0usize;
     for slot in 0..50 {
-        let _ = cache.ensure(&ann, slot, 0, 400.0, 520.0, 1.0, page_pt);
-    }
-    let mut hits = 0usize;
-    for slot in (50 - MAX_OVERLAY_CACHE_PAGES)..50 {
-        if cache.ensure(&ann, slot, 0, 400.0, 520.0, 1.0, page_pt).0.is_some() {
-            hits += 1;
+        for a in ann.page_annots(slot) {
+            if matches!(a.kind, AnnotKind::Ink { .. }) {
+                assert!(cache.stroke_mask(a, 0, 400.0, 520.0, 1.0, page_pt).is_some());
+                queried += 1;
+            }
         }
     }
-    assert_eq!(hits, MAX_OVERLAY_CACHE_PAGES);
-    assert_eq!(
-        ann.ensure_overlay(0, 0, 400.0, 520.0, 1.0, page_pt).0.is_some(),
-        true
-    );
-
+    assert!(queried > ui::MAX_CACHED_STROKES);
+    assert_eq!(cache.len(), ui::MAX_CACHED_STROKES);
     // Verify full PDF serialization & reload for a 10-page slice with 250 annotations.
     let specs: Vec<_> = (0..10).map(|_| ([0, 0, 612, 792], None, 0)).collect();
     let (_dir, path) = make_test_pdf(&specs);
@@ -755,4 +733,1215 @@ fn floating_toolbar_dock_centers_snapping_hysteresis_and_flick() {
     assert_eq!(orb[0], ui::BAR_THICKNESS * 0.5 + 8.0);
     assert_eq!(orb[1], start[1] + 120.0);
     assert_eq!(ui::nearest_dock_edge(orb, sw, sh, DockEdge::Top), DockEdge::Left);
+}
+
+#[test]
+fn smooth_ink_uses_beziers_in_raster_and_pdf_and_respects_bitmap_limits() {
+    let (ow, oh) = PdfAnnotState::live_stroke_size(1600., 1200., 2.);
+    assert!(ow.max(oh) as f64 <= MAX_LIVE_EDGE);
+    assert!((ow * oh) as f64 <= MAX_LIVE_PIXELS + MAX_LIVE_EDGE);
+
+    // A 3-point L-bend should smooth inside the corner (midpoint between p0/p1 -> p1/p2)
+    // and emit a cubic Bezier `c` operator in the saved PDF appearance stream.
+    let corner_pts = Box::new([
+        NormPoint::new(0.2, 0.2),
+        NormPoint::new(0.8, 0.2),
+        NormPoint::new(0.8, 0.8),
+    ]);
+    let mut ann = PdfAnnotState::new();
+    ann.add_annotation(
+        0,
+        PEN_COLORS[1].1,
+        1.0,
+        AnnotKind::Ink {
+            highlighter: false,
+            width_pt: 4.0,
+            strokes: Box::new([corner_pts.clone()]),
+        },
+        (612.0, 792.0),
+    );
+    let (rect, w, h, buf, capped) =
+        raster::raster_ink_mask(&[corner_pts], 4., 0, 612., 792., 2., (612., 792.)).unwrap();
+    assert!(!capped);
+    assert!(w < 1224 && h < 1584, "mask should cover only the stroke");
+    let alpha = |x: f32, y: f32| {
+        let col = ((x - rect.x) / rect.w * w as f32) as u32;
+        let row = ((y - rect.y) / rect.h * h as f32) as u32;
+        buf[((row * w + col) * 4 + 3) as usize]
+    };
+    // The quadratic midpoint is painted while the original sharp corner stays clear.
+    assert!(alpha(0.725, 0.275) > 200);
+    assert_eq!(alpha(0.8, 0.2), 0);
+
+    // Saved PDF appearance stream emits cubic Bezier `c` operator for >= 3 points.
+    let (_dir, path) = make_test_pdf(&[([0, 0, 612, 792], None, 0)]);
+    pdf_io::save_pdf_with_annotations(&path, &path, &ann.pages, &ann.deleted_source_objs).unwrap();
+    let doc = Document::load(&path).unwrap();
+    let page1 = doc.get_pages()[&1];
+    let annot_oid = doc
+        .get_dictionary(page1)
+        .unwrap()
+        .get(b"Annots")
+        .unwrap()
+        .as_array()
+        .unwrap()[0]
+        .as_reference()
+        .unwrap();
+    let ap_oid = doc
+        .get_dictionary(annot_oid)
+        .unwrap()
+        .get(b"AP")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"N")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let ap_stream = doc.get_object(ap_oid).unwrap().as_stream().unwrap();
+    let text = String::from_utf8_lossy(&ap_stream.content);
+    assert!(text.contains(" c\n"), "expected cubic Bezier `c` op in AP stream, got:\n{text}");
+}
+
+#[test]
+fn metadata_round_trip_and_orphaned_popup_cleanup() {
+    // Verify ISO 32000-1 UTC PDF date formatting on Unix epoch & known leap-year timestamp.
+    let epoch = std::time::UNIX_EPOCH;
+    assert_eq!(pdf_io::format_pdf_date(epoch), "D:19700101000000Z");
+    let ts = epoch + std::time::Duration::from_secs(1_709_164_800); // 2024-02-29 00:00:00 UTC
+    assert_eq!(pdf_io::format_pdf_date(ts), "D:20240229000000Z");
+
+    // Build a 2-page PDF with an existing Highlight + linked /Popup + unrelated /Link on page 1.
+    let (_dir, path) = make_test_pdf(&[([0, 0, 612, 792], None, 0), ([0, 0, 612, 792], None, 0)]);
+    let mut doc = Document::load(&path).unwrap();
+    let page1 = doc.get_pages()[&1];
+    let hl_oid = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Highlight",
+        "Rect" => vec![50.into(), 700.into(), 200.into(), 720.into()],
+        "QuadPoints" => vec![50.into(), 720.into(), 200.into(), 720.into(), 50.into(), 700.into(), 200.into(), 700.into()],
+        "C" => vec![1.0_f32.into(), 0.9_f32.into(), 0.2_f32.into()],
+        "CA" => 0.55_f32,
+        "Contents" => Object::string_literal("Key finding"),
+        "T" => Object::string_literal("Reviewer"),
+        "M" => Object::string_literal("D:20240229000000Z"),
+    });
+    let popup_oid = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Popup",
+        "Rect" => vec![210.into(), 650.into(), 360.into(), 720.into()],
+        "Parent" => hl_oid,
+    });
+    let link_oid = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Link",
+        "Rect" => vec![10.into(), 10.into(), 90.into(), 30.into()],
+    });
+    doc.get_dictionary_mut(page1).unwrap().set(
+        "Annots",
+        vec![
+            Object::Reference(hl_oid),
+            Object::Reference(popup_oid),
+            Object::Reference(link_oid),
+        ],
+    );
+    doc.save(&path).unwrap();
+
+    // Load preserves /Contents, /T, and /M.
+    let loaded = pdf_io::load_annotations(&path).unwrap();
+    let hl = &loaded[&0][0];
+    assert_eq!(hl.contents.as_deref(), Some("Key finding"));
+    assert_eq!(hl.author.as_deref(), Some("Reviewer"));
+    assert_eq!(hl.modified.as_deref(), Some("D:20240229000000Z"));
+
+    // Updating a saved highlight with Unicode note round-trips through UTF-16BE cleanly,
+    // and deletes the orphaned /Popup while preserving /Link.
+    let mut ann = PdfAnnotState::new();
+    ann.set_loaded(loaded);
+    let id = ann.page_annots(0)[0].id;
+    let deleted_src = ann.page_annots(0)[0].source_obj.unwrap();
+    ann.pages.get_mut(&0).unwrap()[0].contents = Some("Café — verified ✓".into());
+    ann.pages.get_mut(&0).unwrap()[0].in_base_raster = false;
+    ann.deleted_source_objs.insert(deleted_src);
+    ann.dirty_base_pages.insert(0);
+
+    pdf_io::save_pdf_with_annotations(&path, &path, &ann.pages, &ann.deleted_source_objs).unwrap();
+    let saved = Document::load(&path).unwrap();
+    let saved_annots = saved
+        .get_dictionary(saved.get_pages()[&1])
+        .unwrap()
+        .get(b"Annots")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(saved_annots.len(), 2, "expected Link + updated Highlight (Popup dropped)");
+    let reloaded = pdf_io::load_annotations(&path).unwrap();
+    assert_eq!(reloaded[&0][0].contents.as_deref(), Some("Café — verified ✓"));
+    assert_eq!(reloaded[&0][0].author.as_deref(), Some("Reviewer"));
+    assert_eq!(id, reloaded[&0][0].id);
+}
+
+#[test]
+fn per_page_stale_invalidation_keeps_unchanged_pages_resident() {
+    use crate::{State, engine::Kind};
+    let (_dir, path) = make_test_pdf(&[([0, 0, 612, 792], None, 0), ([0, 0, 612, 792], None, 0)]);
+    let mut s = State::empty();
+    let mut d = State::make_doc(1, Some(path.clone()), "doc".into(), Kind::Pdf);
+    d.loading = false;
+    d.data.pages = vec![(1, 0), (2, 0)];
+    d.pdf_page_renders.insert((1, 0), (rune::Pixels::new(), 800));
+    d.pdf_page_renders.insert((2, 0), (rune::Pixels::new(), 800));
+
+    let mut ann = PdfAnnotState::new();
+    ann.add_annotation(
+        1, // page 2 only!
+        HIGHLIGHT_COLORS[0].1,
+        HIGHLIGHT_OPACITY,
+        AnnotKind::Markup {
+            kind: MarkupKind::Highlight,
+            rects: Box::new([PdfRect::clamped(0.1, 0.2, 0.4, 0.23)]),
+        },
+        (612.0, 792.0),
+    );
+    d.pdf_annots = Some(ann);
+    s.docs.push(d);
+    s.active = Some(0);
+
+    ui::save_pdf_to_path(&mut s, 1, path, false).unwrap();
+    let d = &s.docs[0];
+    // Both previous renders stay visible (no blur flash!).
+    assert!(d.pdf_page_renders.contains_key(&(1, 0)));
+    assert!(d.pdf_page_renders.contains_key(&(2, 0)));
+    if crate::pdf_raster::hides_markup() {
+        // Native Poppler renderer hides markup in memory, so saving does not need to
+        // mark main reader pages stale at all.
+        assert!(d.pdf_stale_pages.is_empty());
+        assert_eq!(d.pdf_render_gen, 0);
+    } else {
+        // Fallback renderer only marks page 2 stale for background refresh.
+        assert!(!d.pdf_stale_pages.contains(&(1, 0)));
+        assert!(d.pdf_stale_pages.contains(&(2, 0)));
+        assert_eq!(d.pdf_render_gen, 1);
+    }
+}
+
+#[test]
+fn floating_bar_anchors_above_or_below_and_clamps_to_viewport() {
+    let bar = [292.0, 38.0];
+    // Plenty of room above -> sits centered 8px above selection.
+    let [x, y] = ui::floating_bar_pos([300.0, 260.0, 120.0, 18.0], bar, 0.0, 44.0, 1000.0, 700.0, 64.0);
+    assert!((x - 214.0).abs() < 0.01);
+    assert!((y - 214.0).abs() < 0.01);
+
+    // Near top clearance -> flips neatly below selection.
+    let [_, y_below] = ui::floating_bar_pos([300.0, 120.0, 120.0, 18.0], bar, 0.0, 44.0, 1000.0, 700.0, 64.0);
+    assert!((y_below - 146.0).abs() < 0.01);
+
+    // Near left/right edge -> clamped cleanly inside viewport margin.
+    let [x_left, _] = ui::floating_bar_pos([0.0, 300.0, 40.0, 18.0], bar, 168.0, 44.0, 800.0, 700.0, 14.0);
+    assert_eq!(x_left, 178.0);
+    let [x_right, _] = ui::floating_bar_pos([950.0, 300.0, 40.0, 18.0], bar, 168.0, 44.0, 800.0, 700.0, 14.0);
+    assert_eq!(x_right, 168.0 + 800.0 - 292.0 - 10.0);
+}
+
+#[test]
+fn raster_ink_mask_is_tight_white_alpha_and_cache_drops_on_erase() {
+    let page_pt = (612.0, 792.0);
+    let strokes = [Box::new([
+        NormPoint::new(0.2, 0.7),
+        NormPoint::new(0.4, 0.7),
+    ]) as Box<[NormPoint]>];
+    let (rect, mw, mh, rgba, capped) =
+        raster::raster_ink_mask(&strokes, 6.0, 0, 400.0, 520.0, 1.0, page_pt)
+            .expect("expected tight ink mask");
+    assert!(!capped);
+    assert!(rect.w < 0.3 && rect.h < 0.1, "expected tight bbox, got {rect:?}");
+    assert!(mw < 140 && mh < 60, "expected compact mask texture, got {mw}x{mh}");
+    assert!(rgba.chunks_exact(4).all(|p| p[0] == 255 && p[1] == 255 && p[2] == 255));
+    let mid_a = rgba[((mh / 2) * mw + (mw / 2)) as usize * 4 + 3];
+    assert!(mid_a > 200, "expected painted center alpha, got {mid_a}");
+    assert_eq!(rgba[3], 0, "expected transparent padded corner");
+
+    let mut ann = PdfAnnotState::new();
+    let keep_id = ann.add_annotation(
+        0,
+        PEN_COLORS[1].1,
+        1.0,
+        AnnotKind::Ink {
+            highlighter: false,
+            width_pt: 6.0,
+            strokes: Box::new(strokes.clone()),
+        },
+        page_pt,
+    );
+    let drop_id = ann.add_annotation(
+        0,
+        PEN_COLORS[2].1,
+        1.0,
+        AnnotKind::Ink {
+            highlighter: false,
+            width_pt: 6.0,
+            strokes: Box::new([Box::new([
+                NormPoint::new(0.2, 0.2),
+                NormPoint::new(0.5, 0.2),
+            ])]),
+        },
+        page_pt,
+    );
+    let mut cache = ui::OverlayCache::default();
+    let keep_a = &ann.page_annots(0)[0];
+    let drop_a = &ann.page_annots(0)[1];
+    assert!(cache.stroke_mask(keep_a, 0, 400.0, 520.0, 1.0, page_pt).is_some());
+    assert!(cache.stroke_mask(drop_a, 0, 400.0, 520.0, 1.0, page_pt).is_some());
+    assert_eq!(cache.len(), 2);
+
+    assert!(ann.remove_by_id(0, drop_id, true).is_some());
+    cache.remove(drop_id);
+    assert_eq!(cache.len(), 1);
+    assert_eq!(ann.page_annots(0)[0].id, keep_id);
+}
+
+#[test]
+fn swept_eraser_catches_thin_strokes_between_pointer_samples() {
+    let page_pt = (612.0, 792.0);
+    let mut ann = PdfAnnotState::new();
+    let s1 = ann.add_annotation(
+        0,
+        PEN_COLORS[0].1,
+        1.0,
+        AnnotKind::Ink {
+            highlighter: false,
+            width_pt: 1.5,
+            strokes: Box::new([Box::new([
+                NormPoint::new(0.30, 0.2),
+                NormPoint::new(0.30, 0.8),
+            ])]),
+        },
+        page_pt,
+    );
+    let s2 = ann.add_annotation(
+        0,
+        PEN_COLORS[1].1,
+        1.0,
+        AnnotKind::Ink {
+            highlighter: false,
+            width_pt: 1.5,
+            strokes: Box::new([Box::new([
+                NormPoint::new(0.50, 0.2),
+                NormPoint::new(0.50, 0.8),
+            ])]),
+        },
+        page_pt,
+    );
+    // Single fast swipe jumping cleanly over both vertical thin lines.
+    let hits = pick_annotations_along_segment(
+        ann.page_annots(0),
+        NormPoint::new(0.10, 0.50),
+        NormPoint::new(0.70, 0.50),
+        9.0,
+        page_pt,
+    );
+    assert!(hits.contains(&s1), "expected swept eraser to catch s1, got {hits:?}");
+    assert!(hits.contains(&s2), "expected swept eraser to catch s2, got {hits:?}");
+    // Endpoint-only pick would have missed both.
+    assert!(pick_annotation(ann.page_annots(0), NormPoint::new(0.10, 0.50), 9.0, page_pt).is_none());
+    assert!(pick_annotation(ann.page_annots(0), NormPoint::new(0.70, 0.50), 9.0, page_pt).is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn poppler_hides_markup_on_main_pages_while_preserving_thumbnails() {
+    let (_dir, plain_path) = make_test_pdf(&[([0, 0, 612, 792], None, 0)]);
+    if !crate::pdf_raster::hides_markup() {
+        return;
+    }
+    let hl_path = _dir.path().join("highlighted.pdf");
+    let mut ann = PdfAnnotState::new();
+    ann.add_annotation(
+        0,
+        HIGHLIGHT_COLORS[0].1,
+        0.85,
+        AnnotKind::Markup {
+            kind: MarkupKind::Highlight,
+            rects: Box::new([PdfRect::clamped(0.2, 0.2, 0.8, 0.6)]),
+        },
+        (612.0, 792.0),
+    );
+    pdf_io::save_pdf_with_annotations(&plain_path, &hl_path, &ann.pages, &ann.deleted_source_objs)
+        .unwrap();
+
+    // Use separate pools per file path (Renderers caches one PopplerDocument per Doc).
+    let plain_pool = crate::pdf_raster::Renderers::default();
+    let hl_pool = crate::pdf_raster::Renderers::default();
+    let plain_main = plain_pool.render(&plain_path, (1, 0), 200, false, 612.0 / 792.0).unwrap();
+    let hl_main = hl_pool.render(&hl_path, (1, 0), 200, false, 612.0 / 792.0).unwrap();
+    assert_eq!(
+        plain_main.as_raw(),
+        hl_main.as_raw(),
+        "main reader page must hide markup annotations cleanly"
+    );
+
+    // Same pooled handle rendering a thumbnail (small=true) must still paint the highlight
+    // because original Poppler annotation flags were restored after rendering the main page.
+    let plain_thumb = plain_pool.render(&plain_path, (1, 0), 200, true, 612.0 / 792.0).unwrap();
+    let hl_thumb = hl_pool.render(&hl_path, (1, 0), 200, true, 612.0 / 792.0).unwrap();
+    assert_eq!(plain_thumb.dimensions(), hl_thumb.dimensions());
+    assert_ne!(
+        plain_thumb.as_raw(),
+        hl_thumb.as_raw(),
+        "thumbnail render must still show saved highlight after flag restore"
+    );
+}
+
+#[test]
+fn custom_cursors_are_visible_and_centered() {
+    let (ew, eh, ergba, ehot) = raster::build_eraser_cursor(20.0);
+    assert_eq!(ew, eh);
+    assert_eq!(ergba.len(), (ew * eh * 4) as usize);
+    assert_eq!(ehot, [ew / 2, eh / 2]);
+    assert!(ergba.chunks_exact(4).any(|p| p[3] > 200));
+
+    let (pw, ph, prgba, phot) = raster::build_nib_cursor([26, 115, 232], 6.0, false);
+    assert_eq!(pw, ph);
+    assert_eq!(prgba.len(), (pw * ph * 4) as usize);
+    assert_eq!(phot, [pw / 2, ph / 2]);
+    assert!(prgba.chunks_exact(4).any(|p| p[3] > 200));
+}
+
+#[test]
+fn tool_shortcuts_auto_open_bar_cycle_color_and_step_width() {
+    use crate::{State, engine::Kind};
+    use rune::{Key, Mods, Tx};
+
+    let mut s = State::empty();
+    let mut d = State::make_doc(1, None, "doc".into(), Kind::Pdf);
+    d.loading = false;
+    s.docs.push(d);
+    s.active = Some(0);
+    let mut tx = Tx::default();
+
+    // Pressing P / H / E auto-opens the toolbar and switches tools.
+    assert!(ui::key(&mut s, &Key::Text("p".into()), Mods::default(), &mut tx));
+    let ann = s.docs[0].pdf_annots.as_ref().unwrap();
+    assert!(ann.toolbar_open);
+    assert_eq!(ann.tool, AnnotTool::Pen);
+
+    // `]` increases width, `[` decreases width.
+    let w0 = ann.pen_width_pt;
+    assert!(ui::key(&mut s, &Key::Text("]".into()), Mods::default(), &mut tx));
+    assert!(s.docs[0].pdf_annots.as_ref().unwrap().pen_width_pt > w0);
+    assert!(ui::key(&mut s, &Key::Text("[".into()), Mods::default(), &mut tx));
+    assert_eq!(s.docs[0].pdf_annots.as_ref().unwrap().pen_width_pt, w0);
+
+    // `c` cycles pen color.
+    let c0 = s.docs[0].pdf_annots.as_ref().unwrap().pen_color;
+    assert!(ui::key(&mut s, &Key::Text("c".into()), Mods::default(), &mut tx));
+    assert_ne!(s.docs[0].pdf_annots.as_ref().unwrap().pen_color, c0);
+
+    // `e` switches to Eraser, `h` switches to Highlighter, `v` back to Select.
+    assert!(ui::key(&mut s, &Key::Text("e".into()), Mods::default(), &mut tx));
+    assert_eq!(s.docs[0].pdf_annots.as_ref().unwrap().tool, AnnotTool::Eraser);
+    assert!(ui::key(&mut s, &Key::Text("h".into()), Mods::default(), &mut tx));
+    assert_eq!(s.docs[0].pdf_annots.as_ref().unwrap().tool, AnnotTool::Highlighter);
+    assert!(ui::key(&mut s, &Key::Text("v".into()), Mods::default(), &mut tx));
+    assert_eq!(s.docs[0].pdf_annots.as_ref().unwrap().tool, AnnotTool::Select);
+
+    // Esc closes the bar when already in Select mode.
+    assert!(ui::key(&mut s, &Key::Escape, Mods::default(), &mut tx));
+    assert!(!s.docs[0].pdf_annots.as_ref().unwrap().toolbar_open);
+}
+
+#[test]
+fn pdf_reader_uses_current_palette() {
+    let strip_comments = |src: &str| -> String {
+        src.lines()
+            .filter_map(|line| {
+                let code = line.split("//").next().unwrap_or("");
+                (!code.trim().is_empty()).then_some(code)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let ui_src = strip_comments(include_str!("ui.rs"));
+    let view_src = strip_comments(include_str!("../pdf_view.rs"));
+
+    // Keep the cool cobalt design language — guard against old orange hex regressions.
+    let theme_src = strip_comments(include_str!("../ui.rs"));
+    let viewer_src = strip_comments(include_str!("../viewer.rs"));
+    for (name, code) in [
+        ("pdf_view.rs", &view_src),
+        ("viewer.rs", &viewer_src),
+        ("pdf_annot/ui.rs", &ui_src),
+    ] {
+        for hex in ["#ff8f2b", "#ff9b42", "#ff9419", "#b05400", "#f5b942"] {
+            assert!(!code.contains(hex), "{name} still contains legacy orange color {hex}");
+        }
+    }
+    assert!(
+        !theme_src.contains("#ff9b42") && !theme_src.contains("#c2410c"),
+        "Theme::new accent must use the new cobalt palette instead of legacy orange"
+    );
+}
+
+// --- Floating bar snap/dock release animation regression tests ---
+
+fn make_pdf_state_for_bar_test() -> (crate::State, u64) {
+    let mut s = crate::State::empty();
+    let mut d = crate::State::make_doc(1, None, "doc".into(), crate::engine::Kind::Pdf);
+    d.loading = false;
+    let mut ann = PdfAnnotState::new();
+    ann.toolbar_open = true;
+    ann.bar_dock = DockEdge::Top;
+    d.pdf_annots = Some(ann);
+    s.docs.push(d);
+    s.active = Some(0);
+    (s, 1)
+}
+
+fn make_drag(phase: rune::Phase, dx: f32, dy: f32, w: f32, h: f32, cancelled: bool) -> rune::Drag {
+    rune::Drag {
+        phase,
+        start_x: w * 0.5,
+        start_y: h * 0.5,
+        x: w * 0.5 + dx,
+        y: h * 0.5 + dy,
+        dx,
+        dy,
+        w,
+        h,
+        data: 0.0,
+        data_xy: [0.0; 2],
+        data_rect: [0.0; 4],
+        clicks: 1,
+        cancelled,
+        escaped: false,
+        rtl: false,
+        touch: false,
+        window: [w * 0.5 + dx, h * 0.5 + dy],
+        screen: None,
+        edge: None,
+        press_mods: rune::Mods::default(),
+        velocity: [0.0; 2],
+        time: 0.0,
+        frame_id: 0,
+        telemetry: Default::default(),
+    }
+}
+
+#[test]
+fn bar_drag_move_clears_instant_so_midscreen_release_always_animates() {
+    use rune::{Phase, Tx};
+
+    let (mut s, doc_id) = make_pdf_state_for_bar_test();
+    let (sw, sh) = (1000.0, 800.0);
+    let [bw, bh] = ui::bar_size(DockEdge::Top, AnnotTool::Select);
+
+    let mut tx_down = Tx::default();
+    let mut d_down = make_drag(Phase::Down, 0.0, 0.0, bw, bh, false);
+    ui::handle_bar_drag(&mut s, doc_id, &mut d_down, sw, sh, &mut tx_down);
+    assert!(tx_down.live_only);
+
+    // Pre-threshold slop move: Rune's `invoke_drag` calls `tx.instant()` automatically.
+    let mut tx_slop = Tx::default();
+    tx_slop.instant();
+    let mut d_slop = make_drag(Phase::Move, 2.0, 2.0, bw, bh, false);
+    ui::handle_bar_drag(&mut s, doc_id, &mut d_slop, sw, sh, &mut tx_slop);
+    assert!(
+        !tx_slop.commit.snaps(),
+        "pre-threshold move must clear Rune's automatic instant flag so same-frame releases animate"
+    );
+    assert!(tx_slop.live_only);
+
+    // Drag to mid-screen (snap_target stays Top throughout later moves).
+    let mut tx_m1 = Tx::default();
+    tx_m1.instant();
+    let mut d_m1 = make_drag(Phase::Move, 0.0, 260.0, bw, bh, false);
+    ui::handle_bar_drag(&mut s, doc_id, &mut d_m1, sw, sh, &mut tx_m1);
+    assert!(tx_m1.asked_motion);
+    assert!(!tx_m1.commit.snaps());
+    assert!(s.docs[0].pdf_annots.as_ref().unwrap().bar_drag.unwrap().collapsed);
+
+    // Subsequent move in open space where `snap_target` does NOT change.
+    let mut tx_m2 = Tx::default();
+    tx_m2.instant();
+    let mut d_m2 = make_drag(Phase::Move, 4.0, 264.0, bw, bh, false);
+    ui::handle_bar_drag(&mut s, doc_id, &mut d_m2, sw, sh, &mut tx_m2);
+    assert!(
+        tx_m2.asked_motion && !tx_m2.commit.snaps(),
+        "every active drag move must clear Commit::Instant so same-frame Phase::Up never teleports"
+    );
+
+    // Release from mid-screen -> must animate smoothly back to dock edge.
+    let mut tx_up = Tx::default();
+    let mut d_up = make_drag(Phase::Up, 4.0, 264.0, bw, bh, false);
+    ui::handle_bar_drag(&mut s, doc_id, &mut d_up, sw, sh, &mut tx_up);
+    assert!(tx_up.asked_motion);
+    assert!(!tx_up.commit.snaps());
+    assert!(s.docs[0].pdf_annots.as_ref().unwrap().bar_drag.is_none());
+
+    // Simulate Rune's queue::merge across [slop Move, active Move, Up] in a single frame.
+    let merged = tx_slop.commit.merge(tx_m2.commit).merge(tx_up.commit);
+    assert!(
+        !merged.snaps(),
+        "merged same-frame drag move + release must animate, never snap"
+    );
+}
+
+#[test]
+fn bar_drag_plain_click_stays_quiet_and_cancelled_drag_animates_home() {
+    use rune::{Phase, Tx};
+
+    let (mut s, doc_id) = make_pdf_state_for_bar_test();
+    let (sw, sh) = (1000.0, 800.0);
+    let [bw, bh] = ui::bar_size(DockEdge::Top, AnnotTool::Select);
+
+    // Plain click without exceeding drag threshold stays live-only.
+    let mut tx = Tx::default();
+    ui::handle_bar_drag(&mut s, doc_id, &mut make_drag(Phase::Down, 0.0, 0.0, bw, bh, false), sw, sh, &mut tx);
+    let mut tx_up = Tx::default();
+    ui::handle_bar_drag(&mut s, doc_id, &mut make_drag(Phase::Up, 1.0, 1.0, bw, bh, false), sw, sh, &mut tx_up);
+    assert!(tx_up.live_only);
+    assert_eq!(s.docs[0].pdf_annots.as_ref().unwrap().bar_dock, DockEdge::Top);
+
+    // Cancelled drag from near bottom keeps origin DockEdge::Top and animates home.
+    let mut tx_d = Tx::default();
+    ui::handle_bar_drag(&mut s, doc_id, &mut make_drag(Phase::Down, 0.0, 0.0, bw, bh, false), sw, sh, &mut tx_d);
+    let mut tx_m = Tx::default();
+    tx_m.instant();
+    ui::handle_bar_drag(&mut s, doc_id, &mut make_drag(Phase::Move, 0.0, 680.0, bw, bh, false), sw, sh, &mut tx_m);
+    let mut tx_c = Tx::default();
+    ui::handle_bar_drag(&mut s, doc_id, &mut make_drag(Phase::Up, 0.0, 680.0, bw, bh, true), sw, sh, &mut tx_c);
+    assert!(tx_c.asked_motion && !tx_c.commit.snaps());
+    assert_eq!(s.docs[0].pdf_annots.as_ref().unwrap().bar_dock, DockEdge::Top);
+}
+
+#[test]
+fn bar_drag_drops_stale_flick_velocity_after_pause() {
+    use rune::{Phase, Tx};
+
+    let (mut s, doc_id) = make_pdf_state_for_bar_test();
+    let (sw, sh) = (1000.0, 800.0);
+    let [bw, bh] = ui::bar_size(DockEdge::Top, AnnotTool::Select);
+
+    let mut tx_d = Tx::default();
+    ui::handle_bar_drag(&mut s, doc_id, &mut make_drag(Phase::Down, 0.0, 0.0, bw, bh, false), sw, sh, &mut tx_d);
+    let mut tx_m = Tx::default();
+    ui::handle_bar_drag(&mut s, doc_id, &mut make_drag(Phase::Move, 0.0, 260.0, bw, bh, false), sw, sh, &mut tx_m);
+    // Simulate a fast downward velocity sampled 0.5s ago (user paused before releasing).
+    {
+        let bd = s.docs[0].pdf_annots.as_mut().unwrap().bar_drag.as_mut().unwrap();
+        bd.velocity = [0.0, 4000.0];
+        bd.last_time = -0.5;
+        bd.snap_target = DockEdge::Top;
+    }
+    let mut tx_u = Tx::default();
+    ui::handle_bar_drag(&mut s, doc_id, &mut make_drag(Phase::Up, 0.0, 260.0, bw, bh, false), sw, sh, &mut tx_u);
+    assert_eq!(
+        s.docs[0].pdf_annots.as_ref().unwrap().bar_dock,
+        DockEdge::Top,
+        "stale velocity after pausing must not fling the bar to the bottom edge"
+    );
+}
+
+// --- Hold-to-snap shape recognition tests ---
+
+const LETTER: (f32, f32) = (612.0, 792.0);
+
+fn pt_n(x: f32, y: f32, page_pt: (f32, f32)) -> NormPoint {
+    NormPoint::clamped(x / page_pt.0, y / page_pt.1)
+}
+
+fn line_pts(a: [f32; 2], b: [f32; 2], n: usize, wobble: f32, page_pt: (f32, f32)) -> Vec<NormPoint> {
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / (n - 1).max(1) as f32;
+            let x = a[0] + (b[0] - a[0]) * t;
+            let y = a[1] + (b[1] - a[1]) * t + wobble * (t * std::f32::consts::PI * 3.0).sin();
+            pt_n(x, y, page_pt)
+        })
+        .collect()
+}
+
+fn poly_pts(verts: &[[f32; 2]], steps_per_edge: usize, wobble: f32, page_pt: (f32, f32)) -> Vec<NormPoint> {
+    let mut out = Vec::new();
+    for i in 0..verts.len() {
+        let a = verts[i];
+        let b = verts[(i + 1) % verts.len()];
+        for s in 0..steps_per_edge {
+            let t = s as f32 / steps_per_edge as f32;
+            let phase = (i * steps_per_edge + s) as f32 * 0.7;
+            out.push(pt_n(
+                a[0] + (b[0] - a[0]) * t + wobble * phase.sin(),
+                a[1] + (b[1] - a[1]) * t + wobble * phase.cos(),
+                page_pt,
+            ));
+        }
+    }
+    out.push(out[0]);
+    out
+}
+
+fn ellipse_pts(
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    angle: f32,
+    n: usize,
+    wobble: f32,
+    page_pt: (f32, f32),
+) -> Vec<NormPoint> {
+    let (s, cs) = angle.sin_cos();
+    (0..=n)
+        .map(|i| {
+            let t = (i as f32 / n as f32) * std::f32::consts::TAU;
+            let r_mod = 1.0 + wobble * (t * 5.0).sin();
+            let lx = rx * r_mod * t.cos();
+            let ly = ry * r_mod * t.sin();
+            pt_n(cx + lx * cs - ly * s, cy + lx * s + ly * cs, page_pt)
+        })
+        .collect()
+}
+
+#[test]
+fn shape_recognizer_lines_with_hv45_and_free_angles() {
+    // Slightly tilted horizontal line snaps dead-flat.
+    let horiz = line_pts([100.0, 200.0], [320.0, 212.0], 24, 1.5, LETTER);
+    match shape::recognize_shape(&horiz, LETTER) {
+        Some(shape::RecognizedShape::Line { start, end, .. }) => {
+            assert!((start.y - end.y).abs() < 1e-4, "expected horizontal snap, got {start:?} -> {end:?}");
+        }
+        other => panic!("expected horizontal Line, got {other:?}"),
+    }
+
+    // Slightly tilted vertical line snaps dead-vertical.
+    let vert = line_pts([200.0, 120.0], [210.0, 340.0], 24, 1.0, LETTER);
+    match shape::recognize_shape(&vert, LETTER) {
+        Some(shape::RecognizedShape::Line { start, end, .. }) => {
+            assert!((start.x - end.x).abs() < 1e-4, "expected vertical snap, got {start:?} -> {end:?}");
+        }
+        other => panic!("expected vertical Line, got {other:?}"),
+    }
+
+    // Near-45° diagonal snaps cleanly to 45°.
+    let diag = line_pts([100.0, 100.0], [250.0, 238.0], 24, 1.0, LETTER);
+    match shape::recognize_shape(&diag, LETTER) {
+        Some(shape::RecognizedShape::Line { start, end, .. }) => {
+            let dx = (end.x - start.x) * LETTER.0;
+            let dy = (end.y - start.y) * LETTER.1;
+            assert!((dx - dy).abs() < 1.0, "expected 45° snap, got dx={dx} dy={dy}");
+        }
+        other => panic!("expected 45° Line, got {other:?}"),
+    }
+
+    // Free angle (~22°) preserves angle without snapping.
+    let free = line_pts([100.0, 100.0], [285.0, 175.0], 24, 0.5, LETTER);
+    match shape::recognize_shape(&free, LETTER) {
+        Some(shape::RecognizedShape::Line { start, end, .. }) => {
+            let dx = (end.x - start.x) * LETTER.0;
+            let dy = (end.y - start.y) * LETTER.1;
+            let ang = dy.atan2(dx).to_degrees();
+            assert!((ang - 22.0).abs() < 2.0, "expected ~22° free line, got {ang}°");
+        }
+        other => panic!("expected free Line, got {other:?}"),
+    }
+}
+
+#[test]
+fn shape_recognizer_arrows_end_and_start_emit_three_sharp_strokes() {
+    // Shaft left->right, then V-barb at the right tip.
+    let mut arrow = line_pts([100.0, 300.0], [280.0, 305.0], 20, 0.8, LETTER);
+    arrow.extend(line_pts([280.0, 305.0], [248.0, 286.0], 6, 0.3, LETTER));
+    arrow.extend(line_pts([248.0, 286.0], [280.0, 305.0], 5, 0.2, LETTER));
+    arrow.extend(line_pts([280.0, 305.0], [248.0, 324.0], 6, 0.3, LETTER));
+    let Some(shape::RecognizedShape::Arrow { tail, tip }) = shape::recognize_shape(&arrow, LETTER) else {
+        panic!("expected Arrow recognition");
+    };
+    assert!((tail.y - tip.y).abs() < 1e-4, "expected horizontal arrow snap");
+    assert!(tip.x > tail.x);
+    let strokes = shape::RecognizedShape::Arrow { tail, tip }.to_strokes(LETTER);
+    assert_eq!(strokes.len(), 3, "arrow emits 3 separate 2-pt strokes for crisp barbs");
+    assert!(strokes.iter().all(|st| st.len() == 2));
+
+    // Reversed (single-hook barb at start of stroke).
+    arrow.reverse();
+    assert!(matches!(
+        shape::recognize_shape(&arrow, LETTER),
+        Some(shape::RecognizedShape::Arrow { .. })
+    ));
+}
+
+#[test]
+fn shape_recognizer_rect_square_circle_ellipse_triangle_diamond() {
+    // Wide rectangle.
+    let rect = poly_pts(
+        &[[100.0, 100.0], [300.0, 105.0], [295.0, 200.0], [98.0, 196.0]],
+        10,
+        1.2,
+        LETTER,
+    );
+    match shape::recognize_shape(&rect, LETTER) {
+        Some(shape::RecognizedShape::Rect { half_w_pt, half_h_pt, angle, .. }) => {
+            assert!(angle.abs() < 1e-3, "slightly tilted rect should snap axis-aligned");
+            assert!(half_w_pt > half_h_pt * 1.5);
+        }
+        other => panic!("expected Rect, got {other:?}"),
+    }
+
+    // Near-square snaps cleanly to equal sides.
+    let sq = poly_pts(
+        &[[120.0, 120.0], [246.0, 120.0], [246.0, 236.0], [120.0, 236.0]],
+        10,
+        1.0,
+        LETTER,
+    );
+    match shape::recognize_shape(&sq, LETTER) {
+        Some(shape::RecognizedShape::Rect { half_w_pt, half_h_pt, .. }) => {
+            assert!((half_w_pt - half_h_pt).abs() < 1e-3, "expected square snap, got {half_w_pt}x{half_h_pt}");
+        }
+        other => panic!("expected Square Rect, got {other:?}"),
+    }
+
+    // Wobbly circle snaps to true circle on BOTH portrait and landscape pages.
+    for page_pt in [LETTER, (960.0, 540.0)] {
+        let circ = ellipse_pts(260.0, 260.0, 72.0, 66.0, 0.0, 48, 0.04, page_pt);
+        match shape::recognize_shape(&circ, page_pt) {
+            Some(shape::RecognizedShape::Ellipse { rx_pt, ry_pt, .. }) => {
+                assert!(
+                    (rx_pt - ry_pt).abs() < 1e-3,
+                    "expected circle snap on {page_pt:?}, got rx={rx_pt} ry={ry_pt}"
+                );
+            }
+            other => panic!("expected Circle on {page_pt:?}, got {other:?}"),
+        }
+    }
+
+    // Ellipse (2:1).
+    let oval = ellipse_pts(300.0, 300.0, 110.0, 55.0, 0.0, 48, 0.025, LETTER);
+    match shape::recognize_shape(&oval, LETTER) {
+        Some(shape::RecognizedShape::Ellipse { rx_pt, ry_pt, .. }) => {
+            assert!(rx_pt > ry_pt * 1.6, "expected ellipse ratio, got rx={rx_pt} ry={ry_pt}");
+        }
+        other => panic!("expected Ellipse, got {other:?}"),
+    }
+
+    // Triangle with slightly tilted base levels cleanly.
+    let tri = poly_pts(&[[150.0, 300.0], [270.0, 306.0], [210.0, 180.0]], 12, 0.8, LETTER);
+    match shape::recognize_shape(&tri, LETTER) {
+        Some(shape::RecognizedShape::Polygon { vertices, .. }) => {
+            assert_eq!(vertices.len(), 3);
+        }
+        other => panic!("expected Triangle Polygon, got {other:?}"),
+    }
+
+    // Diamond / rhombus.
+    let diamond = poly_pts(&[[200.0, 120.0], [270.0, 200.0], [200.0, 280.0], [130.0, 200.0]], 10, 0.8, LETTER);
+    match shape::recognize_shape(&diamond, LETTER) {
+        Some(shape::RecognizedShape::Polygon { vertices, .. }) => {
+            assert_eq!(vertices.len(), 4);
+        }
+        other => panic!("expected Diamond Polygon, got {other:?}"),
+    }
+}
+
+#[test]
+fn shape_recognizer_rejects_short_strokes_curves_and_scribbles() {
+    // Tiny dot/comma.
+    let short = line_pts([100.0, 100.0], [108.0, 104.0], 4, 0.0, LETTER);
+    assert!(shape::recognize_shape(&short, LETTER).is_none());
+
+    // Open S-curve (normal handwriting).
+    let s_curve: Vec<NormPoint> = (0..40)
+        .map(|i| {
+            let t = i as f32 / 39.0;
+            pt_n(120.0 + t * 90.0, 200.0 + (t * std::f32::consts::TAU).sin() * 28.0, LETTER)
+        })
+        .collect();
+    assert!(shape::recognize_shape(&s_curve, LETTER).is_none());
+
+    // Messy zig-zag scribble.
+    let scribble: Vec<NormPoint> = (0..60)
+        .map(|i| {
+            let x = 100.0 + i as f32 * 4.5;
+            let y = 200.0 + if i % 2 == 0 { -35.0 } else { 35.0 } + (i as f32 * 1.3).sin() * 18.0;
+            pt_n(x, y, LETTER)
+        })
+        .collect();
+    assert!(shape::recognize_shape(&scribble, LETTER).is_none());
+
+    // Multi-loop spiral.
+    let spiral: Vec<NormPoint> = (0..90)
+        .map(|i| {
+            let a = i as f32 * 0.25;
+            let r = 10.0 + i as f32 * 0.7;
+            pt_n(250.0 + r * a.cos(), 250.0 + r * a.sin(), LETTER)
+        })
+        .collect();
+    assert!(shape::recognize_shape(&spiral, LETTER).is_none());
+}
+
+#[test]
+fn sharp_corners_stay_crisp_in_shape_detection_and_pdf_appearance_stream() {
+    let (_dir, src) = make_test_pdf(&[([0, 0, 612, 792], None, 0)]);
+    let dest = _dir.path().join("shapes.pdf");
+
+    let rect = shape::RecognizedShape::Rect {
+        center: NormPoint::new(0.5, 0.5),
+        half_w_pt: 100.0,
+        half_h_pt: 60.0,
+        angle: 0.0,
+        anchor: NormPoint::new(0.3, 0.4),
+    };
+    let rect_strokes = rect.to_strokes(LETTER);
+    assert!(
+        shape::is_sharp_polyline(&rect_strokes[0], LETTER),
+        "rectangle must be classified as sharp-cornered"
+    );
+
+    let oval = shape::RecognizedShape::Ellipse {
+        center: NormPoint::new(0.5, 0.5),
+        rx_pt: 80.0,
+        ry_pt: 50.0,
+        angle: 0.0,
+        anchor: NormPoint::new(0.35, 0.42),
+    };
+    let oval_strokes = oval.to_strokes(LETTER);
+    assert!(
+        !shape::is_sharp_polyline(&oval_strokes[0], LETTER),
+        "ellipse must stay on the smooth cubic spline path"
+    );
+
+    let mut ann = PdfAnnotState::new();
+    let rid = ann.add_annotation(
+        0,
+        PEN_COLORS[1].1,
+        1.0,
+        AnnotKind::Ink {
+            highlighter: false,
+            width_pt: 2.5,
+            strokes: rect_strokes,
+        },
+        LETTER,
+    );
+    let oid = ann.add_annotation(
+        0,
+        PEN_COLORS[2].1,
+        1.0,
+        AnnotKind::Ink {
+            highlighter: false,
+            width_pt: 2.5,
+            strokes: oval_strokes,
+        },
+        LETTER,
+    );
+    let written = pdf_io::save_pdf_with_annotations(&src, &dest, &ann.pages, &HashSet::new()).unwrap();
+    let saved = Document::load(&dest).unwrap();
+
+    let stream_text = |id: u64| -> String {
+        let dict = saved.get_dictionary(written[&id]).unwrap();
+        let ap_id = dict
+            .get(b"AP")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"N")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let stream = saved.get_object(ap_id).unwrap().as_stream().unwrap();
+        let bytes = stream.decompressed_content().unwrap_or_else(|_| stream.content.clone());
+        String::from_utf8(bytes).unwrap()
+    };
+
+    let r_ap = stream_text(rid);
+    assert!(
+        r_ap.contains("\nh\n") || r_ap.contains(" h\n"),
+        "rectangle AP stream must close sharply with h: {r_ap}"
+    );
+    assert!(!r_ap.contains(" c\n"), "rectangle AP stream must NOT round corners with cubic Bezier: {r_ap}");
+
+    let o_ap = stream_text(oid);
+    assert!(o_ap.contains(" c\n"), "ellipse AP stream must emit smooth cubic Beziers: {o_ap}");
+}
+
+#[test]
+fn shape_morph_and_post_snap_reshape_math() {
+    let raw = line_pts([100.0, 200.0], [300.0, 220.0], 20, 8.0, LETTER);
+    let target = shape::RecognizedShape::Line {
+        start: pt_n(100.0, 200.0, LETTER),
+        end: pt_n(300.0, 200.0, LETTER),
+        allow_45_snap: true,
+    };
+    let s0 = shape::morphed_shape_strokes(&target, &raw, 0.0, LETTER);
+    let s_mid = shape::morphed_shape_strokes(&target, &raw, 0.5, LETTER);
+    let s1 = shape::morphed_shape_strokes(&target, &raw, 1.0, LETTER);
+    assert_eq!(s1[0].len(), 2);
+    assert!((s1[0][1].y - pt_n(300.0, 200.0, LETTER).y).abs() < 1e-4);
+    assert!(s0[0].len() >= 10);
+    // Mid-morph is strictly between start and target in y.
+    let mid_y = s_mid[0].last().unwrap().y;
+    let raw_y = raw.last().unwrap().y;
+    let tgt_y = s1[0][1].y;
+    assert!(mid_y < raw_y && mid_y > tgt_y);
+
+    // Rect live reshape keeps anchor corner fixed and applies soft square snap near 1:1.
+    let anchor = pt_n(100.0, 100.0, LETTER);
+    let mut rect = shape::RecognizedShape::Rect {
+        center: pt_n(160.0, 140.0, LETTER),
+        half_w_pt: 60.0,
+        half_h_pt: 40.0,
+        angle: 0.0,
+        anchor,
+    };
+    rect.reshape(pt_n(204.0, 198.0, LETTER), LETTER);
+    match rect {
+        shape::RecognizedShape::Rect { half_w_pt, half_h_pt, .. } => {
+            assert!((half_w_pt - half_h_pt).abs() < 1e-3, "near-square reshape snaps to square");
+        }
+        _ => unreachable!(),
+    }
+
+    // Polygon reshape scales smoothly around centroid.
+    let mut tri = shape::RecognizedShape::Polygon {
+        vertices: vec![pt_n(200.0, 150.0, LETTER), pt_n(250.0, 250.0, LETTER), pt_n(150.0, 250.0, LETTER)],
+        base_vertices: vec![pt_n(200.0, 150.0, LETTER), pt_n(250.0, 250.0, LETTER), pt_n(150.0, 250.0, LETTER)],
+        center: pt_n(200.0, 216.7, LETTER),
+        base_handle_pt: [-50.0, 33.3],
+    };
+    tri.reshape(pt_n(100.0, 283.3, LETTER), LETTER);
+    if let shape::RecognizedShape::Polygon { vertices, .. } = tri {
+        let base_span = (250.0 - 150.0) / LETTER.0;
+        let new_span = (vertices[1].x - vertices[2].x).abs();
+        assert!(new_span > base_span * 1.5, "polygon reshape should scale outward");
+    }
+}
+
+#[test]
+fn highlighter_hold_snaps_to_text_words_multiline_and_falls_back_to_line() {
+    use crate::pdf_text::PdfTextRun;
+
+    let runs = vec![
+        PdfTextRun::from_words_for_test(
+            PdfRect::clamped(0.10, 0.20, 0.70, 0.222),
+            &[(0.10, 0.20), (0.22, 0.34), (0.36, 0.50), (0.52, 0.70)],
+            LETTER.0,
+        ),
+        PdfTextRun::from_words_for_test(
+            PdfRect::clamped(0.10, 0.24, 0.70, 0.262),
+            &[(0.10, 0.21), (0.23, 0.37), (0.39, 0.54), (0.56, 0.70)],
+            LETTER.0,
+        ),
+    ];
+
+    // Partial wavy sweep over words 2 and 3 of line 1 snaps tightly to those word boundaries.
+    let partial = vec![
+        NormPoint::new(0.24, 0.205),
+        NormPoint::new(0.35, 0.220),
+        NormPoint::new(0.48, 0.208),
+    ];
+    let snapped = shape::snap_highlighter_to_text(&partial, 18.0, LETTER, &runs).unwrap();
+    assert_eq!(snapped.len(), 1);
+    assert!((snapped[0].x - 0.22).abs() < 1e-3);
+    assert!((snapped[0].x + snapped[0].w - 0.50).abs() < 1e-3);
+
+    // Multi-line diagonal sweep snaps cleanly onto both lines.
+    let multi = vec![NormPoint::new(0.25, 0.21), NormPoint::new(0.55, 0.25)];
+    let snapped_multi = shape::snap_highlighter_to_text(&multi, 18.0, LETTER, &runs).unwrap();
+    assert_eq!(snapped_multi.len(), 2);
+
+    // Margin sweep with no text nearby returns None and falls back to straight snapped line.
+    let blank = line_pts([450.0, 620.0], [560.0, 628.0], 12, 3.0, LETTER);
+    assert!(shape::snap_highlighter_to_text(&blank, 18.0, LETTER, &runs).is_none());
+    match shape::recognize_highlighter_line(&blank, LETTER) {
+        Some(shape::RecognizedShape::Line { start, end, allow_45_snap }) => {
+            assert!(!allow_45_snap);
+            assert!((start.y - end.y).abs() < 1e-4, "highlighter fallback snaps horizontal");
+        }
+        other => panic!("expected straight highlighter Line fallback, got {other:?}"),
+    }
+
+    // Live post-snap text reshape expands cleanly across both lines.
+    let reshaped = shape::reshape_highlighter_text(
+        NormPoint::new(0.24, 0.21),
+        NormPoint::new(0.60, 0.25),
+        18.0,
+        LETTER,
+        &runs,
+    )
+    .unwrap();
+    assert_eq!(reshaped.len(), 2);
+}
+
+#[test]
+fn hold_dwell_state_machine_and_poll_trigger_snap() {
+    use rune::Tx;
+
+    let mut st = shape::ShapeLiveState::new(pt_n(100.0, 200.0, LETTER), 1.0);
+    // Tiny tremor within HOLD_STILL_RADIUS_PT keeps original hold_since.
+    assert!(!st.track_move(pt_n(103.0, 201.0, LETTER), 1.2, LETTER));
+    assert_eq!(st.hold_since, 1.0);
+    // Larger move resets hold_anchor, hold_since, and attempted.
+    st.attempted = true;
+    assert!(st.track_move(pt_n(140.0, 200.0, LETTER), 1.5, LETTER));
+    assert_eq!(st.hold_since, 1.5);
+    assert!(!st.attempted);
+
+    // End-to-end poll wakeup triggers Pen line snap after PEN_HOLD_SECS.
+    let mut s = crate::State::empty();
+    let mut d = crate::State::make_doc(1, None, "doc".into(), crate::engine::Kind::Pdf);
+    d.loading = false;
+    let mut ann = PdfAnnotState::new();
+    let mut live = LiveStroke::begin(
+        0,
+        0,
+        false,
+        PEN_COLORS[1].1,
+        1.0,
+        3.0,
+        LETTER,
+        (300, 388),
+        pt_n(60.0, 200.0, LETTER),
+    );
+    for p in line_pts([60.0, 200.0], [260.0, 208.0], 16, 1.0, LETTER).into_iter().skip(1) {
+        live.push_point(p);
+    }
+    live.shape = Some(shape::ShapeLiveState::new(pt_n(260.0, 208.0, LETTER), 2.0));
+    ann.live_stroke = Some(live);
+    d.pdf_annots = Some(ann);
+    s.docs.push(d);
+    s.active = Some(0);
+
+    let mut tx = Tx::default();
+    // Before dwell expires: still unsnapped.
+    assert!(!ui::poll(&mut s, 2.20, &mut tx));
+    assert!(
+        s.docs[0]
+            .pdf_annots
+            .as_ref()
+            .unwrap()
+            .live_stroke
+            .as_ref()
+            .unwrap()
+            .shape
+            .as_ref()
+            .unwrap()
+            .snapped
+            .is_none()
+    );
+    // After PEN_HOLD_SECS: snaps cleanly without rebuilding the view!
+    assert!(!ui::poll(&mut s, 2.0 + shape::PEN_HOLD_SECS + 0.02, &mut tx));
+    assert!(tx.live_only);
+    let snapped = s.docs[0]
+        .pdf_annots
+        .as_ref()
+        .unwrap()
+        .live_stroke
+        .as_ref()
+        .unwrap()
+        .shape
+        .as_ref()
+        .unwrap()
+        .snapped
+        .as_ref()
+        .expect("expected poll to trigger shape snap");
+    assert!(matches!(snapped.result, shape::SnapResult::Shape(shape::RecognizedShape::Line { .. })));
+}
+
+#[test]
+fn reorder_save_preserves_inherited_page_attrs_and_remaps_doc_metadata() {
+    use lopdf::{Document, Object, dictionary};
+
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("nested.pdf");
+    let dest = dir.path().join("reordered.pdf");
+
+    // Build a 3-page PDF where pages 1 and 2 inherit MediaBox + Rotate from an intermediate /Pages node.
+    let mut doc = Document::with_version("1.5");
+    let root_id = doc.new_object_id();
+    let branch_id = doc.new_object_id();
+    let c1 = doc.add_object(lopdf::Stream::new(dictionary! {}, Vec::new()));
+    let c2 = doc.add_object(lopdf::Stream::new(dictionary! {}, Vec::new()));
+    let c3 = doc.add_object(lopdf::Stream::new(dictionary! {}, Vec::new()));
+    let p1 = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => branch_id,
+        "Contents" => c1,
+    });
+    let p2 = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => branch_id,
+        "Contents" => c2,
+    });
+    let p3 = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => root_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Contents" => c3,
+    });
+    doc.objects.insert(
+        branch_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Parent" => root_id,
+            "Kids" => vec![p1.into(), p2.into()],
+            "Count" => 2,
+            "MediaBox" => vec![0.into(), 0.into(), 842.into(), 595.into()],
+            "Rotate" => 90,
+        }),
+    );
+    doc.objects.insert(
+        root_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![branch_id.into(), p3.into()],
+            "Count" => 3,
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => root_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    doc.save(&src).unwrap();
+
+    let mut s = crate::State::empty();
+    let mut d = crate::State::make_doc(42, Some(src.clone()), "nested".into(), crate::engine::Kind::Pdf);
+    d.loading = false;
+    // Delete page 1 and swap remaining pages to [3, 2].
+    d.data.pages = vec![(3, 0), (2, 0)];
+    d.pdf_pages_dirty = true;
+    d.pdf_ratios = vec![1.0, 2.0, 3.0];
+    d.pdf_meta.sizes = vec![(100., 100.), (842., 595.), (612., 792.)];
+    d.pdf_texts = vec!["one".into(), "two".into(), "three".into()];
+    d.pdf_meta.outline = vec![
+        (0, "First".into(), 1),
+        (0, "Second".into(), 2),
+        (0, "Third".into(), 3),
+    ];
+    let gen_before = d.pdf_render_gen;
+    s.docs.push(d);
+    s.active = Some(0);
+
+    ui::save_pdf_to_path(&mut s, 42, dest.clone(), true).unwrap();
+
+    let saved = Document::load(&dest).unwrap();
+    let saved_pages = saved.get_pages();
+    assert_eq!(saved_pages.len(), 2);
+    // Page 2 (originally page 2, now second page) must have kept its inherited A4-landscape box and /Rotate 90.
+    let p2_box = pdf_io::page_box(&saved, saved_pages[&2]);
+    assert_eq!(p2_box.rotate, 90);
+    assert!((p2_box.x1 - 842.0).abs() < 0.1 && (p2_box.y1 - 595.0).abs() < 0.1);
+
+    let doc_after = s.doc().unwrap();
+    assert!(!doc_after.pdf_pages_dirty);
+    assert_eq!(doc_after.pdf_render_gen, gen_before.wrapping_add(1));
+    assert_eq!(doc_after.data.pages, vec![(1, 0), (2, 0)]);
+    assert_eq!(doc_after.pdf_ratios, vec![3.0, 2.0]);
+    assert_eq!(doc_after.pdf_meta.sizes, vec![(612., 792.), (842., 595.)]);
+    assert_eq!(doc_after.pdf_texts, vec!["three".to_string(), "two".to_string()]);
+    assert_eq!(
+        doc_after.pdf_meta.outline,
+        vec![(0, "Second".into(), 2), (0, "Third".into(), 1)]
+    );
 }

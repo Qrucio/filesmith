@@ -85,12 +85,58 @@ pub(crate) fn recent(s: &State, t: &Theme, width: f32) -> El {
     list
 }
 
-fn matches(path: &Path, words: &[&str]) -> bool {
+fn fuzzy_score(text: &str, needle: &str) -> Option<i32> {
+    let mut chars = needle.chars();
+    let mut target = chars.next()?;
+    let mut score = 0i32;
+    let mut prev_match: Option<usize> = None;
+    let mut prev_char: Option<char> = None;
+    for (idx, ch) in text.chars().enumerate() {
+        if ch == target {
+            score += 1;
+            if prev_match == Some(idx.saturating_sub(1)) {
+                score += 6;
+            }
+            if idx == 0 || prev_char.is_some_and(|p| matches!(p, '/' | '\\' | '-' | '_' | '.' | ' '))
+            {
+                score += 4;
+            }
+            prev_match = Some(idx);
+            match chars.next() {
+                Some(next) => target = next,
+                None => return Some(score),
+            }
+        }
+        prev_char = Some(ch);
+    }
+    None
+}
+
+fn match_score(path: &Path, words: &[&str]) -> Option<i32> {
     if words.is_empty() {
-        return true;
+        return Some(0);
     }
     let full = path.to_string_lossy().to_lowercase();
-    words.iter().all(|word| full.contains(word))
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    let mut total = 0i32;
+    for word in words {
+        if name.contains(word) {
+            total += 1000;
+        } else if full.contains(word) {
+            total += 500;
+        } else if let Some(s) = fuzzy_score(&name, word) {
+            total += 100 + s;
+        } else if let Some(s) = fuzzy_score(&full, word) {
+            total += s;
+        } else {
+            return None;
+        }
+    }
+    Some(total)
 }
 
 fn results(s: &State) -> Vec<(Destination, &Path)> {
@@ -101,22 +147,30 @@ fn results(s: &State) -> Vec<(Destination, &Path)> {
         .unwrap_or_default();
     let words: Vec<_> = query.split_whitespace().collect();
     let mut open = HashSet::new();
-    let mut items = Vec::new();
+    let mut scored = Vec::new();
+    let mut order = 0usize;
     for doc in &s.docs {
         if let Some(path) = doc.path.as_deref() {
             open.insert(path);
-            if matches(path, &words) {
-                items.push((Destination::Open(doc.id), path));
+            if let Some(score) = match_score(path, &words) {
+                scored.push((score, order, Destination::Open(doc.id), path));
+                order += 1;
             }
         }
     }
     for (i, entry) in s.closed.iter().enumerate() {
         let tab = &entry.tab;
-        if open.insert(&tab.path) && matches(&tab.path, &words) {
-            items.push((Destination::Closed(i), tab.path.as_path()));
+        if open.insert(&tab.path)
+            && let Some(score) = match_score(&tab.path, &words)
+        {
+            scored.push((score, order, Destination::Closed(i), tab.path.as_path()));
+            order += 1;
         }
     }
-    items
+    if !words.is_empty() {
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    }
+    scored.into_iter().map(|(_, _, dest, path)| (dest, path)).collect()
 }
 
 pub(crate) fn show(s: &mut State, tx: &mut Tx) {
@@ -224,8 +278,13 @@ pub(crate) fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> El {
         })
         .scroll_margin(6.);
     if items.is_empty() {
+        let empty_msg = if s.docs.is_empty() && s.closed.is_empty() {
+            "No open or recent files"
+        } else {
+            "No matching files"
+        };
         body = body.child(row().w_full().h(76.).center().child(t.label(
-            "No matching files",
+            empty_msg,
             14.,
             400.,
             t.soft,
@@ -264,7 +323,9 @@ pub(crate) fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> El {
                 .distinguishing_folder(path)
                 .map(str::to_owned)
                 .unwrap_or_else(|| folder(path, duplicates.contains(&path.file_name())));
-            if query.is_empty() || matches(&Path::new(&short).join(name.as_ref()), &words) {
+            if query.is_empty()
+                || match_score(&Path::new(&short).join(name.as_ref()), &words).is_some()
+            {
                 short
             } else {
                 folder(path, true)
@@ -395,5 +456,28 @@ mod tests {
             s.close_tab(0);
         }
         assert_eq!(results(&s), vec![(Destination::Closed(0), path.as_path())]);
+    }
+    #[test]
+    fn fuzzy_fallback_matches_ordered_subsequences() {
+        let mut s = State::empty();
+        s.docs.push(State::make_doc(
+            0,
+            Some(PathBuf::from("/work/quarterly_report.pdf")),
+            String::new(),
+            Kind::Pdf,
+        ));
+        s.docs.push(State::make_doc(
+            1,
+            Some(PathBuf::from("/work/notes.md")),
+            String::new(),
+            Kind::Text,
+        ));
+        s.switcher = Some(Switcher {
+            query: TextEdit::new("qrep"),
+            cursor: 0,
+        });
+        let items = results(&s);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, Destination::Open(0));
     }
 }

@@ -207,39 +207,68 @@ function Resize({
   change: (edge: number | null) => void;
 }) {
   const [draft, setDraft] = useState<string>();
+  const [invalid, setInvalid] = useState(false);
   function commit() {
     if (draft === undefined) return;
-    const value = Math.min(max ?? 65535, Math.floor(Number(draft)));
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      setInvalid(false);
+      change(null);
+      setDraft(undefined);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setInvalid(true);
+      setDraft(undefined);
+      return;
+    }
+    setInvalid(false);
+    const value = Math.min(max ?? 65535, Math.floor(parsed));
     change(value > 0 && value !== max ? value : null);
     setDraft(undefined);
   }
   return (
-    <div className="line">
-      <label htmlFor="edge">Longest side</label>
-      <div className="text-field">
-        <input
-          id="edge"
-          type="number"
-          min="1"
-          max={max ?? 65535}
-          inputMode="numeric"
-          placeholder={max ? String(max) : "No limit"}
-          onFocus={(e) => e.target.select()}
-          value={draft ?? edge ?? ""}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") e.currentTarget.blur();
-            if (e.key === "Escape") setDraft(undefined);
-          }}
-        />
-        <span>px</span>
-        {edge && (
-          <button className="icon" aria-label="Use original dimensions" onClick={() => change(null)}>
-            <X size={14} />
-          </button>
-        )}
+    <div className="control resize-control">
+      <div className="line">
+        <label htmlFor="edge">Longest side</label>
+        <div className="text-field">
+          <input
+            id="edge"
+            type="number"
+            min="1"
+            max={max ?? 65535}
+            inputMode="numeric"
+            aria-invalid={invalid}
+            placeholder={max ? String(max) : "No limit"}
+            onFocus={(e) => e.target.select()}
+            value={draft ?? edge ?? ""}
+            onChange={(e) => {
+              setInvalid(false);
+              setDraft(e.target.value);
+            }}
+            onBlur={commit}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+              if (e.key === "Escape") {
+                setInvalid(false);
+                setDraft(undefined);
+              }
+            }}
+          />
+          <span>px</span>
+          {edge && (
+            <button className="icon" aria-label="Use original dimensions" onClick={() => change(null)}>
+              <X size={14} />
+            </button>
+          )}
+        </div>
       </div>
+      {invalid && (
+        <p className="bad" role="alert">
+          Enter a positive pixel size.
+        </p>
+      )}
     </div>
   );
 }

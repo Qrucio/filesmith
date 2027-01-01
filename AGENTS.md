@@ -10,6 +10,11 @@
 - **Avoid duplicate builds and port collisions:** After running `npm run build`, pass `SKIP_BUILD=1` to avoid rebuilding inside Playwright's `webServer`. Set `PLAYWRIGHT_PORT=<port>` when running E2E from a second worktree so tests do not collide on `4178`.
 - **Compute & worktree hygiene:** Stop background Vite dev servers when you finish a task, and remove merged temporary worktrees so multiple Node/Chromium processes do not pile up in RAM.
 
+## FileSmith Dev on Fedora
+
+- For a requested Dev update, run `scripts/deploy-dev` from t3os. It builds locally, runs the scroll regression, signs the build and waits for the paired Fedora receiver to confirm the installed SHA-256. Leave running windows and the stable installation alone. Routine updates require no remote agent.
+- For PDF rendering changes, also run `python3 desktop/tests/pdf-window-scroll.py /path/to/filesmith` on the release binary before delivery. The test uses Xvfb, xauth, xdotool and Pillow to sample a private window while scrolling annotated and plain PDFs. The complementary `pdf_scroll` Cargo test exercises Rune's transition to idle on every run.
+
 ## Desktop Releases & OTA Updates
 
 - **Rust toolchain PATH:** Prepend `$HOME/.cargo/bin` to `PATH` before running `cargo` (`export PATH="$HOME/.cargo/bin:$PATH"`). The distro `/usr/bin/cargo` (1.93) is too old for the pinned `rune` crate; rustup's toolchain (1.99+) is in `$HOME/.cargo/bin`.

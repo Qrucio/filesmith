@@ -582,7 +582,8 @@ mod tests {
             s.docs.iter().map(Doc::source_name).collect::<Vec<_>>(),
             ["a.jpg", "b.pdf", "c.mp4"]
         );
-        assert_eq!(s.doc().unwrap().time, 12.5);
+        assert_eq!(s.doc().unwrap().time, 0.);
+        assert_eq!(s.doc().unwrap().video.resume_at, Some(12.5));
         assert!(s.closed.is_empty());
     }
     #[test]

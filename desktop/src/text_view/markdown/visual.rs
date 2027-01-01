@@ -13,6 +13,7 @@ pub(super) struct Visual {
     quote_depth: usize,
     code_blocks: Vec<CodeBlock>,
     task_stack: Vec<Option<usize>>,
+    task_markers: Vec<(Range<usize>, bool)>,
     done_tasks: Vec<Range<usize>>,
     markers: Vec<Range<usize>>,
 }
@@ -161,6 +162,21 @@ impl Visual {
         if pos != te.focus {
             te.set_caret(pos);
         }
+    }
+
+    pub(super) fn toggle_task_at(&self, te: &mut TextEdit, byte: usize) -> bool {
+        let Some((range, done)) = self.task_markers.iter().find(|(r, _)| r.contains(&byte)) else {
+            return false;
+        };
+        if range.end > te.text.len() {
+            return false;
+        }
+        let (old_a, old_b) = te.range();
+        let replacement = if *done { "[ ]" } else { "[x]" };
+        te.set_selection(range.start, range.end);
+        te.insert(replacement);
+        te.set_selection(old_a, old_b);
+        true
     }
 
     // Use parser ranges rather than matching punctuation globally. Escaped
@@ -324,6 +340,7 @@ impl Visual {
                 return None;
             }
             Event::TaskListMarker(done) => {
+                self.task_markers.push((r.clone(), *done));
                 self.replacements.push((r.clone(), if *done { "☑" } else { "☐" }));
                 self.block_prefixes.push(r.clone());
                 let after = source[r.end..]
@@ -714,5 +731,17 @@ mod tests {
         te.set_selection(0, source.len());
         md.visual.format(&mut te, Action::Wrap("**"));
         assert_eq!(te.text, "**We make better coffee when we *slow down*.**");
+    }
+
+    #[test]
+    fn toggling_task_marker_flips_checkbox_and_keeps_selection() {
+        let source = "- [ ] Todo\n- [x] Done";
+        let md = parse_visual(source);
+        let mut te = TextEdit::new(source);
+        te.set_caret(source.len());
+        assert!(md.visual.toggle_task_at(&mut te, 2));
+        assert_eq!(te.text, "- [x] Todo\n- [x] Done");
+        assert_eq!(te.focus, source.len());
+        assert!(!md.visual.toggle_task_at(&mut te, 8));
     }
 }

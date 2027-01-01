@@ -142,8 +142,24 @@
   line-height: 1.2; font-family: Arial, sans-serif; pointer-events: none; overflow: hidden;
 }
 .pdf-thumb-label {
+  display: inline-flex; align-items: center; gap: 5px;
   font-size: 12px; line-height: 1.2; font-variant-numeric: tabular-nums;
   color: var(--muted); transition: color .14s var(--ease);
+}
+.pdf-thumb-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex-shrink: 0;
+}
+.pdf-thumb-dot.redact { background: var(--bad); }
+.pdf-page-pill {
+  position: absolute; bottom: 14px; right: 16px; z-index: 12; pointer-events: none;
+  padding: 5px 10px; border-radius: 999px;
+  background: #0c0e12b8; border: 1px solid #ffffff24; color: #fff;
+  font: 500 12px var(--mono); font-variant-numeric: tabular-nums;
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  opacity: 0.9; transition: opacity .18s var(--ease);
+}
+@starting-style {
+  .pdf-page-pill { opacity: 0; }
 }
 @media (hover: hover) and (pointer: fine) {
   .pdf-thumb:hover .pdf-thumb-frame {

@@ -21,6 +21,7 @@ pub enum Lang {
     Php,
     Lua,
     Shell,
+    Makefile,
     Json,
     Toml,
     Yaml,
@@ -59,18 +60,10 @@ impl Lang {
             .unwrap_or("")
             .to_ascii_lowercase();
         match name.as_str() {
-            "makefile" | "gnumakefile" | "justfile" | "dockerfile" | ".gitignore"
-            | ".gitattributes" | ".editorconfig" | ".env" | ".bashrc" | ".zshrc" | ".profile" => {
-                return Some(if name == "dockerfile" || name.starts_with('.') {
-                    if name == ".editorconfig" {
-                        Self::Ini
-                    } else {
-                        Self::Shell
-                    }
-                } else {
-                    Self::Shell
-                });
-            }
+            "makefile" | "gnumakefile" => return Some(Self::Makefile),
+            "justfile" | "dockerfile" | ".gitignore" | ".gitattributes" | ".env" | ".bashrc"
+            | ".zshrc" | ".profile" => return Some(Self::Shell),
+            ".editorconfig" => return Some(Self::Ini),
             "cargo.lock" => return Some(Self::Toml),
             _ if name.starts_with(".env.") => return Some(Self::Shell),
             _ => {}
@@ -100,7 +93,8 @@ impl Lang {
             "rb" => Self::Ruby,
             "php" => Self::Php,
             "lua" => Self::Lua,
-            "sh" | "bash" | "zsh" | "fish" | "mk" => Self::Shell,
+            "sh" | "bash" | "zsh" | "fish" => Self::Shell,
+            "mk" => Self::Makefile,
             "json" | "jsonc" | "json5" => Self::Json,
             "toml" => Self::Toml,
             "yaml" | "yml" => Self::Yaml,
@@ -134,6 +128,7 @@ impl Lang {
             Self::Php => "PHP",
             Self::Lua => "Lua",
             Self::Shell => "Shell",
+            Self::Makefile => "Makefile",
             Self::Json => "JSON",
             Self::Toml => "TOML",
             Self::Yaml => "YAML",
@@ -148,7 +143,7 @@ impl Lang {
 
     pub fn indent(self) -> &'static str {
         match self {
-            Self::Go | Self::MakefilePlaceholder => "\t",
+            Self::Go | Self::Makefile => "\t",
             Self::JavaScript
             | Self::TypeScript
             | Self::Json
@@ -156,7 +151,8 @@ impl Lang {
             | Self::Css
             | Self::Markup
             | Self::Ruby
-            | Self::Lua => "  ",
+            | Self::Lua
+            | Self::Shell => "  ",
             _ => "    ",
         }
     }
@@ -167,6 +163,7 @@ impl Lang {
             Self::Python
                 | Self::Ruby
                 | Self::Shell
+                | Self::Makefile
                 | Self::Toml
                 | Self::Yaml
                 | Self::Ini
@@ -183,6 +180,7 @@ impl Lang {
             Self::Python
                 | Self::Ruby
                 | Self::Shell
+                | Self::Makefile
                 | Self::Toml
                 | Self::Yaml
                 | Self::Ini
@@ -203,15 +201,10 @@ impl Lang {
                 | Self::Go
                 | Self::Sql
                 | Self::Shell
+                | Self::Makefile
                 | Self::Generic
         )
     }
-}
-
-impl Lang {
-    // Kept private so `indent` matches cleanly without unused variants.
-    #[allow(non_upper_case_globals)]
-    const MakefilePlaceholder: Lang = Lang::Shell;
 }
 
 pub fn token_color(kind: TokenKind, t: &Theme) -> Color {
@@ -837,7 +830,7 @@ fn is_keyword(lang: Lang, word: &str) -> bool {
                     | "is"
             )
         }
-        Lang::Shell => matches!(
+        Lang::Shell | Lang::Makefile => matches!(
             word,
             "if" | "then"
                 | "else"
@@ -1101,7 +1094,9 @@ mod tests {
             Some(Lang::TypeScript)
         );
         assert_eq!(Lang::from_path(Path::new("Dockerfile")), Some(Lang::Shell));
-        assert_eq!(Lang::from_path(Path::new("Makefile")), Some(Lang::Shell));
+        assert_eq!(Lang::from_path(Path::new("Makefile")), Some(Lang::Makefile));
+        assert_eq!(Lang::Shell.indent(), "  ");
+        assert_eq!(Lang::Makefile.indent(), "\t");
         assert_eq!(Lang::from_path(Path::new("notes.txt")), None);
         assert_eq!(Lang::from_path(Path::new("readme.md")), None);
     }

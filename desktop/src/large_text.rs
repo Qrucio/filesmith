@@ -7,6 +7,7 @@ const LINE_H: f32 = 22.;
 // A small block amortizes Rune's per-row keys for files with millions of lines.
 const BLOCK: usize = 8;
 const MAX_MATCHES: usize = 5_000;
+const MAX_CLIPBOARD_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub(crate) struct LargeDoc {
@@ -308,8 +309,15 @@ fn toolbar(s: &State, d: &Doc, doc: &LargeDoc, t: &Theme, width: f32) -> El {
                     if let Some(d) = s.docs.iter().find(|d| d.id == id)
                         && let Some(ld) = d.large_doc.as_ref()
                     {
-                        tx.copy((*ld.text).clone());
-                        feedback::copied(s, "Text copied", tx);
+                        if ld.bytes > MAX_CLIPBOARD_BYTES {
+                            s.message = format!(
+                                "File is too large to copy all at once ({}). Select text instead.",
+                                engine::format_bytes(ld.bytes)
+                            );
+                        } else {
+                            tx.copy((*ld.text).clone());
+                            feedback::copied(s, "Text copied", tx);
+                        }
                     }
                 }),
         );
@@ -368,9 +376,9 @@ impl LineStyle<'_> {
                     continue;
                 }
                 let fill = if Some(hit) == active {
-                    "#ff8f2b88"
+                    "#6b93ff88"
                 } else {
-                    "#ff8f2b38"
+                    "#6b93ff38"
                 };
                 spans.push(
                     Span::new(
@@ -395,9 +403,9 @@ impl LineStyle<'_> {
             .center_y()
             .fill(if is_active_line {
                 color(if theme.light {
-                    "#ff8f2b14"
+                    "#2452ff14"
                 } else {
-                    "#ff8f2b1c"
+                    "#6b93ff1c"
                 })
             } else {
                 Color::TRANSPARENT

@@ -80,21 +80,37 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
       b = output.current,
       canvas = lens.current;
     if (!canvas || !info) return;
+    const size = 178;
+    const r = size / 2;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const backing = Math.round(size * dpr);
+    if (canvas.width !== backing || canvas.height !== backing) {
+      canvas.width = backing;
+      canvas.height = backing;
+    }
     const { x, y } = pointerValue.current;
-    const lx = Math.max(0, Math.min(width - 178, x * width - 89));
-    const yOffset = touchMode.current ? 135 : 89;
-    const ly = Math.max(0, Math.min(height - 178, y * height - yOffset));
+    const lx = Math.max(0, Math.min(width - size, x * width - r));
+    const yOffset = touchMode.current ? 135 : r;
+    const ly = Math.max(0, Math.min(height - size, y * height - yOffset));
     canvas.style.transform = `translate(${lx}px, ${ly}px)`;
     if (!a?.naturalWidth || !b?.naturalWidth) return;
     const ctx = canvas.getContext("2d")!;
-    const r = canvas.width / 2;
-    ctx.fillStyle = "#777";
-    ctx.fillRect(0, 0, r * 2, r * 2);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const isLight = document.documentElement.dataset.theme === "light";
+    const tile = 9;
+    ctx.fillStyle = isLight ? "#ededed" : "#3e4254";
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = isLight ? "#d0d0d0" : "#303342";
+    for (let cy = 0; cy < size; cy += tile) {
+      for (let cx = ((cy / tile) % 2) * tile; cx < size; cx += tile * 2) {
+        ctx.fillRect(cx, cy, tile, tile);
+      }
+    }
     const zoom = Math.max(1, 2 * scale);
     for (const [index, img] of [a, b].entries()) {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(index * r, 0, r, r * 2);
+      ctx.rect(index * r, 0, r, size);
       ctx.clip();
       const w = info.width * zoom;
       const h = info.height * zoom;
@@ -102,7 +118,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
       ctx.restore();
     }
     ctx.fillStyle = "white";
-    ctx.fillRect(r, 0, 1, r * 2);
+    ctx.fillRect(r - 0.5, 0, 1, size);
   }, [height, info, scale, width]);
 
   useLayoutEffect(() => () => cancelAnimationFrame(loupeRaf.current), []);
@@ -367,6 +383,12 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
             )}
             {magnify && <canvas ref={lens} width="178" height="178" className="lens" />}
           </div>
+        )}
+        {!result && lastOutput && !doc.error && (
+          <span className="badge inline-updating" role="status" aria-live="polite">
+            <LoaderCircle className="spin" size={12} />
+            {doc.progress || "Updating…"}
+          </span>
         )}
         {isPeeking && <span className="badge inline-peek">Original</span>}
         {zoomed && !magnify && (

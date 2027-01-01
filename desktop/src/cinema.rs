@@ -17,6 +17,9 @@ pub struct Video {
     pub languages: [String; 2],
     pub delay: i32,
     pub buffering: bool,
+    pub resume_at: Option<f64>,
+    pub resume_dismissed: bool,
+    pub resume_hide_at: Option<f64>,
 }
 impl Video {
     pub fn remote(&self) -> bool {

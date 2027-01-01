@@ -21,6 +21,57 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
 
+/// Format a `SystemTime` as an ISO 32000-1 UTC PDF date string (`D:YYYYMMDDHHmmSSZ`).
+pub fn format_pdf_date(time: std::time::SystemTime) -> String {
+    let secs = time
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    let ss = rem % 60;
+    // Howard Hinnant's civil-from-days conversion (proleptic Gregorian calendar).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    if m <= 2 {
+        y += 1;
+    }
+    format!("D:{y:04}{m:02}{d:02}{hh:02}{mm:02}{ss:02}Z")
+}
+
+/// Current UTC timestamp formatted for PDF `/M` entries.
+pub fn now_pdf_date() -> String {
+    format_pdf_date(std::time::SystemTime::now())
+}
+
+fn read_opt_string(dict: &Dictionary, key: &[u8]) -> Option<String> {
+    let s = decode_pdf_string(dict.get(key).ok()?);
+    (!s.is_empty()).then_some(s)
+}
+
+fn encode_pdf_text_string(s: &str) -> Object {
+    if s.is_ascii() {
+        Object::string_literal(s)
+    } else {
+        // UTF-16BE with BOM (ISO 32000-1 §7.9.2.2) so non-ASCII notes/authors round-trip cleanly.
+        let mut bytes = Vec::with_capacity(2 + s.len() * 2);
+        bytes.extend_from_slice(&[0xFE, 0xFF]);
+        for unit in s.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_be_bytes());
+        }
+        Object::String(bytes, lopdf::StringFormat::Hexadecimal)
+    }
+}
+
 /// PDF annotation flag bit: Print (ISO 32000-1 Table 165).
 const ANNOT_FLAG_PRINT: i64 = 1 << 2;
 
@@ -278,6 +329,9 @@ pub fn load_annotations_from_doc(doc: &Document) -> Result<BTreeMap<usize, Vec<A
             };
             let id = next_id;
             next_id += 1;
+            let contents = read_opt_string(dict, b"Contents");
+            let author = read_opt_string(dict, b"T");
+            let modified = read_opt_string(dict, b"M");
             let bbox = compute_bbox(&kind, (uw as f32, uh as f32));
             out.entry(page_slot).or_default().push(Annotation {
                 id,
@@ -287,6 +341,9 @@ pub fn load_annotations_from_doc(doc: &Document) -> Result<BTreeMap<usize, Vec<A
                 color,
                 opacity,
                 kind,
+                contents,
+                author,
+                modified,
                 bbox,
             });
         }
@@ -391,16 +448,60 @@ fn build_appearance_stream(
         AnnotKind::Ink {
             strokes, width_pt, ..
         } => {
+            let (uw, uh) = pbox.upright_size();
+            let page_pt = (uw as f32, uh as f32);
             let _ = writeln!(s, "{r:.3} {g:.3} {b:.3} RG {:.2} w 1 J 1 j", width_pt);
             for st in strokes.iter().filter(|st| !st.is_empty()) {
                 let first = pbox.norm_to_pdf(st[0]);
                 let _ = writeln!(s, "{:.2} {:.2} m", first[0], first[1]);
-                if st.len() == 1 {
-                    let _ = writeln!(s, "{:.2} {:.2} l", first[0], first[1]);
-                } else {
-                    for &pt in &st[1..] {
-                        let q = pbox.norm_to_pdf(pt);
-                        let _ = writeln!(s, "{:.2} {:.2} l", q[0], q[1]);
+                match st.len() {
+                    1 => {
+                        let _ = writeln!(s, "{:.2} {:.2} l", first[0], first[1]);
+                    }
+                    2 => {
+                        let p1 = pbox.norm_to_pdf(st[1]);
+                        let _ = writeln!(s, "{:.2} {:.2} l", p1[0], p1[1]);
+                    }
+                    _ if super::shape::is_sharp_polyline(st, page_pt) => {
+                        // Emit exact straight line segments for crisp geometric shapes
+                        // (rectangles, squares, triangles, diamonds, quads, polygons, barbs)
+                        // so corners never get rounded into blobs at any PDF zoom level.
+                        let closed = st[0].dist_sq(*st.last().unwrap()) < 1e-8;
+                        let end = if closed { st.len() - 1 } else { st.len() };
+                        for &pt in &st[1..end] {
+                            let p = pbox.norm_to_pdf(pt);
+                            let _ = writeln!(s, "{:.2} {:.2} l", p[0], p[1]);
+                        }
+                        if closed {
+                            s.push_str("h\n");
+                        }
+                    }
+                    _ => {
+                        // Emit degree-elevated cubic Beziers matching the midpoint quadratic
+                        // spline used in `raster.rs` for silky-smooth vector rendering at any zoom.
+                        let mid = |a: [f64; 2], b: [f64; 2]| [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+                        let mut prev_mid = mid(first, pbox.norm_to_pdf(st[1]));
+                        let _ = writeln!(s, "{:.2} {:.2} l", prev_mid[0], prev_mid[1]);
+                        for i in 1..(st.len() - 1) {
+                            let ctrl = pbox.norm_to_pdf(st[i]);
+                            let next_mid = mid(ctrl, pbox.norm_to_pdf(st[i + 1]));
+                            let c1 = [
+                                prev_mid[0] + (2.0 / 3.0) * (ctrl[0] - prev_mid[0]),
+                                prev_mid[1] + (2.0 / 3.0) * (ctrl[1] - prev_mid[1]),
+                            ];
+                            let c2 = [
+                                next_mid[0] + (2.0 / 3.0) * (ctrl[0] - next_mid[0]),
+                                next_mid[1] + (2.0 / 3.0) * (ctrl[1] - next_mid[1]),
+                            ];
+                            let _ = writeln!(
+                                s,
+                                "{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c",
+                                c1[0], c1[1], c2[0], c2[1], next_mid[0], next_mid[1]
+                            );
+                            prev_mid = next_mid;
+                        }
+                        let last = pbox.norm_to_pdf(st[st.len() - 1]);
+                        let _ = writeln!(s, "{:.2} {:.2} l", last[0], last[1]);
                     }
                 }
             }
@@ -482,8 +583,20 @@ fn build_annot_dict(doc: &mut Document, page_id: ObjectId, pbox: PageBox, a: &An
         "F" => ANNOT_FLAG_PRINT,
         "P" => page_id,
         "NM" => Object::string_literal(nm),
+        "M" => Object::string_literal(
+            a.modified
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(now_pdf_date),
+        ),
         "AP" => dictionary! { "N" => ap_id },
     };
+    if let Some(contents) = a.contents.as_deref().filter(|s| !s.is_empty()) {
+        dict.set("Contents", encode_pdf_text_string(contents));
+    }
+    if let Some(author) = a.author.as_deref().filter(|s| !s.is_empty()) {
+        dict.set("T", encode_pdf_text_string(author));
+    }
     match &a.kind {
         AnnotKind::Markup { rects, .. } => {
             let mut quads = Vec::with_capacity(rects.len() * 8);
@@ -571,25 +684,43 @@ pub fn write_annotations_to_doc(
             .filter_map(|a| a.source_obj)
             .collect();
 
-        for item in existing {
+        let mut dropped_objs: HashSet<ObjectId> = deleted_objs.clone();
+        for item in &existing {
             if let Object::Reference(oid) = item {
-                if deleted_objs.contains(&oid) {
-                    modified = true;
+                if deleted_objs.contains(oid) {
                     continue;
                 }
                 if replace_all_markup
-                    && let Ok(d) = doc.get_dictionary(oid)
+                    && let Ok(d) = doc.get_dictionary(*oid)
                     && let Ok(sub) = d.get(b"Subtype").and_then(Object::as_name)
                     && is_supported_markup_subtype(sub)
                 {
+                    dropped_objs.insert(*oid);
+                    continue;
+                }
+                if !surviving_base_objs.contains(oid)
+                    && let Ok(d) = doc.get_dictionary(*oid)
+                    && let Ok(sub) = d.get(b"Subtype").and_then(Object::as_name)
+                    && is_supported_markup_subtype(sub)
+                    && new_list.iter().any(|a| a.source_obj == Some(*oid))
+                {
+                    dropped_objs.insert(*oid);
+                }
+            }
+        }
+
+        for item in existing {
+            if let Object::Reference(oid) = item {
+                if dropped_objs.contains(&oid) {
                     modified = true;
                     continue;
                 }
-                if !surviving_base_objs.contains(&oid)
-                    && let Ok(d) = doc.get_dictionary(oid)
-                    && let Ok(sub) = d.get(b"Subtype").and_then(Object::as_name)
-                    && is_supported_markup_subtype(sub)
-                    && new_list.iter().any(|a| a.source_obj == Some(oid))
+                // Drop orphaned /Popup annotations whose /Parent was deleted/replaced.
+                if let Ok(d) = doc.get_dictionary(oid)
+                    && d.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Popup")
+                    && d.get(b"Parent")
+                        .and_then(Object::as_reference)
+                        .is_ok_and(|parent| dropped_objs.contains(&parent))
                 {
                     modified = true;
                     continue;
@@ -630,16 +761,85 @@ pub fn write_annotations_to_doc(
     Ok(written)
 }
 
-/// Atomically save `src` with updated annotations to `dest` via a sibling temp file + rename.
-/// Returns a map from `Annotation::id` to the PDF `ObjectId` written for each new/updated object.
+/// Reorder and/or delete pages inside a `lopdf::Document` to match `desired`
+/// (`(orig_1based_page_num, extra_rot_delta)`). Preserves page dictionaries, contents,
+/// resources, and annotations on every surviving page.
+fn apply_page_order(doc: &mut Document, desired: &[(u32, u8)]) -> Result<bool> {
+    if desired.is_empty() {
+        return Err("Cannot save a PDF with zero pages".into());
+    }
+    let pages = doc.get_pages();
+    let total = pages.len();
+    let is_identity = desired.len() == total
+        && desired
+            .iter()
+            .enumerate()
+            .all(|(i, &(n, _))| n as usize == i + 1);
+    if is_identity {
+        return Ok(false);
+    }
+    let catalog = doc.catalog()?;
+    let root_id = catalog.get(b"Pages")?.as_reference()?;
+    let mut kids: Vec<Object> = Vec::with_capacity(desired.len());
+    for &(orig_n, _) in desired {
+        if let Some(&page_id) = pages.get(&orig_n) {
+            // Materialize inherited /Pages attributes before flattening to root_id
+            // so nested page trees never lose dimensions, resources, or rotation.
+            let mut to_copy: Vec<(&[u8], Object)> = Vec::new();
+            if let Ok(pd) = doc.get_dictionary(page_id) {
+                for key in [b"MediaBox".as_slice(), b"CropBox", b"Resources", b"Rotate"] {
+                    if !pd.has(key)
+                        && let Some(val) = inherited(doc, page_id, key)
+                    {
+                        to_copy.push((key, val));
+                    }
+                }
+            }
+            if let Ok(pd) = doc.get_dictionary_mut(page_id) {
+                for (key, val) in to_copy {
+                    pd.set(key, val);
+                }
+                pd.set("Parent", Object::Reference(root_id));
+            }
+            kids.push(Object::Reference(page_id));
+        }
+    }
+    if kids.is_empty() {
+        return Err("No valid pages remain to save".into());
+    }
+    let count = kids.len() as i64;
+    if let Ok(root) = doc.get_dictionary_mut(root_id) {
+        root.set("Kids", Object::Array(kids));
+        root.set("Count", Object::Integer(count));
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
 pub fn save_pdf_with_annotations(
     src: &Path,
     dest: &Path,
     pages_annots: &BTreeMap<usize, Vec<Annotation>>,
     deleted_objs: &HashSet<ObjectId>,
 ) -> Result<HashMap<u64, ObjectId>> {
+    save_pdf_with_annotations_and_order(src, dest, pages_annots, deleted_objs, None)
+}
+
+/// Atomically save `src` with updated annotations (and optional page reorder/deletion)
+/// to `dest` via a sibling temp file + rename.
+/// Returns a map from `Annotation::id` to the PDF `ObjectId` written for each new/updated object.
+pub fn save_pdf_with_annotations_and_order(
+    src: &Path,
+    dest: &Path,
+    pages_annots: &BTreeMap<usize, Vec<Annotation>>,
+    deleted_objs: &HashSet<ObjectId>,
+    page_order: Option<&[(u32, u8)]>,
+) -> Result<HashMap<u64, ObjectId>> {
     let mut doc = crate::pdf::open(src)?;
     let written = write_annotations_to_doc(&mut doc, pages_annots, deleted_objs, false)?;
+    if let Some(order) = page_order {
+        let _ = apply_page_order(&mut doc, order)?;
+    }
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     doc.save_to(&mut tmp)?;

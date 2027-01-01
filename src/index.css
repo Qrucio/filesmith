@@ -26,6 +26,8 @@
   --warn: #ffb274;
   --bad: #ff9f93;
   --dots: #34384d;
+  --checker-a: #303342;
+  --checker-b: #3e4254;
   --mono: "IBM Plex Mono", ui-monospace, monospace;
   --ease: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -49,6 +51,8 @@
   --warn: #9a4a0a;
   --bad: #ba362c;
   --dots: #d7d7d4;
+  --checker-a: #d0d0d0;
+  --checker-b: #ededed;
 }
 * { box-sizing: border-box; }
 html {

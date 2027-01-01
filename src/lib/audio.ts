@@ -109,6 +109,7 @@ export function schedule(
   prefs: Preferences,
   from = 0,
   to = frames(clips),
+  destination: AudioNode = context.destination,
 ) {
   const start = context.currentTime;
   const rate = buffer.sampleRate;
@@ -124,7 +125,7 @@ export function schedule(
   for (const t of [fadeIn, duration - fadeOut, duration]) {
     if (t > from / rate) volume.gain.linearRampToValueAtTime(at(t), start + (t - from / rate));
   }
-  volume.connect(context.destination);
+  volume.connect(destination);
   let offset = 0;
   const sources = sliceClips(clips, from, to).map((clip) => {
     const source = context.createBufferSource();

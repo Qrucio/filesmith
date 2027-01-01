@@ -55,7 +55,6 @@ enum Action {
     CloseRight(u64),
     CloseLeft(u64),
     ReopenClosed,
-    CheckUpdates,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,10 +115,6 @@ fn entries(s: &State, target: Option<u64>) -> Vec<Entry> {
         if !s.closed.is_empty() {
             items.extend([Entry::Separator, reopen]);
         }
-        items.extend([
-            Entry::Separator,
-            item(Action::CheckUpdates, "Check for updates…", "", true),
-        ]);
         return items;
     };
     let Some(idx) = s.docs.iter().position(|d| d.id == id) else {
@@ -269,9 +264,6 @@ fn run(s: &mut State, action: Action, tx: &mut Tx) {
                 s.reveal(tx);
             }
         }
-        Action::CheckUpdates => {
-            updater::start_check(s, true);
-        }
     }
 }
 
@@ -296,7 +288,7 @@ fn step_cursor(list: &[Entry], current: Option<usize>, forward: bool) -> Option<
     Some(valid[next])
 }
 
-pub(crate) fn on_key(s: &mut State, key: &Key, tx: &mut Tx) -> bool {
+pub(crate) fn on_key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
     let Some(target) = s.tab_menu.as_ref().map(|m| m.target) else {
         return false;
     };
@@ -306,6 +298,9 @@ pub(crate) fn on_key(s: &mut State, key: &Key, tx: &mut Tx) -> bool {
         Key::Command('o') => run(s, Action::OpenFiles, tx),
         Key::Command('u') => run(s, Action::Stream, tx),
         Key::Command('n') => run(s, Action::Note, tx),
+        Key::Command('t') if mods.shift && !s.closed.is_empty() => {
+            run(s, Action::ReopenClosed, tx)
+        }
         Key::Down => {
             if let Some(m) = s.tab_menu.as_mut() {
                 m.cursor = step_cursor(&list, m.cursor, true);
