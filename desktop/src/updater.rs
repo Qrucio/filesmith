@@ -22,6 +22,8 @@ pub const REPO: &str = "Qrucio/filesmith";
 const MANIFEST_URL: &str =
     "https://github.com/Qrucio/filesmith/releases/latest/download/latest.json";
 const CHECK_INTERVAL_SECS: u64 = 6 * 60 * 60;
+const RETRY_INTERVAL_SECS: u64 = 15 * 60;
+const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 const STARTUP_DELAY: Duration = Duration::from_secs(8);
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 200 * 1024 * 1024;
@@ -58,6 +60,8 @@ pub struct Release {
 struct Persisted {
     #[serde(default)]
     last_check: u64,
+    #[serde(default)]
+    last_failure: u64,
     #[serde(default)]
     skipped_version: Option<String>,
 }
@@ -184,18 +188,27 @@ fn is_dev_binary(exe: &Path) -> bool {
     text.contains("/target/debug/")
 }
 
-fn should_auto_check(persisted: &Persisted, now: u64) -> bool {
-    persisted.last_check == 0
-        || now < persisted.last_check
-        || now.saturating_sub(persisted.last_check) >= CHECK_INTERVAL_SECS
+fn record_check(data: &mut Persisted, success: bool, now: u64) {
+    if success {
+        data.last_check = now;
+        data.last_failure = 0;
+    } else {
+        data.last_failure = now;
+    }
 }
 
 fn next_check_delay(persisted: &Persisted, now: u64) -> u64 {
-    if should_auto_check(persisted, now) {
-        STARTUP_DELAY.as_secs()
+    let (last, interval) = if persisted.last_failure != 0 {
+        (persisted.last_failure, RETRY_INTERVAL_SECS)
     } else {
-        (CHECK_INTERVAL_SECS - (now - persisted.last_check)).max(STARTUP_DELAY.as_secs())
+        (persisted.last_check, CHECK_INTERVAL_SECS)
+    };
+    if last == 0 || now < last {
+        return STARTUP_DELAY.as_secs();
     }
+    interval
+        .saturating_sub(now - last)
+        .max(STARTUP_DELAY.as_secs())
 }
 
 fn auto_checks_enabled() -> bool {
@@ -381,41 +394,123 @@ fn build_client(timeout: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(format!("filesmith-desktop/{CURRENT_VERSION}"))
         .redirect(policy)
+        .connect_timeout(Duration::from_secs(8))
         .timeout(timeout)
         .build()
         .map_err(|e| format!("Could not initialize network client: {e}"))
 }
 
-async fn fetch_manifest() -> Result<Manifest, String> {
-    let client = build_client(Duration::from_secs(20))?;
-    let mut resp = client
-        .get(MANIFEST_URL)
-        .send()
-        .await
-        .map_err(|e| format!("Could not check for updates: {e}"))?;
+// Avoid showing a truncated URL (including signed redirect parameters) in the banner.
+fn network_error(err: reqwest::Error) -> String {
+    if err.is_timeout() {
+        return "Update request timed out".into();
+    }
+    if err.is_dns() {
+        return "Update server DNS lookup failed".into();
+    }
+    if err.is_redirect() {
+        return "Update redirect was rejected".into();
+    }
+    if err.is_connect() {
+        use std::error::Error;
+        if std::iter::successors(err.source(), |&e| e.source())
+            .any(|e| e.to_string().to_lowercase().contains("certificate"))
+        {
+            return "Update TLS certificate rejected".into();
+        }
+        return "Cannot reach the update server".into();
+    }
+    "Update request failed".into()
+}
+
+async fn read_metadata<T: serde::de::DeserializeOwned>(
+    mut resp: reqwest::Response,
+) -> Result<T, String> {
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_MANIFEST_BYTES)
+    {
+        return Err("Update metadata is too large".into());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(network_error)? {
+        if body.len() as u64 + chunk.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err("Update metadata is too large".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| "Invalid update metadata".into())
+}
+
+#[derive(Deserialize)]
+struct GithubRelease {
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Deserialize)]
+struct GithubAsset {
+    id: u64,
+    name: String,
+    state: String,
+}
+
+// Only translate our own release links. The ZIP must stay pinned to the
+// manifest's tag even if a new release appears before the user clicks Update.
+fn api_lookup(url: &str) -> Option<(String, &str)> {
+    let base = format!("https://api.github.com/repos/{REPO}/releases");
+    if url == MANIFEST_URL {
+        return Some((format!("{base}/latest"), "latest.json"));
+    }
+    let (tag, name) = url
+        .strip_prefix(&format!("https://github.com/{REPO}/releases/download/"))?
+        .split_once('/')?;
+    parse_version(tag.strip_prefix('v')?).ok()?;
+    validate_entry_name(name).ok()?;
+    Some((format!("{base}/tags/{tag}"), name))
+}
+
+async fn send_request(request: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
+    let resp = request.send().await.map_err(network_error)?;
     if !resp.status().is_success() {
         return Err(format!(
             "Update server returned HTTP {}",
             resp.status().as_u16()
         ));
     }
-    if let Some(len) = resp.content_length()
-        && len > MAX_MANIFEST_BYTES
-    {
-        return Err("Update manifest is too large".into());
+    Ok(resp)
+}
+
+async fn get_asset(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
+    let direct = send_request(client.get(validate_release_url(url)?)).await;
+    if direct.is_ok() {
+        return direct;
     }
-    let mut body = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("Failed reading update manifest: {e}"))?
-    {
-        if body.len() as u64 + chunk.len() as u64 > MAX_MANIFEST_BYTES {
-            return Err("Update manifest is too large".into());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&body).map_err(|e| format!("Invalid update manifest: {e}"))
+    let Some((lookup, name)) = api_lookup(url) else {
+        return direct;
+    };
+
+    // The API can reach the same uploaded asset without going through github.com.
+    let metadata = send_request(client.get(lookup).timeout(CHECK_TIMEOUT)).await?;
+    let release: GithubRelease = read_metadata(metadata).await?;
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == name && a.state == "uploaded")
+        .ok_or_else(|| "Update asset is missing".to_string())?;
+    send_request(
+        client
+            .get(format!(
+                "https://api.github.com/repos/{REPO}/releases/assets/{}",
+                asset.id
+            ))
+            .header(reqwest::header::ACCEPT, "application/octet-stream"),
+    )
+    .await
+}
+
+async fn fetch_manifest() -> Result<Manifest, String> {
+    let client = build_client(CHECK_TIMEOUT)?;
+    read_metadata(get_asset(&client, MANIFEST_URL).await?).await
 }
 
 fn extract_entry_to_temp(
@@ -502,17 +597,9 @@ async fn download_and_verify(
     dest_dir: &Path,
     mut on_progress: impl FnMut(Option<u8>),
 ) -> Result<File, String> {
-    let url = validate_release_url(&asset.url)?;
     let expected_sha = validate_sha256(&asset.sha256)?;
     let client = build_client(Duration::from_secs(300))?;
-    let mut resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("Download failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Download failed (HTTP {})", resp.status().as_u16()));
-    }
+    let mut resp = get_asset(&client, &asset.url).await?;
     if let Some(len) = resp.content_length()
         && len != asset.size
     {
@@ -524,11 +611,7 @@ async fn download_and_verify(
     let mut hasher = Sha256::new();
     let mut received: u64 = 0;
     let mut last_pct: Option<u8> = None;
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("Download interrupted: {e}"))?
-    {
+    while let Some(chunk) = resp.chunk().await.map_err(network_error)? {
         received += chunk.len() as u64;
         if received > asset.size || received > MAX_ARCHIVE_BYTES {
             return Err("Download exceeded expected size".into());
@@ -574,7 +657,11 @@ fn schedule(s: &mut State, tx: &mut Tx, delay: u64) {
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.updater.scheduled_at.is_some_and(|when| now >= when) {
         schedule(s, tx, CHECK_INTERVAL_SECS);
-        if matches!(s.updater.phase, Phase::Idle) && s.updater.installed.is_none() {
+        if matches!(
+            s.updater.phase,
+            Phase::Idle | Phase::Error { release: None, .. }
+        ) && s.updater.installed.is_none()
+        {
             start_check(s, false);
             return true;
         }
@@ -614,23 +701,25 @@ pub fn start_check(s: &mut State, manual: bool) {
                 .map_err(|e| format!("Could not start update checker: {e}"))
                 .and_then(|rt| rt.block_on(fetch_manifest()))
                 .and_then(|m| eval_manifest(m, CURRENT_VERSION, platform_key()));
-            if let Some(path) = state_path() {
-                let mut data = load_persisted(&path);
-                data.last_check = now_unix();
+            let path = state_path();
+            let mut data = path.as_deref().map(load_persisted).unwrap_or_default();
+            let now = now_unix();
+            record_check(&mut data, result.is_ok(), now);
+            if let Some(path) = path {
                 save_persisted(&path, &data);
             }
-            let skipped = state_path()
-                .and_then(|p| load_persisted(&p).skipped_version)
-                .unwrap_or_default();
+            let delay = next_check_delay(&data, now);
+            let skipped = data.skipped_version.unwrap_or_default();
             let can_install = can_replace_exe();
             handle.update(move |s: &mut State, tx: &mut Tx| {
                 s.updater.checking = false;
                 if s.updater.auto_started {
-                    schedule(s, tx, CHECK_INTERVAL_SECS);
+                    schedule(s, tx, delay);
                 }
                 match result {
                     Ok(Some(release)) => {
                         if !manual && skipped == release.version {
+                            s.updater.phase = Phase::Idle;
                             return;
                         }
                         let installable = can_install && release.asset.is_some();
@@ -983,10 +1072,11 @@ pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
         } => {
             card = card.child(
                 t.label(message, 12.5, 500., t.bad)
-                    .max_w(max_w - 110.)
+                    .max_w(max_w.min(360.) - 110.)
                     .truncate_middle(),
             );
-            if *can_install && let Some(rel) = release.clone() {
+            if release.is_none() || *can_install {
+                let retry = release.clone();
                 card = card.child(
                     row()
                         .key("update-retry")
@@ -1000,7 +1090,10 @@ pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
                         .radius(6.)
                         .hover(t.hover)
                         .child(t.label("Retry", 12.5, 600., t.ink))
-                        .on_press(move |s: &mut State| start_install(s, rel.clone())),
+                        .on_press(move |s: &mut State| match &retry {
+                            Some(rel) => start_install(s, rel.clone()),
+                            None => start_check(s, true),
+                        }),
                 );
             }
             card = card.child(
@@ -1018,13 +1111,7 @@ pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
         Phase::Downloading { .. } => 274.,
         Phase::Installing { .. } => 168.,
         Phase::Ready { .. } => 232.,
-        Phase::Error { release, .. } => {
-            if release.is_some() {
-                360.
-            } else {
-                320.
-            }
-        }
+        Phase::Error { .. } => 360.,
     })
     .min(max_w);
     Some(card.absolute((w - est_w - 16.).max(16.), bottom - 40.))
@@ -1053,6 +1140,65 @@ mod tests {
             notes: Some("Bug fixes".into()),
             platforms,
         }
+    }
+
+    #[test]
+    fn fallback_uses_only_filesmith_assets_and_pins_the_archive_tag() {
+        let base = "https://api.github.com/repos/Qrucio/filesmith/releases";
+        assert_eq!(
+            api_lookup(MANIFEST_URL),
+            Some((format!("{base}/latest"), "latest.json"))
+        );
+        let m = sample_manifest("0.2.0");
+        let url = &m.platforms["linux-x86_64"].url;
+        assert_eq!(
+            api_lookup(url),
+            Some((
+                format!("{base}/tags/v0.2.0"),
+                "filesmith-v0.2.0-linux-x86_64.zip"
+            ))
+        );
+        for bad in [
+            url.replace(REPO, "other/repo"),
+            url.replace("v0.2.0", "latest"),
+            url.replace("v0.2.0/", "v0.2.0/subdir/"),
+            url.replace("https:", "http:"),
+        ] {
+            assert_eq!(api_lookup(&bad), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn network_errors_do_not_expose_request_urls() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(100))
+            .build()
+            .unwrap();
+        let err = send_request(client.get(format!("http://{addr}/asset?token=private")))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "Update request timed out");
+    }
+
+    #[test]
+    fn failed_checks_retry_early_even_after_restart() {
+        let mut data: Persisted = serde_json::from_str(r#"{"last_check":1000}"#).unwrap();
+        record_check(&mut data, false, 1100);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("state");
+        save_persisted(&file, &data);
+        let mut data = load_persisted(&file);
+        assert_eq!(data.last_check, 1000);
+        assert_eq!(next_check_delay(&data, 1160), RETRY_INTERVAL_SECS - 60);
+        assert_eq!(
+            next_check_delay(&data, 1100 + RETRY_INTERVAL_SECS),
+            STARTUP_DELAY.as_secs()
+        );
+        record_check(&mut data, true, 2000);
+        assert_eq!(next_check_delay(&data, 2000), CHECK_INTERVAL_SECS);
     }
 
     #[test]
@@ -1248,18 +1394,28 @@ mod tests {
     fn persists_throttle_and_skip_state() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("update.json");
-        assert!(should_auto_check(&load_persisted(&file), 1_000));
+        assert_eq!(
+            next_check_delay(&load_persisted(&file), 1_000),
+            STARTUP_DELAY.as_secs()
+        );
         save_persisted(
             &file,
             &Persisted {
                 last_check: 1_000,
                 skipped_version: Some("0.2.0".into()),
+                ..Default::default()
             },
         );
         let loaded = load_persisted(&file);
         assert_eq!(loaded.skipped_version.as_deref(), Some("0.2.0"));
-        assert!(!should_auto_check(&loaded, 1_000 + 60));
-        assert!(should_auto_check(&loaded, 1_000 + CHECK_INTERVAL_SECS));
+        assert_eq!(
+            next_check_delay(&loaded, 1_000 + 60),
+            CHECK_INTERVAL_SECS - 60
+        );
+        assert_eq!(
+            next_check_delay(&loaded, 1_000 + CHECK_INTERVAL_SECS),
+            STARTUP_DELAY.as_secs()
+        );
         assert!(is_dir_writable(dir.path()));
         assert!(is_dev_binary(Path::new("/tmp/app/target/debug/filesmith")));
         assert!(!is_dev_binary(Path::new(
