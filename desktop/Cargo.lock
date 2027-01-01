@@ -820,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "filesmith"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "axum",
  "axum-extra 0.10.3",
