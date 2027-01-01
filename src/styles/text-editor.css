@@ -43,7 +43,7 @@
 }
 .writing-status { flex-wrap: wrap; gap: 16px; font: 12px var(--mono); color: var(--soft); padding-top: 8px; }
 .writing-status [role=status] { margin-left: auto; font: 13px "IBM Plex Sans", sans-serif; gap: 6px; }
-.writing-status .text-counts { gap: inherit; }
+.writing-status .text-counts { gap: inherit; font-variant-numeric: tabular-nums; }
 .writing-status .text-zoom { gap: 1px; }
 .text-zoom .icon { width: 30px; }
 .text-zoom .icon:nth-child(2) { width: 44px; font: 12px var(--mono); }
@@ -88,7 +88,8 @@
 .writing-menu div:not([role]) { padding: 6px 10px; color: var(--soft); font-size: 13px; }
 .writing-menu svg.chosen { margin-left: auto; color: var(--accent); }
 .writing-menu :is([data-highlighted], [aria-selected=true], button:hover) { background: var(--hover); }
-.writing-menu.commands { max-height: min(36dvh, 320px); }
+.writing-menu.commands { max-height: min(36dvh, 320px); min-width: 224px; }
+.writing-menu.commands .command-hint { margin-left: auto; color: var(--soft); font: 12px var(--mono); }
 .writing-dialog { padding: 20px 24px 24px; }
 .writing-dialog p { color: var(--muted); margin: 12px 0 20px; overflow-wrap: anywhere; }
 .writing-dialog [role=alert] { color: var(--bad); }

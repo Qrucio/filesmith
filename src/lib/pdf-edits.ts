@@ -256,6 +256,20 @@ async function paintFieldEdits(
   }
 }
 
+export async function paintPageEdits(ctx: CanvasRenderingContext2D, page: PDFPageProxy, viewport: Viewport, edits: PdfEdit[]) {
+  if (edits.length) {
+    await paintFieldEdits(
+      ctx,
+      page,
+      viewport,
+      viewport.scale,
+      edits.filter((e): e is FieldEdit => e.type === "field"),
+    );
+    const marks = edits.filter((e): e is Mark => e.page === page.pageNumber && e.type !== "field");
+    paintMarks(ctx, marks, viewport, true);
+  }
+}
+
 /** Render a single PDF page (with any unbaked edits) as a PNG image blob. */
 export async function renderPagePng(
   pdf: PDFDocumentProxy,
@@ -281,17 +295,7 @@ export async function renderPagePng(
   try {
     await page.render({ canvas, viewport, background: "#fff" }).promise;
     const edits = options.hideOverlays ? [] : (options.edits ?? []);
-    if (edits.length) {
-      await paintFieldEdits(
-        ctx,
-        page,
-        viewport,
-        scale,
-        edits.filter((e): e is FieldEdit => e.type === "field"),
-      );
-      const marks = edits.filter((e): e is Mark => e.page === pageNumber && e.type !== "field");
-      paintMarks(ctx, marks, viewport, true);
-    }
+    await paintPageEdits(ctx, page, viewport, edits);
     return await encodeCanvas(canvas, "image/png");
   } finally {
     canvas.width = canvas.height = 0;

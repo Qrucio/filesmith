@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { EditorContent, type Editor } from "@tiptap/react";
 import type { PaperTone } from "./useWordView";
 import type { TextSettings } from "../../lib/text";
@@ -14,9 +14,10 @@ interface Props {
   settings: TextSettings;
   percent: number;
   tone: PaperTone;
+  onPages?: (count: number) => void;
 }
 
-export function WordPages({ editor, settings, percent, tone }: Props) {
+export function WordPages({ editor, settings, percent, tone, onPages }: Props) {
   const enabled = settings.format === "docx";
   const [pages, setPages] = useState(1);
   const stack = useRef<HTMLDivElement>(null);
@@ -41,6 +42,10 @@ export function WordPages({ editor, settings, percent, tone }: Props) {
     measure();
     return () => observer.disconnect();
   }, [enabled, margin, pitch]);
+
+  useEffect(() => {
+    if (enabled) onPages?.(pages);
+  }, [enabled, pages, onPages]);
 
   const style = enabled
     ? ({

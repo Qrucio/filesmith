@@ -99,8 +99,6 @@ pub(crate) struct TextMeta {
     pub gutter_lines: usize,
     pub gutter_text: String,
     pub code_wrap: bool,
-    pub goto_open: bool,
-    goto_input: TextEdit,
 }
 
 fn compute_tokens(format: TextFormat, text: &str) -> Vec<Token> {
@@ -143,7 +141,8 @@ impl TextMeta {
             positions: [[0.; 2]; 2],
             match_idx: 0,
             matches: Default::default(),
-            baseline: (!loaded.format.is_rich()).then(|| Arc::from(loaded.content.as_str())),
+            baseline: (loaded.format != TextFormat::Docx)
+                .then(|| Arc::from(loaded.content.as_str())),
             format: loaded.format,
             dirty: false,
             crlf: loaded.crlf,
@@ -155,14 +154,14 @@ impl TextMeta {
             gutter_lines: lines,
             gutter_text,
             code_wrap: false,
-            goto_open: false,
-            goto_input: TextEdit::new(""),
         }
     }
 
     pub(crate) fn refresh_code(&mut self, text: &str) {
         self.matches.take();
-        if let Some(saved) = self.baseline.as_deref() {
+        if !self.format.is_rich()
+            && let Some(saved) = self.baseline.as_deref()
+        {
             self.dirty = text != saved;
         }
         if self.format == TextFormat::Markdown {
@@ -315,64 +314,103 @@ pub(crate) fn toggle_wrap(s: &mut State, tx: &mut Tx) {
     }
 }
 
-pub(crate) fn open_goto(s: &mut State, tx: &mut Tx) {
-    if let Some(d) = s
-        .doc_mut()
-        .filter(|d| d.kind() == Kind::Text && !d.loading && d.large_doc.is_none())
-        && let Some(meta) = d.text_meta.as_mut()
+pub(super) fn zoom(s: &mut State, key: char, tx: &mut Tx) {
+    let old = s.font_scale;
+    let step = match key {
+        '0' => 10.,
+        '-' => old * 10. - 1.,
+        _ => old * 10. + 1.,
+    };
+    let scale = step.round().clamp(7., 20.) / 10.;
+    s.font_scale = scale;
+    if let Some(d) = s.doc()
+        && let Some(doc) = &d.large_doc
     {
-        d.find_open = false;
-        meta.goto_open = true;
-        let cur = d
-            .body
-            .as_ref()
-            .map(|te| te.line_of_byte(te.focus) + 1)
-            .unwrap_or(1);
-        meta.goto_input = TextEdit::new(cur.to_string());
-        meta.goto_input.set_selection(0, meta.goto_input.text.len());
-        tx.focus("goto-line-input", false);
-        tx.animated();
+        tx.scroll_to_instant(
+            format!("large-scroll-{}", d.id),
+            0.,
+            doc.scroll_y * scale / old,
+        );
     }
+    feedback::text_zoom(s, tx);
+    tx.instant();
+}
+
+pub(crate) fn open_goto(s: &mut State, tx: &mut Tx) {
+    let scale = s.font_scale;
+    let Some(d) = s.doc_mut() else { return };
+    let cur = if let Some(ld) = &d.large_doc {
+        ld.first_visible_line(scale)
+    } else if let Some(meta) = d.text_meta.as_ref()
+        && meta.history_preview.is_none()
+        && !(meta.format == TextFormat::Markdown && meta.markdown.mode == markdown::Mode::Preview)
+    {
+        d.body
+            .as_ref()
+            .map_or(1, |te| te.line_of_byte(te.focus) + 1)
+    } else {
+        return;
+    };
+    d.find_open = false;
+    let mut input = TextEdit::new(cur.to_string());
+    input.set_selection(0, input.text.len());
+    d.goto_input = Some(input);
+    tx.focus("goto-line-input", false);
+    tx.animated();
 }
 
 pub(crate) fn close_goto(s: &mut State, tx: &mut Tx) {
-    if let Some(d) = s.doc_mut()
-        && let Some(meta) = d.text_meta.as_mut()
-    {
-        let id = d.id;
-        meta.goto_open = false;
-        tx.focus(format!("doc-body-{id}"), false);
+    if let Some(d) = s.doc_mut() {
+        d.goto_input = None;
+        if d.body.is_some() {
+            tx.focus(format!("doc-body-{}", d.id), false);
+        }
         tx.animated();
     }
 }
 
 fn submit_goto(s: &mut State, tx: &mut Tx) {
+    let scale = s.font_scale;
     let Some(d) = s.doc_mut() else { return };
     let id = d.id;
+    let Some(input) = d.goto_input.take() else {
+        return;
+    };
+    let parsed = input.text.trim().parse::<usize>().ok().filter(|&n| n >= 1);
+    if let Some(doc) = &mut d.large_doc {
+        if let Some(n) = parsed {
+            doc.goto(id, n, tx);
+        }
+        return;
+    }
     let Some(meta) = d.text_meta.as_mut() else {
         return;
     };
-    let parsed = meta.goto_input.text.trim().parse::<usize>().ok();
-    meta.goto_open = false;
     let scroll_key = main_scroll_key(id, meta);
-    let is_code = meta.format.lang().is_some();
-    if let Some(target_line) = parsed.filter(|&n| n >= 1)
+    let line_h = if meta.format.lang().is_some() {
+        CODE_LINE_H
+    } else if meta.format.is_rich()
+        || (meta.format == TextFormat::Markdown && meta.markdown.mode == markdown::Mode::Write)
+    {
+        27.
+    } else {
+        24.
+    };
+    if let Some(target_line) = parsed
         && let Some(te) = d.body.as_mut()
     {
         let max_line = line_count(&te.text).max(1);
         let idx = target_line.min(max_line) - 1;
         let range = te.line_range(idx);
         te.set_caret(range.start);
-        if is_code {
-            let y = (idx as f32 * CODE_LINE_H - 80.).max(0.);
-            tx.scroll_to_y(scroll_key, y);
-        }
+        let y = (idx as f32 * line_h * scale - 80.).max(0.);
+        tx.scroll_to_y(scroll_key, y);
     }
     tx.focus(format!("doc-body-{id}"), false);
 }
 
-fn goto_bar(meta: &TextMeta, t: &Theme, ic: &Icons, width: f32) -> El {
-    let total = meta.gutter_lines.max(1);
+pub(super) fn goto_bar(input: &TextEdit, t: &Theme, ic: &Icons, width: f32, total: usize) -> El {
+    let total = total.max(1);
     row()
         .key("goto-bar")
         .on_escape(close_goto)
@@ -392,7 +430,7 @@ fn goto_bar(meta: &TextMeta, t: &Theme, ic: &Icons, width: f32) -> El {
                 .radius(7.)
                 .fill(t.field)
                 .child(
-                    text_input(&meta.goto_input, ui::sans(14., 400.).lh(20.))
+                    text_input(input, ui::sans(14., 400.).lh(20.))
                         .key("goto-line-input")
                         .single_line()
                         .label("Line number")
@@ -400,9 +438,7 @@ fn goto_bar(meta: &TextMeta, t: &Theme, ic: &Icons, width: f32) -> El {
                         .grow(1.)
                         .h(20.)
                         .color(t.ink)
-                        .on_edit_opt(|s: &mut State| {
-                            Some(&mut s.doc_mut()?.text_meta.as_mut()?.goto_input)
-                        })
+                        .on_edit_opt(|s: &mut State| s.doc_mut()?.goto_input.as_mut())
                         .on_submit(submit_goto),
                 ),
         )
@@ -536,7 +572,11 @@ fn restore_preview(s: &mut State, id: u64, tx: &mut Tx) {
         let text = edit.text.clone();
         if let Some(meta) = d.text_meta.as_mut() {
             meta.dirty = format == TextFormat::Docx;
-            meta.baseline = (!format.is_rich()).then(|| Arc::from(text.as_str()));
+            meta.baseline = match format {
+                TextFormat::Docx => None,
+                TextFormat::Html => Some(Arc::from(writing::split_html_body(&preview.raw).0.as_str())),
+                _ => Some(Arc::from(text.as_str())),
+            };
             if format == TextFormat::Html {
                 meta.html_shell = shell;
             }
@@ -602,6 +642,17 @@ fn mark_dirty(s: &mut State, id: u64) {
 
 fn word_count(text: &str) -> usize {
     text.split_whitespace().count()
+}
+
+fn word_status(te: &TextEdit) -> String {
+    let words = word_count(&te.text);
+    if !te.selected().is_empty() {
+        format!("{} / {words} words", word_count(te.selected()))
+    } else if words == 1 {
+        "1 word".into()
+    } else {
+        format!("{words} words")
+    }
 }
 
 fn line_count(text: &str) -> usize {
@@ -735,7 +786,7 @@ pub(crate) fn save_to_path(
         return Err("Choose a Markdown, HTML or plain text extension.".into());
     }
     if !update_path
-        && !meta.format.is_rich()
+        && meta.format != TextFormat::Docx
         && dest.is_file()
         && let Some(expected) = meta.baseline.as_deref()
         && let Ok(disk) = writing::read_text(&dest, &engine::extension(&dest))
@@ -798,7 +849,11 @@ pub(crate) fn save_to_path(
         }
     }
     if let (Some(meta), Some(te)) = (&mut d.text_meta, &d.body) {
-        meta.baseline = (!target_format.is_rich()).then(|| Arc::from(te.text.as_str()));
+        meta.baseline = match target_format {
+            TextFormat::Docx => None,
+            TextFormat::Html => Some(Arc::from(writing::split_html_body(&payload).0.as_str())),
+            _ => Some(Arc::from(te.text.as_str())),
+        };
         meta.matches.take();
     }
     s.message.clear();
@@ -890,7 +945,7 @@ fn save_button(
         "Save (Ctrl+S)"
     };
     let highlighted = dirty && format != TextFormat::Docx && !previewing;
-    let enabled = !previewing || format == TextFormat::Docx;
+    let enabled = !previewing;
     let mut btn = row()
         .key("text-save")
         .label(label)
@@ -1232,18 +1287,18 @@ fn toolbar(s: &State, d: &Doc, te: &TextEdit, meta: &TextMeta, t: &Theme, width:
         }
     } else {
         let kind_label = meta.format.lang().map_or("Plain text", Lang::label);
-        let detail = if meta.format.lang().is_some() {
+        let detail = if !te.selected().is_empty() {
+            word_status(te)
+        } else if meta.format.lang().is_some() {
             let row = te.line_of_byte(te.focus) + 1;
             let prefix = &te.text[..te.focus];
             let line = prefix.rsplit_once('\n').map_or(prefix, |(_, tail)| tail);
             let column = line.chars().count() + 1;
             format!("Ln {row}, Col {column}")
         } else {
-            let words = word_count(&te.text);
             let lines = line_count(&te.text);
-            let word_lbl = if words == 1 { "word" } else { "words" };
             let line_lbl = if lines == 1 { "line" } else { "lines" };
-            format!("{words} {word_lbl} · {lines} {line_lbl}")
+            format!("{} · {lines} {line_lbl}", word_status(te))
         };
         let mut detail = t.number(detail, t.soft);
         if meta.format.lang().is_some() && !previewing {
@@ -1260,11 +1315,11 @@ fn toolbar(s: &State, d: &Doc, te: &TextEdit, meta: &TextMeta, t: &Theme, width:
     }
 
     bar = bar.child(el().grow(1.));
-    if rich && width >= 960. {
-        let words = word_count(&te.text);
-        let word_lbl = if words == 1 { "word" } else { "words" };
+    if (rich && width >= 960.)
+        || (meta.format == TextFormat::Markdown && width >= 960. && !te.selected().is_empty())
+    {
         bar = bar
-            .child(t.number(format!("{words} {word_lbl}"), t.soft))
+            .child(t.number(word_status(te), t.soft))
             .child(el().w(8.));
     }
     if !rich
@@ -1819,8 +1874,8 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
                 search_changed,
                 jump_match,
             )
-        } else if meta.goto_open {
-            goto_bar(meta, t, ic, body_w)
+        } else if let Some(input) = &d.goto_input {
+            goto_bar(input, t, ic, body_w, line_count(&active_te.text))
         } else {
             toolbar(s, d, active_te, meta, t, body_w)
         },
@@ -1831,16 +1886,17 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
         main_col = main_col.child(preview_banner(id, &preview.label, t));
     }
 
+    let scale = s.font_scale;
     let body_style = if meta.format.is_rich() || rendered || visual {
-        ui::sans(16.5, 400.).lh(27.)
+        ui::sans(16.5 * scale, 400.).lh(27. * scale)
     } else if code_lang.is_some() {
-        rune::TextStyle::new(13.5, 400.)
+        rune::TextStyle::new(13.5 * scale, 400.)
             .family(rune::Family::Named("IBM Plex Mono"))
-            .lh(CODE_LINE_H)
+            .lh(CODE_LINE_H * scale)
     } else {
-        rune::TextStyle::new(14.5, 400.)
+        rune::TextStyle::new(14.5 * scale, 400.)
             .family(rune::Family::Named("IBM Plex Mono"))
-            .lh(24.)
+            .lh(24. * scale)
     };
     let mut editor = text_input(active_te, body_style)
         .key(if previewing {
@@ -1921,7 +1977,7 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
         editor = editor.rich_style(rich_style(t)).code_spacing(8.);
     } else if md {
         if visual {
-            editor = meta.markdown.decorate(editor, active_te, t);
+            editor = meta.markdown.decorate(editor, active_te, t, scale);
         }
         editor = markdown::editor_keys(editor, id);
     }
@@ -1945,7 +2001,7 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
             meta.gutter_text.clone()
         };
         let digits = lines.to_string().len().max(2);
-        let gutter_w = (digits as f32 * 8.2 + 24.).round();
+        let gutter_w = (digits as f32 * 8.2 * scale + 24.).round();
         let code_row = if meta.code_wrap {
             row().w(body_w)
         } else {
@@ -1966,9 +2022,9 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
                 .child(
                     rune::text(gutter)
                         .font(
-                            rune::TextStyle::new(12.5, 400.)
+                            rune::TextStyle::new(12.5 * scale, 400.)
                                 .family(rune::Family::Named("IBM Plex Mono"))
-                                .lh(CODE_LINE_H),
+                                .lh(CODE_LINE_H * scale),
                         )
                         .color(t.soft),
                 ),
@@ -1993,7 +2049,7 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
     }
     if split && let Some(preview) = &meta.markdown.rendered {
         let half = (body_w / 2.).floor();
-        let preview = text_input(preview, ui::sans(16., 400.).lh(26.))
+        let preview = text_input(preview, ui::sans(16. * scale, 400.).lh(26. * scale))
             .key(format!("md-render-{id}"))
             .label("Markdown preview")
             .read_only(true)
@@ -2095,6 +2151,11 @@ fn indent_lines(te: &mut TextEdit, indent_unit: &str, dedent: bool) {
         te.paste(indent_unit);
         return;
     }
+    indent_block(te, indent_unit, dedent);
+}
+
+fn indent_block(te: &mut TextEdit, indent_unit: &str, dedent: bool) {
+    let (a, b) = te.range();
     let start = te.text[..a].rfind('\n').map_or(0, |n| n + 1);
     let last = if b > a && te.text.as_bytes().get(b - 1) == Some(&b'\n') {
         b - 1
@@ -2167,6 +2228,35 @@ mod tests {
         doc.body = Some(build_edit(&loaded));
         doc.text_meta = Some(TextMeta::from_loaded(&loaded));
         doc
+    }
+
+    #[test]
+    fn text_zoom_clamps_and_resets_without_editing() {
+        let mut s = State::empty();
+        let mut tx = Tx::default();
+        s.docs.push(markdown_doc("word"));
+        s.active = Some(0);
+        for _ in 0..15 {
+            zoom(&mut s, '=', &mut tx);
+        }
+        assert_eq!(s.font_scale, 2.);
+        for _ in 0..15 {
+            zoom(&mut s, '-', &mut tx);
+        }
+        assert_eq!(s.font_scale, 0.7);
+        zoom(&mut s, '0', &mut tx);
+        assert_eq!(s.font_scale, 1.);
+        assert!(s.feedback.is_none());
+        assert_eq!(s.docs[0].body.as_ref().unwrap().text, "word");
+        assert!(!s.docs[0].text_meta.as_ref().unwrap().dirty);
+    }
+
+    #[test]
+    fn word_count_tracks_selection_without_changing_text() {
+        let mut edit = TextEdit::new("one two three");
+        assert_eq!(word_status(&edit), "3 words");
+        edit.set_selection(7, 0);
+        assert_eq!(word_status(&edit), "2 / 3 words");
     }
 
     #[test]
@@ -2354,5 +2444,28 @@ mod tests {
         let err = save_to_path(&mut s, id, path.clone(), false).unwrap_err();
         assert!(err.contains("changed on disk"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "external change");
+    }
+
+    #[test]
+    fn save_refuses_to_overwrite_external_html_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("page.html");
+        fs::write(&path, "<p>original</p>").unwrap();
+        let mut s = State::new();
+        s.open_external(std::slice::from_ref(&path));
+        let loaded = writing::read_text(&path, "html").unwrap();
+        let id = s.doc().unwrap().id;
+        {
+            let d = s.doc_mut().unwrap();
+            d.loading = false;
+            d.body = Some(build_edit(&loaded));
+            d.text_meta = Some(TextMeta::from_loaded(&loaded));
+            d.body.as_mut().unwrap().paste("local ");
+        }
+        mark_dirty(&mut s, id);
+        fs::write(&path, "<p>external change</p>").unwrap();
+        let err = save_to_path(&mut s, id, path.clone(), false).unwrap_err();
+        assert!(err.contains("changed on disk"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "<p>external change</p>");
     }
 }

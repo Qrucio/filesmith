@@ -31,12 +31,6 @@ interface Props {
   onNotice: (notice: { text: string; error?: boolean }) => void;
 }
 
-const extensions = [
-  ...documentExtensions,
-  Placeholder.configure({ placeholder: "Paste text or start typing. Use / for commands." }),
-  SlashCommands,
-];
-
 const zoomLevels = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 const wordLevels = [25, 33, ...zoomLevels];
 const zoomShortcuts = new Map<string, -1 | 0 | 1>([
@@ -63,6 +57,15 @@ export default function TextEditor({ text, focus, onFocus, onNotice }: Props) {
   const [link, setLink] = useState(false);
   const [source, setSource] = useState(false);
   const [zoom, setZoom] = useState(100);
+  const [pages, setPages] = useState(1);
+  const extensions = useMemo(
+    () => [
+      ...documentExtensions,
+      Placeholder.configure({ placeholder: "Paste text or start typing. Use / for commands." }),
+      SlashCommands.configure({ onLink: () => setLink(true) }),
+    ],
+    [],
+  );
   const scroll = useRef<HTMLDivElement>(null);
   const word = format === "docx";
   const paperTone = usePaperTone();
@@ -370,7 +373,13 @@ export default function TextEditor({ text, focus, onFocus, onNotice }: Props) {
               if (event.currentTarget === event.target) editor.commands.focus("end");
             }}
           >
-            <WordPages editor={editor} settings={draft.settings} percent={percent} tone={paperTone.tone} />
+            <WordPages
+              editor={editor}
+              settings={draft.settings}
+              percent={percent}
+              tone={paperTone.tone}
+              onPages={setPages}
+            />
           </div>
           {source && (
             <div className="source-pane">
@@ -402,6 +411,11 @@ export default function TextEditor({ text, focus, onFocus, onNotice }: Props) {
               {characters.toLocaleString()} {characters === 1 ? "character" : "characters"}
             </span>
             {readMinutes > 0 && <span>~{readMinutes} min read</span>}
+            {word && (
+              <span>
+                {pages.toLocaleString()} {pages === 1 ? "page" : "pages"}
+              </span>
+            )}
           </div>
           <div
             className={text.saved === false ? "unsaved" : ""}

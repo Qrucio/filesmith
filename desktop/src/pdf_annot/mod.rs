@@ -667,6 +667,7 @@ pub struct PdfAnnotState {
     pub loading: bool,
     /// Per-page annotations indexed by `orig_n - 1` (`page_slot`).
     pub pages: BTreeMap<usize, Vec<Annotation>>,
+    pub links: BTreeMap<u32, Vec<crate::pdf::links::Link>>,
     /// Original PDF objects removed/modified so saving removes them cleanly.
     pub deleted_source_objs: HashSet<ObjectId>,
     /// Page slots (`orig_n - 1`) whose base raster must be refreshed after a save or clean-base rebuild.
@@ -712,6 +713,7 @@ impl PdfAnnotState {
             loaded: false,
             loading: false,
             pages: BTreeMap::new(),
+            links: BTreeMap::new(),
             deleted_source_objs: HashSet::new(),
             dirty_base_pages: HashSet::new(),
             clean_base_path: None,

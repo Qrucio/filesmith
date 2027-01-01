@@ -389,6 +389,7 @@
   .pdf-zoom .pdf-zoom-reset { min-width: 50px; padding: 0 4px; font-size: 12px; }
 }
 @container pdf-editor (max-width: 360px) {
+  .pdf-toolbar-utility button.icon { width: 28px; }
   .pdf-export-badge { display: none; }
 }
 @media (max-width: 760px), (max-height: 520px) {

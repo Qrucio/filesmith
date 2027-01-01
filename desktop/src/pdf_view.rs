@@ -413,6 +413,9 @@ pub(super) fn grid_key(s: &mut State, key: &rune::Key, mods: rune::Mods, tx: &mu
     }
     let id = d.id;
     let total = d.data.pages.len();
+    let page = d.page;
+    let cols = grid_columns(d);
+    let plain = !mods.alt && !mods.ctrl && !mods.cmd && !mods.shift;
     match key {
         Key::Command('a') => {
             d.pdf_grid.selected = (0..total).collect();
@@ -421,22 +424,15 @@ pub(super) fn grid_key(s: &mut State, key: &rune::Key, mods: rune::Mods, tx: &mu
             true
         }
         Key::Command('z') => {
-            let has_annot_history = d.pdf_annots.as_ref().is_some_and(|a| {
-                if mods.shift {
-                    !a.redo.is_empty()
-                } else {
-                    !a.undo.is_empty()
-                }
-            });
-            if has_annot_history {
-                return false;
+            let has_history = if mods.shift {
+                !d.pdf_grid.redo.is_empty()
+            } else {
+                !d.pdf_grid.undo.is_empty()
+            };
+            if has_history {
+                restore_grid_pages(s, id, mods.shift);
+                tx.animated();
             }
-            let history = if mods.shift { &d.pdf_grid.redo } else { &d.pdf_grid.undo };
-            if history.is_empty() {
-                return false;
-            }
-            restore_grid_pages(s, id, mods.shift);
-            tx.animated();
             true
         }
         Key::Delete | Key::Backspace => {
@@ -452,6 +448,18 @@ pub(super) fn grid_key(s: &mut State, key: &rune::Key, mods: rune::Mods, tx: &mu
         Key::Right if mods.alt => {
             nudge_selected_pages(s, id, 1);
             tx.animated();
+            true
+        }
+        Key::Up if plain && total > 0 => {
+            jump(s, page.saturating_sub(cols), tx);
+            true
+        }
+        Key::Down if plain && total > 0 => {
+            jump(s, page.saturating_add(cols).min(total - 1), tx);
+            true
+        }
+        Key::Enter if plain && total > 0 => {
+            exit_grid_to_page(s, Some(page), true, tx);
             true
         }
         _ => false,
@@ -1205,6 +1213,12 @@ fn scroll_to_page(s: &mut State, target_idx: usize, stage_w: f32, stage_h: f32, 
         d.pdf_anchor_page = idx;
         d.pdf_anchor_frac = 0.0;
         d.pdf_pending_scroll = None;
+        if grid_columns(d) >= 2 {
+            d.pdf_grid.selected.clear();
+            d.pdf_grid.selected.insert(idx);
+            d.pdf_grid.anchor = Some(idx);
+            d.pdf_grid.confirm_delete = false;
+        }
         PDF_FIND_CACHE.with(|cache| cache.borrow_mut().set_pending_rect(d.id, None));
         d.pdf_page_input = TextEdit::new((idx + 1).to_string());
         let offsets = page_top_offsets(d, stage_w, stage_h);
@@ -1221,22 +1235,13 @@ fn scroll_to_page(s: &mut State, target_idx: usize, stage_w: f32, stage_h: f32, 
 
 pub(super) fn next_match(s: &mut State, delta: isize, tx: &mut Tx) {
     let Some(d) = s.doc() else { return };
-    navigate_find(
-        s,
-        Some(delta),
-        None,
-        true,
-        d.pdf_last_stage_w,
-        d.pdf_height,
-        tx,
-    );
+    navigate_find(s, Some(delta), None, d.pdf_last_stage_w, d.pdf_height, tx);
 }
 
 fn navigate_find(
     s: &mut State,
     delta: Option<isize>,
     exact: Option<usize>,
-    switch_to_read: bool,
     stage_w: f32,
     stage_h: f32,
     tx: &mut Tx,
@@ -1272,58 +1277,54 @@ fn navigate_find(
             .map(|r| rotate_rect_cw(r, rot).y.clamp(0.0, 1.0))
             .unwrap_or(0.0);
 
-        if d.pdf_mode != PdfViewMode::Read {
-            if !switch_to_read {
-                return;
-            }
+        if d.pdf_mode == PdfViewMode::Reflow {
             d.page = idx;
             d.pdf_anchor_page = idx;
             d.pdf_anchor_frac = anchor_frac;
-            d.pdf_page_input = TextEdit::new((idx + 1).to_string());
-            d.pdf_resume = None;
+            d.pdf_reflow_progress = None;
+            // Keep the same match if the reader explicitly returns to the sheets.
             d.pdf_pending_scroll = Some(idx);
-            d.pdf_mode = PdfViewMode::Read;
             PDF_FIND_CACHE.with(|cache| {
                 cache
                     .borrow_mut()
-                    .set_pending_rect(d.id, hit.rect.map(|r| (idx, r)));
+                    .set_pending_rect(d.id, hit.rect.map(|r| (idx, r)))
             });
-            d.id
-        } else {
-            d.page = idx;
-            d.pdf_page_input = TextEdit::new((idx + 1).to_string());
-            d.pdf_pending_scroll = None;
-            PDF_FIND_CACHE.with(|cache| cache.borrow_mut().set_pending_rect(d.id, None));
-            let offsets = page_top_offsets(d, stage_w, stage_h);
-            let x = find_scroll_x(d, idx, hit.rect, stage_w);
-            let y = offsets
-                .get(idx)
-                .map(|&(top, h)| {
-                    if d.pdf_fit_mode != PdfFitMode::Page
-                        && let Some(r) = hit.rect
-                    {
-                        let r = rotate_rect_cw(r, rot);
-                        let local_y = top + r.y * h - d.pdf_scroll[1];
-                        if local_y >= 12. && local_y + r.h * h <= stage_h - 12. {
-                            return d.pdf_scroll[1];
-                        }
-                    }
-                    find_scroll_y(top, h, hit.rect, rot, stage_h, d.pdf_fit_mode)
-                })
-                .unwrap_or(0.);
-            if y != d.pdf_scroll[1] {
-                d.pdf_anchor_page = idx;
-                let (top, height) = offsets[idx];
-                d.pdf_anchor_frac = if d.pdf_fit_mode == PdfFitMode::Page {
-                    0.
-                } else {
-                    ((y + STACK_PAD_Y - top) / height.max(1.)).clamp(0., 1.)
-                };
-            }
-            d.pdf_scroll = [x, y];
-            tx.scroll_to_instant(format!("pdf-read-scroll-{}", d.id), x, y);
-            d.id
+            reveal_reflow_hit(d.id, idx, tx);
+            return;
         }
+        d.page = idx;
+        d.pdf_page_input = TextEdit::new((idx + 1).to_string());
+        d.pdf_pending_scroll = None;
+        PDF_FIND_CACHE.with(|cache| cache.borrow_mut().set_pending_rect(d.id, None));
+        let offsets = page_top_offsets(d, stage_w, stage_h);
+        let x = find_scroll_x(d, idx, hit.rect, stage_w);
+        let y = offsets
+            .get(idx)
+            .map(|&(top, h)| {
+                if d.pdf_fit_mode != PdfFitMode::Page
+                    && let Some(r) = hit.rect
+                {
+                    let r = rotate_rect_cw(r, rot);
+                    let local_y = top + r.y * h - d.pdf_scroll[1];
+                    if local_y >= 12. && local_y + r.h * h <= stage_h - 12. {
+                        return d.pdf_scroll[1];
+                    }
+                }
+                find_scroll_y(top, h, hit.rect, rot, stage_h, d.pdf_fit_mode)
+            })
+            .unwrap_or(0.);
+        if y != d.pdf_scroll[1] {
+            d.pdf_anchor_page = idx;
+            let (top, height) = offsets[idx];
+            d.pdf_anchor_frac = if d.pdf_fit_mode == PdfFitMode::Page {
+                0.
+            } else {
+                ((y + STACK_PAD_Y - top) / height.max(1.)).clamp(0., 1.)
+            };
+        }
+        d.pdf_scroll = [x, y];
+        tx.scroll_to_instant(format!("pdf-read-scroll-{}", d.id), x, y);
+        d.id
     };
     s.schedule_pdf_pages(doc_id, stage_w);
 }
@@ -1740,6 +1741,51 @@ fn reflow(s: &mut State) {
         }
     }
 }
+fn page_label(d: &Doc, idx: usize) -> Option<&str> {
+    let &(orig, _) = d.data.pages.get(idx)?;
+    d.pdf_meta
+        .page_labels
+        .get(orig as usize - 1)
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+fn page_target(d: &Doc, input: &str) -> Option<usize> {
+    let input = input.trim();
+    // A physical number is unambiguous even when several sections restart at 1.
+    if let Ok(n) = input.parse::<usize>()
+        && (1..=d.data.pages.len()).contains(&n)
+    {
+        return Some(n - 1);
+    }
+    (0..d.data.pages.len())
+        .find(|&idx| page_label(d, idx).is_some_and(|s| s.eq_ignore_ascii_case(input)))
+}
+
+fn follow_link(s: &mut State, orig: u32, index: usize, tx: &mut Tx) {
+    let Some(d) = s.doc() else { return };
+    let Some(ann) = d
+        .pdf_annots
+        .as_ref()
+        .filter(|a| a.tool == crate::pdf_annot::AnnotTool::Select)
+    else {
+        return;
+    };
+    let Some(link) = ann.links.get(&orig).and_then(|v| v.get(index)) else {
+        return;
+    };
+    match &link.target {
+        pdf::links::Target::Page(n) => {
+            if let Some(idx) = d.data.pages.iter().position(|(p, _)| p == n) {
+                jump(s, idx, tx);
+            }
+        }
+        pdf::links::Target::Url(url) => {
+            let _ = tx.open_url(url);
+        }
+    }
+}
+
 fn jump(s: &mut State, n: usize, tx: &mut Tx) {
     let Some(d) = s.doc() else { return };
     let (w, h) = (d.pdf_last_stage_w, d.pdf_height);
@@ -1939,7 +1985,7 @@ fn find_tools(
                             let (_, results, _) = current_find_results(d);
                             let i = results.hits.partition_point(|hit| hit.page_idx < d.page);
                             let target = if i == results.hits.len() { 0 } else { i };
-                            navigate_find(s, None, Some(target), false, w, h, tx);
+                            navigate_find(s, None, Some(target), w, h, tx);
                         })
                         .on_key_preview(move |s: &mut State, ev, tx| {
                             let delta = match ev.key {
@@ -1948,11 +1994,11 @@ fn find_tools(
                                 rune::Key::Down => 1,
                                 _ => return false,
                             };
-                            navigate_find(s, Some(delta), None, true, w, h, tx);
+                            navigate_find(s, Some(delta), None, w, h, tx);
                             true
                         })
                         .on_submit(move |s: &mut State, tx: &mut Tx| {
-                            navigate_find(s, Some(1), None, true, w, h, tx);
+                            navigate_find(s, Some(1), None, w, h, tx);
                         }),
                 )
                 .child(t.number(status, t.soft).key("pdf-find-count")),
@@ -1971,7 +2017,7 @@ fn find_tools(
                 .disabled(count == 0)
                 .opacity(if count > 0 { 1. } else { 0.35 })
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    navigate_find(s, Some(delta), None, true, w, h, tx);
+                    navigate_find(s, Some(delta), None, w, h, tx);
                     tx.focus("pdf-find-input", false);
                 }),
         );
@@ -2068,7 +2114,7 @@ fn results_menu(
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 set_results_open(id, false);
-                navigate_find(s, None, Some(idx), true, w, h, tx);
+                navigate_find(s, None, Some(idx), w, h, tx);
                 tx.focus("pdf-find-input", false);
             })
     };
@@ -2157,7 +2203,11 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
     let toolbar_h = if show_toolbar { TOOLBAR_H } else { 0. };
     let avail_h = height - toolbar_h;
     let total = d.data.pages.len();
-    let counter_w = 28. + 16. * total.to_string().len() as f32;
+    let physical = (d.page + 1).to_string();
+    let logical = page_label(d, d.page).filter(|s| *s != physical);
+    let counter_w = 28.
+        + 16. * total.to_string().len() as f32
+        + logical.map_or(0., |s| (24. + s.chars().count() as f32 * 8.).min(88.));
     let zoom_label = format!("{:.0}%", scale(d, avail_w, avail_h) * 100.);
     let page_jump = if d.pdf_jump_edit {
         row()
@@ -2197,8 +2247,8 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
                     let Some(d) = s.doc_mut() else { return };
                     d.pdf_jump_edit = false;
                     tx.focus("pdf-page-jump", false);
-                    if let Ok(p) = d.pdf_page_input.text.trim().parse::<usize>() {
-                        scroll_to_page(s, p.saturating_sub(1), avail_w, avail_h, tx);
+                    if let Some(idx) = page_target(d, &d.pdf_page_input.text) {
+                        scroll_to_page(s, idx, avail_w, avail_h, tx);
                     }
                 }),
             )
@@ -2223,7 +2273,14 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
             .press(t.line)
             .press_motion(ease(0.09), ease(0.16))
             .press_scale(0.97)
-            .child(t.number((d.page + 1).to_string(), t.ink))
+            .child(
+                t.number(
+                    logical.map_or_else(|| physical.clone(), |s| format!("{s}  ·  {physical}")),
+                    t.ink,
+                )
+                .max_w(counter_w - 22. - total.to_string().len() as f32 * 8.)
+                .truncate_middle(),
+            )
             .child(t.label("/", 13., 400., t.soft))
             .child(t.number(total.to_string(), t.soft))
             .on_press(|s: &mut State, tx: &mut Tx| {
@@ -2492,7 +2549,8 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
             }),
         PdfViewMode::Reflow => {
             let id = d.id;
-            reflow_stage(d, t).on_mount(move |s: &mut State, _tx| s.index_pdf(id))
+            reflow_stage(d, t, hits, active_hit_idx)
+                .on_mount(move |s: &mut State, _tx| s.index_pdf(id))
         }
     };
 
@@ -2522,51 +2580,61 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
             root = root.child(overlay);
         }
     }
-    if d.pdf_mode == PdfViewMode::Read
-        && grid_columns(d) < 2
-        && let Some(picker) = crate::pdf_annot::ui::selection_picker(d, t, ic)
-            .or_else(|| crate::pdf_annot::ui::selected_annot_bar(d, t, ic))
-    {
-        let top_docked = annot_bar_open
-            && d.pdf_annots
-                .as_ref()
-                .is_some_and(|a| a.bar_dock == crate::pdf_annot::DockEdge::Top);
-        let top_clearance = if top_docked {
-            crate::pdf_annot::ui::BAR_INSET + crate::pdf_annot::ui::BAR_THICKNESS + 8.0
-        } else {
-            14.0
-        };
-        let approx_bar_size = [292.0, 38.0];
-        let [left_x, top_y] = crate::pdf_annot::ui::floating_target_rect(
+    if d.pdf_mode == PdfViewMode::Read && grid_columns(d) < 2 {
+        let is_pending_sel = d.pdf_annots.as_ref().is_some_and(|a| {
+            a.tool == crate::pdf_annot::AnnotTool::Select
+                && a.pending_selection
+                    .as_ref()
+                    .is_some_and(|sel| !sel.rects.is_empty())
+        });
+        let target = crate::pdf_annot::ui::floating_target_rect(
             d,
             sidebar_target,
             toolbar_h,
             avail_w,
             avail_h,
-        )
-        .map(|target| {
-            crate::pdf_annot::ui::floating_bar_pos(
-                target,
-                approx_bar_size,
-                sidebar_target,
-                toolbar_h,
-                avail_w,
-                avail_h,
-                top_clearance,
-            )
-        })
-        .unwrap_or_else(|| {
-            [
-                sidebar_target + (avail_w - approx_bar_size[0]).max(0.0) * 0.5,
-                toolbar_h + top_clearance,
-            ]
-        });
-        root = root.child(
-            row()
-                .key("pdf-annot-float-wrap")
-                .absolute(left_x, top_y)
-                .child(picker),
         );
+        let sel_offscreen = is_pending_sel
+            && target.is_none_or(|t| t[1] + t[3] < toolbar_h || t[1] > toolbar_h + avail_h);
+        if !sel_offscreen
+            && let Some(picker) = crate::pdf_annot::ui::selection_picker(d, t, ic)
+                .or_else(|| crate::pdf_annot::ui::selected_annot_bar(d, t, ic))
+        {
+            let top_docked = annot_bar_open
+                && d.pdf_annots
+                    .as_ref()
+                    .is_some_and(|a| a.bar_dock == crate::pdf_annot::DockEdge::Top);
+            let top_clearance = if top_docked {
+                crate::pdf_annot::ui::BAR_INSET + crate::pdf_annot::ui::BAR_THICKNESS + 8.0
+            } else {
+                14.0
+            };
+            let approx_bar_size = [292.0, 38.0];
+            let [left_x, top_y] = target
+                .map(|target| {
+                    crate::pdf_annot::ui::floating_bar_pos(
+                        target,
+                        approx_bar_size,
+                        sidebar_target,
+                        toolbar_h,
+                        avail_w,
+                        avail_h,
+                        top_clearance,
+                    )
+                })
+                .unwrap_or_else(|| {
+                    [
+                        sidebar_target + (avail_w - approx_bar_size[0]).max(0.0) * 0.5,
+                        toolbar_h + top_clearance,
+                    ]
+                });
+            root = root.child(
+                row()
+                    .key("pdf-annot-float-wrap")
+                    .absolute(left_x, top_y)
+                    .child(picker),
+            );
+        }
     }
     if d.pdf_mode == PdfViewMode::Read && grid_columns(d) >= 2 {
         let ops = &d.pdf_grid;
@@ -2898,43 +2966,53 @@ fn pdf_sidebar(d: &Doc, t: &Theme, ic: &crate::icons::Icons, avail_w: f32, avail
                         ),
                 );
             } else {
-                let active_outline = d
+                let resolved_outline: Vec<Option<usize>> = d
                     .pdf_meta
                     .outline
                     .iter()
-                    .enumerate()
-                    .filter(|(_, (_, _, target_page))| {
-                        target_page.saturating_sub(1) as usize <= d.page
+                    .map(|(_, _, target_page)| {
+                        d.data.pages.iter().position(|&(n, _)| n == *target_page)
                     })
-                    .last()
+                    .collect();
+                let active_outline = resolved_outline
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, target)| target.map(|idx| (i, idx)))
+                    .filter(|&(_, idx)| idx <= d.page)
+                    .max_by_key(|&(i, idx)| (idx, i))
                     .map(|(i, _)| i);
-                for (oi, (depth, title, target_page)) in d.pdf_meta.outline.iter().enumerate() {
-                    let target_idx = target_page.saturating_sub(1) as usize;
+                for (oi, (depth, title, _)) in d.pdf_meta.outline.iter().enumerate() {
+                    let target_idx = resolved_outline[oi];
                     let pad_l = (8.0 + (*depth as f32) * 12.0).min(48.0);
                     let active = active_outline == Some(oi);
-                    items = items.child(
-                        row()
-                            .key(format!("out-{oi}"))
-                            .role("button")
-                            .label(format!("{title}, page {target_page}"))
+                    let label = match target_idx {
+                        Some(idx) => format!("{title}, page {}", idx + 1),
+                        None => format!("{title}, page deleted"),
+                    };
+                    let mut btn = row()
+                        .key(format!("out-{oi}"))
+                        .role("button")
+                        .label(label)
+                        .checked(active)
+                        .w_full()
+                        .py(6.0)
+                        .pl(pad_l)
+                        .pr(6.)
+                        .gap(6.0)
+                        .center_y()
+                        .radius(6.0)
+                        .fill(if active {
+                            t.accent_bg
+                        } else {
+                            Color::TRANSPARENT
+                        });
+                    if let Some(idx) = target_idx {
+                        btn = btn
                             .focusable(true)
-                            .checked(active)
-                            .w_full()
-                            .py(6.0)
-                            .pl(pad_l)
-                            .pr(6.)
-                            .gap(6.0)
-                            .center_y()
-                            .radius(6.0)
-                            .fill(if active {
-                                t.accent_bg
-                            } else {
-                                Color::TRANSPARENT
-                            })
                             .hover(t.field)
                             .cursor(Cursor::Pointer)
                             .on_press(move |s: &mut State, tx: &mut Tx| {
-                                scroll_to_page(s, target_idx, avail_w, avail_h, tx);
+                                scroll_to_page(s, idx, avail_w, avail_h, tx);
                             })
                             .child(
                                 t.label(
@@ -2946,8 +3024,20 @@ fn pdf_sidebar(d: &Doc, t: &Theme, ic: &crate::icons::Icons, avail_w: f32, avail
                                 .grow(1.0)
                                 .wrap_anywhere(),
                             )
-                            .child(t.mono(target_page.to_string(), 12., 500.0, t.soft)),
-                    );
+                            .child(t.mono((idx + 1).to_string(), 12., 500.0, t.soft));
+                    } else {
+                        btn = btn
+                            .disabled(true)
+                            .cursor(Cursor::Default)
+                            .opacity(0.45)
+                            .child(
+                                t.label(title.clone(), 12.0, 400.0, t.soft)
+                                    .grow(1.0)
+                                    .wrap_anywhere(),
+                            )
+                            .child(t.mono("—", 12., 500.0, t.soft));
+                    }
+                    items = items.child(btn);
                 }
             }
             items
@@ -3350,6 +3440,26 @@ fn read_stage(
         );
 
         if !is_grid && !is_leaving {
+            let links = d
+                .pdf_annots
+                .as_ref()
+                .filter(|a| a.tool == crate::pdf_annot::AnnotTool::Select)
+                .and_then(|a| a.links.get(&orig_n))
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            // Place non-text link hit areas *under* selectable text. Rune handles
+            // link presses on the text itself, including cancellation on drag.
+            for (i, link) in links.iter().enumerate() {
+                let r = rotate_rect_cw(link.rect, rot);
+                sheet = sheet.child(
+                    el().key(format!("pdf-link-{orig_n}-{i}"))
+                        .absolute(r.x * pw, r.y * ph)
+                        .size(r.w * pw, r.h * ph)
+                        .cursor(Cursor::Pointer)
+                        .click_slop(3.)
+                        .on_press(move |s: &mut State, tx: &mut Tx| follow_link(s, orig_n, i, tx)),
+                );
+            }
             // Layer 2: Selectable text layer in single-column Read mode only.
             let scale = page_display_scale(d, orig_n, rot, pw, ph);
             if row_top + row_h >= center_y - stage_h && row_top <= center_y + row_h + stage_h {
@@ -3383,18 +3493,31 @@ fn read_stage(
                             run.size * scale
                         }
                         .clamp(1., 240.);
+                        let mut text = rune::text(run.text.clone())
+                            .key(format!("pt-{orig_n}-{ri}"))
+                            .font(sans(fs, 400.).tracking(0.).lh(rh))
+                            .color(Color::TRANSPARENT)
+                            .selectable(true)
+                            .selection_color(color("#1f4bff42"));
+                        if !links.is_empty() {
+                            for (i, link) in links.iter().enumerate() {
+                                if let Some(range) = run.link_range(link.rect) {
+                                    text = text.link(rune::Link::new(range, i.to_string()));
+                                }
+                            }
+                            text = text.link_cursor(Cursor::Pointer).on_link(
+                                move |s: &mut State, id, tx| {
+                                    if let Ok(index) = id.parse() {
+                                        follow_link(s, orig_n, index, tx);
+                                    }
+                                },
+                            );
+                        }
                         sel_layer = sel_layer.child(
                             el().key(format!("pr-{orig_n}-{ri}"))
                                 .w(rw + 2.)
                                 .h(rh)
-                                .child(
-                                    rune::text(run.text.clone())
-                                        .key(format!("pt-{orig_n}-{ri}"))
-                                        .font(sans(fs, 400.).tracking(0.).lh(rh))
-                                        .color(Color::TRANSPARENT)
-                                        .selectable(true)
-                                        .selection_color(color("#1f4bff42")),
-                                )
+                                .child(text)
                                 .absolute(rx, ry),
                         );
                     }
@@ -3830,13 +3953,23 @@ fn reflow_controls(d: &Doc, t: &Theme, ic: &crate::icons::Icons) -> El {
         .child(adjust("ref-plus", "Larger text", &ic.plus, 1.5))
 }
 
-fn reflow_stage(d: &Doc, t: &Theme) -> El {
+fn reveal_reflow_hit(id: u64, page: usize, tx: &mut Tx) {
+    tx.scroll_center_highlight_unless_visible_in_instant(
+        format!("pdf-reflow-scroll-{id}"),
+        format!("ref-pg-{page}"),
+        "reflow-active",
+    );
+}
+
+fn reflow_stage(d: &Doc, t: &Theme, hits: &[pdf::SearchHit], active: usize) -> El {
+    let id = d.id;
+    let mut hit_idx = 0;
     let mut article = col().w_full().max_w(680.).gap(32.).selection_group(true);
     for (idx, &(orig_n, _)) in d.data.pages.iter().enumerate() {
         let page_txt = d
             .pdf_texts
             .get(orig_n.saturating_sub(1) as usize)
-            .map(|s| s.trim())
+            .map(String::as_str)
             .unwrap_or("");
         let mut card = col().key(format!("ref-pg-{idx}")).w_full().gap(6.).child(
             row()
@@ -3849,7 +3982,22 @@ fn reflow_stage(d: &Doc, t: &Theme) -> El {
         );
         // The text may arrive after the reader mounts. Anchor once, with the
         // final page heights, so entering text view keeps the current page.
-        if idx == d.page && d.pdf_indexed && d.pdf_reflow_progress.is_none() {
+        if hits.get(active).is_some_and(|hit| hit.page_idx == idx) {
+            // Also reveal the first match when asynchronous indexing finishes.
+            card = card.child(
+                el().key(format!("reflow-match-{idx}"))
+                    .absolute(0., 0.)
+                    .size(0., 0.)
+                    .on_mount(move |_: &mut State, tx| {
+                        reveal_reflow_hit(id, idx, tx);
+                        tx.live_only();
+                    }),
+            );
+        } else if hits.is_empty()
+            && idx == d.page
+            && d.pdf_indexed
+            && d.pdf_reflow_progress.is_none()
+        {
             card = card.child(
                 el().key("reflow-anchor")
                     .absolute(0., 0.)
@@ -3860,7 +4008,7 @@ fn reflow_stage(d: &Doc, t: &Theme) -> El {
                     }),
             );
         }
-        if page_txt.is_empty() {
+        if page_txt.trim().is_empty() {
             card = card.child(
                 t.label(
                     if d.pdf_indexing {
@@ -3876,13 +4024,42 @@ fn reflow_stage(d: &Doc, t: &Theme) -> El {
                 .wrap(),
             );
         } else {
-            for line in page_txt.lines() {
+            let mut offset = 0;
+            for line in page_txt.split_inclusive('\n') {
                 let trimmed = line.trim();
+                let start = offset + line.len() - line.trim_start().len();
+                offset += line.len();
+                let mut marks = Vec::new();
+                while let Some(hit) = hits.get(hit_idx) {
+                    if hit.page_idx > idx || (hit.page_idx == idx && hit.page_range.start >= offset)
+                    {
+                        break;
+                    }
+                    let current = hit_idx == active;
+                    hit_idx += 1;
+                    if hit.page_idx != idx {
+                        continue;
+                    }
+                    let a = hit.page_range.start.saturating_sub(start);
+                    let b = hit.page_range.end.saturating_sub(start).min(trimmed.len());
+                    if a < b {
+                        let mark = rune::TextHighlight::new(
+                            a..b,
+                            color(if current { "#6b93ff88" } else { "#6b93ff38" }),
+                        );
+                        marks.push(if current {
+                            mark.key("reflow-active")
+                        } else {
+                            mark
+                        });
+                    }
+                }
                 if trimmed.is_empty() {
                     card = card.child(el().h(6.0));
                 } else {
                     card = card.child(
                         rune::text(trimmed.to_string())
+                            .text_highlights(marks)
                             .font(
                                 sans(d.pdf_reflow_size, 400.)
                                     .lh((d.pdf_reflow_size * 1.55).round()),
@@ -3899,7 +4076,6 @@ fn reflow_stage(d: &Doc, t: &Theme) -> El {
         article = article.child(card);
     }
 
-    let id = d.id;
     col()
         .key(format!("pdf-reflow-scroll-{id}"))
         .grow(1.0)
@@ -3946,6 +4122,32 @@ fn reflow_stage(d: &Doc, t: &Theme) -> El {
 #[cfg(test)]
 mod fit_tests {
     use super::*;
+
+    #[test]
+    fn reflow_navigates_utf8_matches_without_leaving_text_view() {
+        let mut s = State::empty();
+        let mut d = State::make_doc(927, None, "reflow".into(), Kind::Pdf);
+        d.data.pages = vec![(2, 0), (1, 0)];
+        d.pdf_meta.page_labels = vec!["iv".into(), "App-A".into()];
+        assert_eq!(page_target(&d, "IV"), Some(1));
+        assert_eq!(page_target(&d, "1"), Some(0));
+        assert_eq!(page_target(&d, "missing"), None);
+        d.pdf_texts = vec!["  İSTANBUL".into(), "Intro".into()];
+        d.find_input = TextEdit::new("i");
+        d.pdf_mode = PdfViewMode::Reflow;
+        d.find_open = true;
+        s.docs.push(d);
+        s.active = Some(0);
+        let mut tx = Tx::default();
+        next_match(&mut s, 1, &mut tx);
+        let d = s.doc().unwrap();
+        let (_, results, index) = current_find_results(d);
+        assert_eq!(d.pdf_mode, PdfViewMode::Reflow);
+        assert_eq!((d.page, index), (1, 1));
+        assert_eq!(&d.pdf_texts[0][results.hits[index].page_range.clone()], "İ");
+        next_match(&mut s, 1, &mut tx);
+        assert_eq!(s.doc().unwrap().page, 0);
+    }
 
     #[test]
     fn search_snippets_emphasize_original_text_after_unicode_case_folding() {

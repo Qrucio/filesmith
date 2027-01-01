@@ -64,6 +64,7 @@ pub struct Icons {
     pub strikethrough: Pixels,
     pub trash: Pixels,
     pub grip: Pixels,
+    pub printer: Pixels,
 }
 
 impl Icons {
@@ -120,6 +121,7 @@ impl Icons {
             strikethrough: Pixels::new(),
             trash: Pixels::new(),
             grip: Pixels::new(),
+            printer: Pixels::new(),
         }
     }
 
@@ -249,6 +251,9 @@ impl Icons {
             ),
             grip: raster(
                 r##"<circle cx="9" cy="6" r="1.35" fill="#ffffff" stroke="none"/><circle cx="15" cy="6" r="1.35" fill="#ffffff" stroke="none"/><circle cx="9" cy="12" r="1.35" fill="#ffffff" stroke="none"/><circle cx="15" cy="12" r="1.35" fill="#ffffff" stroke="none"/><circle cx="9" cy="18" r="1.35" fill="#ffffff" stroke="none"/><circle cx="15" cy="18" r="1.35" fill="#ffffff" stroke="none"/>"##,
+            ),
+            printer: raster(
+                r#"<path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8" rx="1"/>"#,
             ),
         }
     }

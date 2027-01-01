@@ -63,7 +63,7 @@ Choose **Text editor**, paste on the home screen or drop a file. New documents d
 - Edit the output filename before downloading. The archive icon saves a single file as a ZIP. Batch ZIPs include ready files, disambiguate duplicate names and exclude errors. Standard ZIP limits apply (under 4 GiB and up to 65,535 entries).
 - Individual settings override later batch edits. Reset a file to rejoin the batch. **Presets** stores named settings in local browser storage. Large video exports can use temporary browser-private files for preview and download.
 
-Press **?** for shortcuts. Use **L** for the magnifier, hold **Space** for differences, use **←** and **→** to switch files and press **Enter** to download. Clipboard copy writes PNG pixels, regardless of export format. Clipboard access requires localhost or HTTPS and browser permission.
+Press **?** for shortcuts. Use **L** for the magnifier, hold **Space** for differences, use **←** and **→** to switch files and press **Ctrl+Enter** (**Cmd+Enter** on macOS) to download. Clipboard copy writes PNG pixels, regardless of export format. Clipboard access requires localhost or HTTPS and browser permission.
 
 ## Editing video
 

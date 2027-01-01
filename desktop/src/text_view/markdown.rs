@@ -58,8 +58,8 @@ impl Markdown {
         }
     }
 
-    pub(super) fn decorate(&self, editor: El, te: &TextEdit, t: &Theme) -> El {
-        self.visual.decorate(editor, te, t, &self.spans)
+    pub(super) fn decorate(&self, editor: El, te: &TextEdit, t: &Theme, scale: f32) -> El {
+        self.visual.decorate(editor, te, t, &self.spans, scale)
     }
 
     pub(super) fn snap_caret(&self, te: &mut TextEdit) {
@@ -538,13 +538,32 @@ fn apply(te: &mut TextEdit, action: Action) {
 
 pub(super) fn editor_keys(editor: El, id: u64) -> El {
     editor
-        .on_input_press(move |s: &mut State, press, _tx| {
-            if press.clicks() != 1 || press.mods().cmd || press.mods().ctrl || press.mods().alt {
+        .on_input_press(move |s: &mut State, press, tx| {
+            if press.clicks() != 1 {
                 return false;
             }
             let Some(byte) = press.glyph_offset() else {
                 return false;
             };
+            let mods = press.mods();
+            if (mods.ctrl || mods.cmd) && !mods.alt {
+                let url = s.doc().filter(|d| d.id == id).and_then(|d| {
+                    let meta = d.text_meta.as_ref()?;
+                    (meta.markdown.mode == Mode::Write)
+                        .then(|| meta.markdown.visual.link_url_at(byte))
+                        .flatten()
+                });
+                if let Some(url) = url {
+                    if let Err(err) = tx.open_url(&url) {
+                        s.message = format!("Could not open link: {err}");
+                    }
+                    return true;
+                }
+                return false;
+            }
+            if mods.cmd || mods.ctrl || mods.alt {
+                return false;
+            }
             let toggled = s
                 .doc_mut()
                 .filter(|d| d.id == id)
@@ -583,6 +602,45 @@ pub(super) fn editor_keys(editor: El, id: u64) -> El {
                 slash::KeyResult::Ignored => {}
             }
         }
+        if ev.key == Key::Tab && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt {
+            let indented = s.doc_mut().filter(|d| d.id == id).is_some_and(|d| {
+                if let (Some(te), Some(meta)) = (&mut d.body, &d.text_meta)
+                    && meta.history_preview.is_none()
+                    && !meta.markdown.in_code(te.focus)
+                {
+                    indent_markdown_list(te, ev.mods.shift)
+                } else {
+                    false
+                }
+            });
+            if indented {
+                mark_dirty(s, id);
+                return true;
+            }
+            return false;
+        }
+        if !ev.mods.ctrl
+            && !ev.mods.cmd
+            && !ev.mods.alt
+            && let Key::Text(text) = &ev.key
+            && let Some((open, close)) = wrap_pair(text.as_str())
+        {
+            let wrapped = s.doc_mut().filter(|d| d.id == id).is_some_and(|d| {
+                if let (Some(te), Some(meta)) = (&mut d.body, &d.text_meta)
+                    && meta.history_preview.is_none()
+                    && te.anchor != te.focus
+                {
+                    wrap_selection(te, open, close);
+                    true
+                } else {
+                    false
+                }
+            });
+            if wrapped {
+                mark_dirty(s, id);
+                return true;
+            }
+        }
         if matches!(ev.key, Key::Enter)
             && !ev.mods.shift
             && !ev.mods.cmd
@@ -608,6 +666,52 @@ pub(super) fn editor_keys(editor: El, id: u64) -> El {
         format_selection(s, id, tx, action);
         true
     })
+}
+
+fn wrap_pair(ch: &str) -> Option<(&'static str, &'static str)> {
+    match ch {
+        "*" => Some(("*", "*")),
+        "`" => Some(("`", "`")),
+        "~" => Some(("~", "~")),
+        "(" => Some(("(", ")")),
+        "[" => Some(("[", "]")),
+        "\"" => Some(("\"", "\"")),
+        _ => None,
+    }
+}
+
+fn wrap_selection(te: &mut TextEdit, open: &str, close: &str) {
+    let (a, b) = te.range();
+    let selected = te.selected().to_owned();
+    te.insert(&format!("{open}{selected}{close}"));
+    te.set_selection(a + open.len(), b + open.len());
+}
+
+fn is_list_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("+ ")
+        || visual::is_ordered_marker(trimmed).is_some()
+}
+
+fn indent_markdown_list(te: &mut TextEdit, dedent: bool) -> bool {
+    let (a, b) = te.range();
+    let start = te.text[..a].rfind('\n').map_or(0, |n| n + 1);
+    let last = if b > a && te.text.as_bytes().get(b - 1) == Some(&b'\n') {
+        b - 1
+    } else {
+        b
+    };
+    let end = te.text[last..]
+        .find('\n')
+        .map_or(te.text.len(), |n| last + n);
+    let block = &te.text[start..end];
+    if !block.contains('\n') && !is_list_line(block) {
+        return false;
+    }
+    indent_block(te, "  ", dedent);
+    true
 }
 
 // Continue list markers at the end of a line. Enter again on the empty item
@@ -637,11 +741,18 @@ fn continue_line(te: &mut TextEdit) -> bool {
             format!("{}.", number + 1)
         }
     };
-    let task = rest.starts_with("[ ] ") || rest.starts_with("[x] ") || rest.starts_with("[X] ");
+    let empty_task = matches!(rest, "[ ]" | "[x]" | "[X]");
+    let task = empty_task
+        || rest.starts_with("[ ] ")
+        || rest.starts_with("[x] ")
+        || rest.starts_with("[X] ");
     if task {
         next.push_str(" [ ]");
     }
-    if rest.trim().is_empty() || (task && rest[4..].trim().is_empty()) {
+    if rest.trim().is_empty()
+        || empty_task
+        || (task && rest.get(4..).is_some_and(|r| r.trim().is_empty()))
+    {
         te.set_selection(start, a);
         te.insert("");
     } else {
@@ -690,6 +801,36 @@ mod tests {
             assert!(continue_line(&mut te));
             assert_eq!(te.text, format!("{line}\n"));
         }
+        for empty in ["- [ ]", "- [x]", "- [X]", "  - [ ]"] {
+            let mut te = TextEdit::new(empty);
+            te.set_caret(empty.len());
+            assert!(continue_line(&mut te));
+            assert_eq!(te.text, "");
+        }
+    }
+
+    #[test]
+    fn smart_wrap_and_list_indent() {
+        let mut te = TextEdit::new("hello world");
+        te.set_selection(6, 11);
+        wrap_selection(&mut te, "(", ")");
+        assert_eq!(te.text, "hello (world)");
+        assert_eq!(te.selected(), "world");
+        te.undo();
+        assert_eq!(te.text, "hello world");
+
+        let mut te = TextEdit::new("- item");
+        te.set_caret(3);
+        assert!(indent_markdown_list(&mut te, false));
+        assert_eq!(te.text, "  - item");
+        assert_eq!(te.focus, 5);
+        assert!(indent_markdown_list(&mut te, true));
+        assert_eq!(te.text, "- item");
+        assert_eq!(te.focus, 3);
+
+        let mut te = TextEdit::new("plain");
+        te.set_caret(2);
+        assert!(!indent_markdown_list(&mut te, false));
     }
 
     #[test]

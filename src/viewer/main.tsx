@@ -51,7 +51,7 @@ export function Viewer() {
     return () => controller.abort();
   }, [file, fail]);
 
-  if (opened && file) return <Reader {...opened} file={file} />;
+  if (opened && file) return <Reader key={`${file.name}:${file.size}:${file.lastModified}`} {...opened} file={file} />;
   return (
     <main className="reader-start">
       {loading ? <LoaderCircle className="spin" aria-label="Opening PDF" /> : (

@@ -17,8 +17,14 @@ export async function inspectVideo(file: File, signal: AbortSignal) {
   return { file, kind: "video" as const, info };
 }
 
-export function thumbnails(file: File, signal: AbortSignal) {
-  return runWorker<Blob[]>(worker(), { file, thumbnails: true }, "Preview unavailable", signal);
+interface Thumbnail {
+  index: number;
+  total: number;
+  blob: Blob;
+}
+
+export function thumbnails(file: File, signal: AbortSignal, onFrame: (frame: Thumbnail) => void) {
+  return runWorker<void, Thumbnail>(worker(), { file, thumbnails: true }, "Preview unavailable", signal, onFrame);
 }
 
 // An OPFS file must stay in place while its File snapshot is used by the

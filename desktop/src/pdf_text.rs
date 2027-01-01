@@ -41,6 +41,29 @@ pub struct PdfTextRun {
 }
 
 impl PdfTextRun {
+    /// Convert a link rectangle to the corresponding selectable glyph range.
+    pub fn link_range(&self, rect: PdfRect) -> Option<std::ops::Range<usize>> {
+        let y = self.rect.y + self.rect.h / 2.;
+        if y < rect.y || y > rect.y + rect.h {
+            return None;
+        }
+        let mut words = self
+            .words
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, left, right))| {
+                let mid = (left + right) / 2.;
+                mid >= rect.x && mid <= rect.x + rect.w
+            });
+        let (first, &(start, ..)) = words.next()?;
+        let last = words.next_back().map_or(first, |(i, _)| i);
+        let end = self
+            .words
+            .get(last + 1)
+            .map_or(self.text.len(), |w| (w.0 as usize).saturating_sub(1));
+        Some(start as usize..end)
+    }
+
     pub fn match_rect(&self, start: usize, end: usize) -> PdfRect {
         let first = self
             .words

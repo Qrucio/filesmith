@@ -59,7 +59,7 @@ export function textDocument(body: string): JSONContent {
 
 export function isTextFile(file: File) {
   return (
-    /\.(txt|md|markdown|docx|html?)$/i.test(file.name) ||
+    /\.(txt|md|markdown|mdown|mkd|docx|html?)$/i.test(file.name) ||
     [
       "text/plain",
       "text/markdown",

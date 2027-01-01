@@ -27,6 +27,7 @@ enum Readout {
     SubVisibility,
     Shuffle,
     Waveform,
+    Backdrop,
 }
 
 // These marks belong to the current mpv instance. Leaving the tab drops both.
@@ -48,7 +49,34 @@ impl Loop {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Repeat {
+    #[default]
+    Off,
+    Queue,
+    Track,
+}
+
+impl Repeat {
+    fn next(self, multiple: bool) -> Self {
+        match self {
+            Self::Off if multiple => Self::Queue,
+            Self::Off | Self::Queue => Self::Track,
+            Self::Track => Self::Off,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Repeat off",
+            Self::Queue => "Repeat queue",
+            Self::Track => "Repeat track",
+        }
+    }
+}
+
 pub(super) struct Player {
+    pub(super) audio_repeat: Repeat,
+    backdrop: image_view::Backdrop,
     pub episodes_open: bool,
     pub tracks_open: bool,
     pub waveform: bool,
@@ -63,12 +91,14 @@ pub(super) struct Player {
     readout: Option<(Readout, f64)>,
     marks: Loop,
     fine_seek: bool,
-    sub_hidden: bool,
+    pub(super) sub_hidden: bool,
 }
 
 impl Default for Player {
     fn default() -> Self {
         Self {
+            audio_repeat: Repeat::Off,
+            backdrop: Default::default(),
             episodes_open: false,
             tracks_open: false,
             waveform: false,
@@ -160,7 +190,7 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 impl State {
-    fn command(&self, cmd: &str) {
+    pub(super) fn command(&self, cmd: &str) {
         if let Some(player) = &self.playback {
             player.command(cmd);
         }
@@ -207,14 +237,14 @@ impl State {
                     .iter()
                     .copied()
                     .find(|&v| v > current + 1e-4)
-                    .unwrap_or(STOPS[0])
+                    .unwrap_or(*STOPS.last().unwrap())
             } else {
                 STOPS
                     .iter()
                     .rev()
                     .copied()
                     .find(|&v| v < current - 1e-4)
-                    .unwrap_or(*STOPS.last().unwrap())
+                    .unwrap_or(STOPS[0])
             };
             self.rate(next);
         }
@@ -233,16 +263,31 @@ impl State {
             tx.scroll_into_view(format!("song-{id}"));
         }
     }
-    fn repeat(&mut self) {
-        if let Some(d) = self.doc_mut() {
-            d.data.loop_play = !d.data.loop_play;
-            let looping = d.data.loop_play;
-            self.command(if looping {
-                "set loop-file inf"
-            } else {
-                "set loop-file no"
-            });
+    pub(super) fn repeat_mode(&self, d: &Doc) -> Repeat {
+        match d.kind() {
+            Kind::Audio if self.player.audio_repeat == Repeat::Queue && self.queue().len() < 2 => {
+                Repeat::Off
+            }
+            Kind::Audio => self.player.audio_repeat,
+            _ if d.data.loop_play => Repeat::Track,
+            _ => Repeat::Off,
         }
+    }
+    fn repeat(&mut self, tx: &mut Tx) {
+        let Some(d) = self.doc() else { return };
+        let audio = d.kind() == Kind::Audio;
+        let mode = self.repeat_mode(d).next(audio && self.queue().len() > 1);
+        if audio {
+            self.player.audio_repeat = mode;
+        } else if let Some(d) = self.doc_mut() {
+            d.data.loop_play = mode == Repeat::Track;
+        }
+        self.command(if mode == Repeat::Track {
+            "set loop-file inf"
+        } else {
+            "set loop-file no"
+        });
+        self.player.flash(Readout::Repeat, tx);
     }
     fn mark_loop(&mut self, at: f64) {
         let next = self.player.marks.next(at);
@@ -294,7 +339,17 @@ impl State {
             self.command("set pause no");
         }
     }
-    fn skip(&self, by: f64) {
+    fn dismiss_resume(&mut self) {
+        if let Some(d) = self.doc_mut()
+            && d.kind() == Kind::Video
+            && !d.video.resume_dismissed
+        {
+            d.video.resume_dismissed = true;
+            d.video.resume_hide_at = None;
+        }
+    }
+    fn skip(&mut self, by: f64) {
+        self.dismiss_resume();
         self.command(&format!("seek {by} relative+exact"));
     }
     pub(super) fn toggle_focus(&mut self, tx: &mut Tx) {
@@ -346,6 +401,7 @@ impl State {
         let visible = self.player.controls_visible(d);
         let playback_rate = d.playback_rate;
         let time = d.time;
+        let has_sub = !d.tracks[1].is_empty() && d.tracks[1] != "no";
         if has_episodes {
             match key {
                 Key::Text(c) if c.eq_ignore_ascii_case("e") => {
@@ -378,7 +434,11 @@ impl State {
                     if queue_len > 1
                         && (c.eq_ignore_ascii_case("n") || c.eq_ignore_ascii_case("p")) =>
                 {
-                    self.step_song(c.eq_ignore_ascii_case("n"), true, tx);
+                    if c.eq_ignore_ascii_case("n") {
+                        self.step_song(true, true, tx);
+                    } else {
+                        self.prev_song(tx);
+                    }
                     return true;
                 }
                 Key::Text(c) if queue_len > 1 && c.eq_ignore_ascii_case("s") => {
@@ -407,7 +467,11 @@ impl State {
                 Key::Media(rune::MediaKey::Next | rune::MediaKey::Previous)
                     if queue_len > 1 =>
                 {
-                    self.step_song(matches!(key, Key::Media(rune::MediaKey::Next)), true, tx);
+                    if matches!(key, Key::Media(rune::MediaKey::Next)) {
+                        self.step_song(true, true, tx);
+                    } else {
+                        self.prev_song(tx);
+                    }
                     return true;
                 }
                 _ => {}
@@ -451,15 +515,18 @@ impl State {
                 Readout::Playback
             }
             Key::PageUp | Key::Media(rune::MediaKey::Previous) => {
+                self.dismiss_resume();
                 self.command("add chapter -1");
                 Readout::Seek
             }
             Key::PageDown | Key::Media(rune::MediaKey::Next) => {
+                self.dismiss_resume();
                 self.command("add chapter 1");
                 Readout::Seek
             }
             Key::Home => {
-                self.command("seek 0 absolute");
+                self.dismiss_resume();
+                self.command("seek 0 absolute+exact");
                 Readout::Seek
             }
             Key::Backspace => {
@@ -489,8 +556,8 @@ impl State {
                     Readout::Speed
                 }
                 "l" => {
-                    self.repeat();
-                    Readout::Repeat
+                    self.repeat(tx);
+                    return true;
                 }
                 "L" => {
                     self.mark_loop(time);
@@ -499,15 +566,22 @@ impl State {
                     return true;
                 }
                 _ if c.len() == 1 && c.as_bytes()[0].is_ascii_digit() => {
+                    self.dismiss_resume();
                     self.command(&format!("seek {c}0 absolute-percent"));
                     Readout::Seek
                 }
                 _ if c.eq_ignore_ascii_case("j") => {
+                    self.player.sub_hidden = false;
+                    self.command("set sub-visibility yes");
                     self.command("cycle sub");
                     self.player.flash(Readout::SubTrack, tx);
                     return true;
                 }
                 _ if c.eq_ignore_ascii_case("v") => {
+                    if !has_sub {
+                        self.player.flash(Readout::SubTrack, tx);
+                        return true;
+                    }
                     self.player.sub_hidden = !self.player.sub_hidden;
                     self.command("cycle sub-visibility");
                     self.player.flash(Readout::SubVisibility, tx);
@@ -1018,6 +1092,18 @@ fn seek(mut surface: El, s: &State, d: &Doc, t: &Theme, width: f32) -> El {
     }
     if span > 0. {
         let x_at = |at: f64| inset + (width - 2. * inset) * (at / span).clamp(0., 1.) as f32;
+        if video {
+            for (at, _) in &d.data.info.chapters {
+                if *at > 0. && *at < span {
+                    surface = surface.child(
+                        el().size(1., 8.)
+                            .absolute(x_at(*at).round(), 9.)
+                            .fill(color("#ffffff99"))
+                            .inert(),
+                    );
+                }
+            }
+        }
         if video && let Some(at) = valid_resume_time(d) {
             let rx = x_at(at).round();
             surface = surface.child(
@@ -1083,6 +1169,14 @@ fn seek(mut surface: El, s: &State, d: &Doc, t: &Theme, width: f32) -> El {
                 tag_w += 72.;
                 stamp += "   Fine seek";
             }
+            let chapters = &d.data.info.chapters;
+            if let Some((_, title)) =
+                chapters[..chapters.partition_point(|(at, _)| *at <= time)].last()
+            {
+                stamp.push_str("  ·  ");
+                stamp.push_str(title);
+                tag_w = (tag_w + 24. + title.chars().count() as f32 * 7.5).min(width.min(360.));
+            }
         }
         if !d.scrubbing && (f - fraction(d)).abs() * (width - 2. * inset) > 7. {
             surface = surface.child(
@@ -1107,7 +1201,11 @@ fn seek(mut surface: El, s: &State, d: &Doc, t: &Theme, width: f32) -> El {
                 .transition_motion(ease(0.1), ease(0.08))
                 .fill(color("#111322f5"))
                 .border(1., color("#fff0dc26"))
-                .child(t.number(stamp, color("#ffffff"))),
+                .child(
+                    t.number(stamp, color("#ffffff"))
+                        .max_w(tag_w - 12.)
+                        .truncate_fade(),
+                ),
         );
     }
     surface
@@ -1193,15 +1291,8 @@ fn readout(s: &State, d: &Doc, t: &Theme, kind: Readout, width: f32, height: f32
             None,
             format!("Subtitles  {:+.1} s", d.video.delay as f32 / 10.),
         ),
-        Readout::Repeat => (
-            Some(&ic.repeat),
-            if d.data.loop_play {
-                "Repeat on"
-            } else {
-                "Repeat off"
-            }
-            .into(),
-        ),
+        Readout::Repeat => (Some(&ic.repeat), s.repeat_mode(d).label().into()),
+        Readout::Backdrop => (None, s.player.backdrop.label().into()),
         Readout::Seek => (
             None,
             format!(
@@ -1330,14 +1421,19 @@ fn video(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, show: bool, fullscreen: 
         canvas = canvas.child(el().size(w, h).pixels_fit(px, SurfaceFit::Fit));
     }
     if d.video.buffering {
+        let width = if d.video.torrent.is_some() {
+            340.
+        } else {
+            124.
+        };
         canvas = canvas.child(
             row()
-                .absolute(w / 2. - 62., h / 2. - 19.)
-                .size(124., 38.)
+                .absolute((w - width) / 2., h / 2. - 19.)
+                .size(width, 38.)
                 .center()
                 .fill(color("#121319ea"))
                 .radius(12.)
-                .child(t.label("Buffering…", 14., 500., t.ink)),
+                .child(t.label(d.video.status(), 14., 500., t.ink)),
         );
     }
     if show {
@@ -1355,7 +1451,10 @@ fn video(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, show: bool, fullscreen: 
             .child(
                 button("viewer-start", "Go to beginning (Home)")
                     .size(clock_w, 28.)
-                    .on_press(|s: &mut State| s.command("seek 0 absolute+exact"))
+                    .on_press(|s: &mut State| {
+                        s.dismiss_resume();
+                        s.command("seek 0 absolute+exact");
+                    })
                     .child(t.number(clock(d.time), t.ink)),
             )
             .child(seek(
@@ -1712,6 +1811,16 @@ fn tracks(ic: &Icons, d: &Doc, t: &Theme, w: f32, h: f32) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeat_cycle_respects_queue_size() {
+        use Repeat::*;
+        assert_eq!(
+            [Off, Queue, Track].map(|m| m.next(true)),
+            [Queue, Track, Off]
+        );
+        assert_eq!([Off, Track].map(|m| m.next(false)), [Track, Off]);
+    }
+
     #[test]
     fn open_button_does_not_compete_with_tabs_or_fullscreen() {
         let mut s = State::new();

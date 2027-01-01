@@ -16,6 +16,7 @@ mod pdf_scan;
 mod pdf_view;
 #[cfg(target_os = "linux")]
 mod poster;
+mod print;
 #[cfg(target_os = "linux")]
 mod runtime;
 mod session;
@@ -195,6 +196,7 @@ struct Doc {
     body: Option<TextEdit>,
     editor_resume: Option<text_view::Preferences>,
     text_meta: Option<text_view::TextMeta>,
+    goto_input: Option<TextEdit>,
     large_doc: Option<large_text::LargeDoc>,
     explorer: Option<explorer::Explorer>,
     explorer_open: Option<bool>,
@@ -417,6 +419,7 @@ impl Doc {
 }
 struct State {
     pending_close: Option<close_guard::Request>,
+    print_dialog: Option<print::DialogState>,
     stream_form: Option<cinema::Form>,
     restoring: bool,
     starting: bool,
@@ -451,6 +454,7 @@ struct State {
     opening_label: Option<u64>,
     shortcuts: bool,
     light: bool,
+    font_scale: f32,
     message: String,
     updater: updater::Updater,
 }
@@ -459,6 +463,7 @@ impl State {
     fn empty() -> Self {
         Self {
             pending_close: None,
+            print_dialog: None,
             stream_form: None,
             restoring: false,
             starting: false,
@@ -493,6 +498,7 @@ impl State {
             opening_label: None,
             shortcuts: false,
             light: false,
+            font_scale: 1.,
             message: String::new(),
             updater: Default::default(),
         }
@@ -588,6 +594,7 @@ impl State {
             body: None,
             editor_resume: None,
             text_meta: None,
+            goto_input: None,
             large_doc: None,
             explorer: None,
             explorer_open: None,
@@ -733,9 +740,11 @@ impl State {
                 && path.is_file()
             {
                 d.external_sub = Some(path.clone());
+                self.player.sub_hidden = false;
                 if let Some(play) = &self.playback {
                     play.subtitle(path.clone());
                 }
+                self.command("set sub-visibility yes");
             } else {
                 self.message = "Open a video before adding subtitles.".into();
             }
@@ -842,12 +851,13 @@ impl State {
             if let Some(handle) = self.handle.clone() {
                 let _ = rune::task::spawn_background("audio waveform", move || {
                     let result = media::waveform(&path).ok().map(px_from_rgba);
-                    handle.update(move |s: &mut State, _: &mut Tx| {
+                    handle.update(move |s: &mut State, tx: &mut Tx| {
                         if let Some(d) = s.docs.iter_mut().find(|d| d.id == id) {
                             d.wave_done = true;
                             if let Some((px, w, h)) = result {
                                 d.preview = Some((px, w as f32, h as f32, String::new()));
                             }
+                            tx.instant();
                         }
                     });
                 });
@@ -1728,11 +1738,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .items_center()
                         .gap(14.)
                         .child(t.label(
-                            if d.video.url.is_none() {
-                                "Finding peers…"
-                            } else {
-                                "Connecting…"
-                            },
+                            d.video.status(),
                             16.,
                             500.,
                             color("#fffaf2"),
@@ -1835,6 +1841,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .radius(10.),
         );
     }
+    if let Some(dialog) = print::dialog(s, &t, w, h) {
+        root = root.child(dialog);
+    }
     if let Some(dialog) = close_guard::dialog(s, &t, w, h) {
         root = root.child(dialog);
     }
@@ -1850,6 +1859,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
     if s.pending_close.is_some() {
         return close_guard::key(s, key, tx);
+    }
+    if s.print_dialog.is_some() {
+        return print::key(s, key, mods, tx);
     }
     if s.tab_menu.is_some() {
         return tabs::menu::on_key(s, key, mods, tx);
@@ -1924,6 +1936,7 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
         {
             text_view::toggle_markdown(s, tx)
         }
+        Key::Command('p') if !mods.shift => print::open(s, tx),
         Key::Command('u')
             if mods.shift
                 || !s.doc().is_some_and(|d| {
@@ -1938,11 +1951,13 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
             cinema::show(s, tx)
         }
         Key::Command('o') => choose_files(s, tx),
+        Key::Command(c @ ('+' | '=' | '-' | '0'))
+            if s.doc().is_some_and(|d| d.kind() == Kind::Text && !d.loading) =>
+        {
+            text_view::zoom(s, *c, tx)
+        }
         Key::Command('g')
-            if !mods.shift
-                && s.doc().is_some_and(|d| {
-                    d.kind() == Kind::Text && !d.loading && d.large_doc.is_none()
-                }) =>
+            if !mods.shift && s.doc().is_some_and(|d| d.kind() == Kind::Text && !d.loading) =>
         {
             text_view::open_goto(s, tx)
         }
@@ -1998,7 +2013,7 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
         }
         Key::Escape
             if s.doc()
-                .is_some_and(|d| d.text_meta.as_ref().is_some_and(|m| m.goto_open)) =>
+                .is_some_and(|d| d.goto_input.is_some()) =>
         {
             text_view::close_goto(s, tx);
         }
@@ -2016,6 +2031,7 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
                 a.pending_selection.is_some()
                     || a.selected.is_some()
                     || a.tool != pdf_annot::AnnotTool::Select
+                    || a.toolbar_open
             }) =>
         {
             pdf_annot::ui::key(s, key, mods, tx);
@@ -2026,7 +2042,7 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
         _ if s.doc().is_some_and(|d| {
             d.pdf_jump_edit
                 || d.find_open
-                || d.text_meta.as_ref().is_some_and(|m| m.goto_open)
+                || d.goto_input.is_some()
         }) =>
         {
             return false;
@@ -2036,7 +2052,11 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
         }
         Key::Command('l') => s.light = !s.light,
         _ if pdf_view::grid_key(s, key, mods, tx) => {}
-        _ if pdf_annot::ui::key(s, key, mods, tx) => {}
+        _ if s.doc().is_some_and(|d| {
+            d.kind() == Kind::Pdf
+                && d.pdf_mode == PdfViewMode::Read
+                && pdf_view::grid_columns(d) < 2
+        }) && pdf_annot::ui::key(s, key, mods, tx) => {}
         _ if pdf_view::key(s, key, mods, tx) => {}
         _ => return s.viewer_key(key, tx),
     }
@@ -2068,6 +2088,7 @@ fn repeat_find(s: &mut State, delta: isize, tx: &mut Tx) {
 }
 
 fn focus_find(d: &mut Doc, tx: &mut Tx) {
+    d.goto_input = None;
     d.pdf_jump_edit = false;
     d.find_open = true;
     let input = if d.kind() == Kind::Pdf {

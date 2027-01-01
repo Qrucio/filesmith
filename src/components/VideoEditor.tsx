@@ -47,7 +47,7 @@ const speeds = [0.5, 1, 1.25, 1.5, 2];
 function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
   const monitor = useRef<HTMLVideoElement>(null);
   const cancelDraft = useRef(false);
-  const [original, setOriginal] = useState(false);
+  const [originalFor, setOriginalFor] = useState<Blob | null>(null);
   const [loop, setLoop] = useState(false);
   const [muted, setMuted] = useState(false);
   const [speed, setSpeed] = useState(1);
@@ -61,9 +61,11 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
   const settings = doc.preferences.video;
   const initial = [{ start: 0, end: info.duration }];
   const timeline = doc.timeline ?? { clips: initial, past: [], future: [] };
-  const output = doc.result?.video && !original ? doc.result.blob : undefined;
+  const resultBlob = doc.result?.video ? doc.result.blob : undefined;
+  const showingOriginal = !!resultBlob && originalFor === resultBlob;
+  const output = !showingOriginal ? resultBlob : undefined;
   const media = output ?? doc.file;
-  const draftPreview = !original && !output && !doc.result?.original;
+  const draftPreview = !showingOriginal && !output && !doc.result?.original;
   const forceMuted = draftPreview && !!settings?.mute;
   const effectiveMuted = muted || forceMuted;
   const crop = draftPreview && geometry(info, settings ?? {}).crop;
@@ -73,7 +75,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
     el.volume = draftPreview ? (settings?.volume ?? 100) / 100 : 1;
     el.playbackRate = speed;
   }, [effectiveMuted, draftPreview, settings?.volume, speed]);
-  const clips = original ? initial : timeline.clips;
+  const clips = showingOriginal ? initial : timeline.clips;
   const total = frames(clips);
   const here = locate(clips, cursor);
   const position = useRef(0);
@@ -85,14 +87,14 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
   useEffect(() => {
     if (info.issue) return;
     const controller = new AbortController();
-    let urls: string[] = [];
-    void thumbnails(doc.file, controller.signal)
-      .then((blobs) => {
-        if (controller.signal.aborted) return;
-        urls = blobs.map((blob) => URL.createObjectURL(blob));
-        setImages(urls);
-      })
-      .catch(() => {}); // Playback and export work without a filmstrip.
+    const urls: string[] = [];
+    void thumbnails(doc.file, controller.signal, ({ index, total, blob }) => {
+      if (controller.signal.aborted) return;
+      // Reserve every slot up front so later frames never move earlier ones.
+      urls.length = total;
+      urls[index] = URL.createObjectURL(blob);
+      setImages(urls.slice());
+    }).catch(() => {}); // Playback and export work without a filmstrip.
     return () => {
       controller.abort();
       urls.forEach((url) => URL.revokeObjectURL(url));
@@ -188,24 +190,37 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
   function compare() {
     haptic.tap();
     setMark(undefined);
-    if (original) {
+    if (showingOriginal) {
       let offset = 0;
-      position.current = 0;
+      let best: number | undefined;
+      let bestDist = Infinity;
       for (const clip of timeline.clips) {
         if (cursor >= clip.start && cursor <= clip.end) {
-          position.current = offset + cursor - clip.start;
+          best = offset + cursor - clip.start;
           break;
         }
-        offset += clip.end - clip.start;
+        const len = clip.end - clip.start;
+        const startDist = Math.abs(cursor - clip.start);
+        if (startDist < bestDist) {
+          bestDist = startDist;
+          best = offset;
+        }
+        const endDist = Math.abs(cursor - clip.end);
+        if (endDist < bestDist) {
+          bestDist = endDist;
+          best = offset + len;
+        }
+        offset += len;
       }
+      position.current = best ?? 0;
     } else position.current = here.source;
     setCursor(position.current);
-    setOriginal(!original);
+    setOriginalFor(showingOriginal || !resultBlob ? null : resultBlob);
   }
 
   function edit(next: Clip[] | "undo" | "redo", to = cursor) {
     const changed = editTimeline(timeline, next);
-    if (changed === timeline || original) return;
+    if (changed === timeline || showingOriginal) return;
     haptic.tap();
     setMark(undefined);
     monitor.current?.pause();
@@ -238,7 +253,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
     )
       return;
     if (e.ctrlKey || e.metaKey) {
-      if (e.key.toLowerCase() === "z" && !original) {
+      if (e.key.toLowerCase() === "z" && !showingOriginal) {
         e.preventDefault();
         edit(e.shiftKey ? "redo" : "undo");
       }
@@ -263,15 +278,15 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
       e.preventDefault();
       haptic.tap();
       setMuted((v) => !v);
-    } else if (lower === "s" && !e.repeat && !original && before && after) {
+    } else if (lower === "s" && !e.repeat && !showingOriginal && before && after) {
       e.preventDefault();
       split();
-    } else if (lower === "i" && !e.repeat && !original) {
+    } else if (lower === "i" && !e.repeat && !showingOriginal) {
       e.preventDefault();
       haptic.tap();
       monitor.current?.pause();
       setMark(cursor);
-    } else if (lower === "o" && !e.repeat && !original) {
+    } else if (lower === "o" && !e.repeat && !showingOriginal) {
       e.preventDefault();
       if (mark !== undefined && to - from >= step && total - (to - from) >= step) {
         edit([...sliceClips(clips, 0, from), ...sliceClips(clips, to, total)], from);
@@ -280,7 +295,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
         monitor.current?.pause();
         setMark(cursor);
       }
-    } else if ((e.key === "Delete" || e.key === "Backspace") && !e.repeat && !original) {
+    } else if ((e.key === "Delete" || e.key === "Backspace") && !e.repeat && !showingOriginal) {
       if (mark !== undefined && to - from >= step && total - (to - from) >= step) {
         e.preventDefault();
         edit([...sliceClips(clips, 0, from), ...sliceClips(clips, to, total)], from);
@@ -326,8 +341,14 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
     }
     seek(next);
   };
-  const active = doc.result?.video && !original ? doc.result : undefined;
+  const active = doc.result?.video && !showingOriginal ? doc.result : undefined;
   const codec = active?.video?.codec ?? info.codec;
+  const hoverSource = hover ? locate(clips, hover.time).source : 0;
+  const hoverThumb =
+    hover && images.length && info.duration > 0
+      ? images[Math.min(images.length - 1, Math.max(0, Math.floor((hoverSource / info.duration) * images.length)))]
+      : undefined;
+  const hoverRange = hover && mark !== undefined ? Math.abs(hover.time - mark) : undefined;
   return (
     <section className="video-editor" aria-label="Video editor">
       <div className="line video-meta">
@@ -338,8 +359,8 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
         </span>
         <button
           className="quiet"
-          aria-pressed={original}
-          disabled={!original && !doc.result?.video}
+          aria-pressed={showingOriginal}
+          disabled={!showingOriginal && !resultBlob}
           onClick={compare}
         >
           <Eye />
@@ -396,6 +417,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
         </button>
         <button
           className="primary"
+          title={playing ? "Pause (Space)" : "Play (Space)"}
           aria-label={playing ? "Pause" : "Play"}
           onClick={() => {
             haptic.tap();
@@ -485,30 +507,37 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
           ))}
         </div>
         <div className="filmstrip">
-          {clips.map((clip, i) => {
-            const length = clip.end - clip.start;
-            const count = Math.max(1, Math.round((12 * length) / total));
-            return (
-              <div key={i} className={here.index === i ? "current" : ""} style={{ flex: length }}>
-                {!!images.length &&
-                  Array.from({ length: count }, (_, j) => (
-                    <img
-                      key={j}
-                      alt=""
-                      src={
-                        images[
-                          Math.min(
-                            images.length - 1,
-                            Math.floor(((clip.start + (j * length) / count) / info.duration) * images.length),
-                          )
-                        ]
-                      }
-                    />
-                  ))}
-                {clips.length > 1 && <span>{i + 1}</span>}
-              </div>
-            );
-          })}
+          {(() => {
+            const seen = new Map<string, number>();
+            return clips.map((clip, i) => {
+              const baseKey = `${clip.start}-${clip.end}`;
+              const dup = seen.get(baseKey) ?? 0;
+              seen.set(baseKey, dup + 1);
+              const clipKey = dup ? `${baseKey}-${dup}` : baseKey;
+              const length = clip.end - clip.start;
+              const count = Math.max(1, Math.round((12 * length) / total));
+              return (
+                <div key={clipKey} className={here.index === i ? "current" : ""} style={{ flex: length }}>
+                  {!!images.length &&
+                    Array.from({ length: count }, (_, j) => (
+                      <img
+                        key={j}
+                        alt=""
+                        src={
+                          images[
+                            Math.min(
+                              images.length - 1,
+                              Math.floor(((clip.start + (j * length) / count) / info.duration) * images.length),
+                            )
+                          ]
+                        }
+                      />
+                    ))}
+                  {clips.length > 1 && <span>{i + 1}</span>}
+                </div>
+              );
+            });
+          })()}
         </div>
         {mark !== undefined && (
           <span
@@ -517,13 +546,23 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
           />
         )}
         {hover && (
-          <span
-            className="video-hover-time"
-            style={{ left: `${Math.max(4, Math.min(96, hover.pct))}%` }}
+          <div
+            className="video-hover"
+            style={{
+              left: hoverThumb
+                ? `clamp(62px, ${hover.pct}%, calc(100% - 62px))`
+                : `${Math.max(4, Math.min(96, hover.pct))}%`,
+            }}
             aria-hidden="true"
           >
-            {timecode(hover.time)}
-          </span>
+            {hoverThumb && <img className="video-hover-thumb" src={hoverThumb} alt="" />}
+            <span className="video-hover-time">
+              {timecode(hover.time)}
+              {hoverRange !== undefined && (
+                <span className="video-hover-dur"> · {timecode(hoverRange, 1)}</span>
+              )}
+            </span>
+          </div>
         )}
         <i style={{ left: (cursor / total) * 100 + "%" }} />
         <input
@@ -561,13 +600,17 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
         <div>
           {mark === undefined ? (
             <>
-              <button disabled={original || !before || !after} onClick={split}>
+              <button
+                disabled={showingOriginal || !before || !after}
+                title="Split at playhead (S)"
+                onClick={split}
+              >
                 <Scissors />
                 Split
               </button>
               <button
                 disabled={
-                  original || cursor < step || total - cursor < step || (!after && cursor !== here.end)
+                  showingOriginal || cursor < step || total - cursor < step || (!after && cursor !== here.end)
                 }
                 title="Discard everything before the playhead"
                 onClick={() => edit(sliceClips(clips, cursor, total), 0)}
@@ -576,7 +619,10 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
               </button>
               <button
                 disabled={
-                  original || cursor < step || total - cursor < step || (!before && cursor !== here.offset)
+                  showingOriginal ||
+                  cursor < step ||
+                  total - cursor < step ||
+                  (!before && cursor !== here.offset)
                 }
                 title="Discard everything after the playhead"
                 onClick={() => edit(sliceClips(clips, 0, cursor))}
@@ -584,8 +630,8 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
                 Trim end
               </button>
               <button
-                disabled={original}
-                title="Mark one end of a range, then seek to the other"
+                disabled={showingOriginal}
+                title="Mark one end of a range, then seek to the other (I)"
                 onClick={() => {
                   haptic.tap();
                   monitor.current?.pause();
@@ -598,6 +644,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
           ) : (
             <>
               <button
+                title="Cancel mark (Esc)"
                 onClick={() => {
                   haptic.tap();
                   setMark(undefined);
@@ -607,7 +654,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
               </button>
               <button
                 disabled={to - from < step || total - (to - from) < step}
-                title="Remove the marked range"
+                title="Remove the marked range (O)"
                 onClick={() => edit([...sliceClips(clips, 0, from), ...sliceClips(clips, to, total)], from)}
               >
                 <Scissors /> Cut {timecode(to - from, 2)}
@@ -626,7 +673,7 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
           <button
             aria-label="Move clip left"
             title="Move clip left"
-            disabled={!here.index}
+            disabled={showingOriginal || !here.index}
             onClick={() => move(-1)}
           >
             <ArrowLeft />
@@ -634,15 +681,15 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
           <button
             aria-label="Move clip right"
             title="Move clip right"
-            disabled={here.index === clips.length - 1}
+            disabled={showingOriginal || here.index === clips.length - 1}
             onClick={() => move(1)}
           >
             <ArrowRight />
           </button>
           <button
             aria-label="Remove clip"
-            title="Remove clip"
-            disabled={clips.length === 1}
+            title="Remove clip (Delete)"
+            disabled={showingOriginal || clips.length === 1}
             onClick={() =>
               edit(
                 clips.filter((_, i) => i !== here.index),
@@ -656,16 +703,16 @@ function Editor({ doc, info, onEdit }: Props & { info: VideoInfo }) {
         <div>
           <button
             aria-label="Undo"
-            title="Undo"
-            disabled={original || !timeline.past.length}
+            title="Undo (Ctrl+Z)"
+            disabled={showingOriginal || !timeline.past.length}
             onClick={() => edit("undo")}
           >
             <Undo2 />
           </button>
           <button
             aria-label="Redo"
-            title="Redo"
-            disabled={original || !timeline.future.length}
+            title="Redo (Ctrl+Shift+Z)"
+            disabled={showingOriginal || !timeline.future.length}
             onClick={() => edit("redo")}
           >
             <Redo2 />

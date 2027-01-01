@@ -569,10 +569,29 @@ dialog.lightbox::backdrop {
 .lightbox-zoom-pill {
   flex: none;
   font: 500 12px var(--mono);
+  font-variant-numeric: tabular-nums;
   color: #d0d1d6;
   background: rgba(255, 255, 255, 0.1);
+  border: 0;
   border-radius: 6px;
   padding: 2px 7px;
+  cursor: ew-resize;
+  user-select: none;
+  touch-action: none;
+}
+.lightbox-zoom-pill:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+}
+.lightbox-zoom-pill:focus-visible {
+  outline: 2px solid var(--accent, #ff8f2b);
+  outline-offset: 2px;
+}
+.frame.pixelated img,
+.lightbox-frame.pixelated img,
+.lightbox-stage.pixelated img,
+img.pixelated {
+  image-rendering: pixelated;
 }
 .lightbox-modes {
   background: rgba(28, 29, 34, 0.85);

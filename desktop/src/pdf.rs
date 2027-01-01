@@ -1,9 +1,11 @@
+pub(crate) mod links;
 use crate::engine::*;
 use lopdf::{Document, Object, ObjectId};
 use std::collections::BTreeMap;
 use std::path::Path;
 #[derive(Clone, Debug, Default)]
 pub struct PdfMeta {
+    pub page_labels: Vec<String>,
     pub sizes: Vec<(f32, f32)>,
     pub title: String,
     pub author: String,
@@ -19,6 +21,7 @@ pub struct SearchHit {
     pub page_idx: usize,
     pub page_num: u32,
     pub snippet: String,
+    pub page_range: std::ops::Range<usize>,
     pub run_idx: Option<usize>,
     pub rect: Option<crate::pdf_text::PdfRect>,
 }
@@ -96,6 +99,110 @@ pub(crate) fn pdf_page_rotation(d: &Document, id: ObjectId) -> i64 {
         .rem_euclid(360)
 }
 
+/// Keys in a PageLabels number tree are zero-based physical page offsets.
+pub(crate) fn page_labels(doc: &Document, count: usize) -> Vec<String> {
+    fn walk(
+        doc: &Document,
+        node: &Object,
+        depth: usize,
+        seen: &mut std::collections::HashSet<ObjectId>,
+        ranges: &mut BTreeMap<usize, (String, u8, usize)>,
+    ) {
+        if depth > 32 || matches!(node, Object::Reference(id) if !seen.insert(*id)) {
+            return;
+        }
+        let Some(dict) = deref_obj(doc, node).and_then(|v| v.as_dict().ok()) else {
+            return;
+        };
+        let array = |key: &[u8]| deref_obj(doc, dict.get(key).ok()?)?.as_array().ok();
+        if let Some(kids) = array(b"Kids") {
+            for kid in kids {
+                walk(doc, kid, depth + 1, seen, ranges);
+            }
+        }
+        if let Some(nums) = array(b"Nums") {
+            for pair in nums.chunks_exact(2) {
+                let Some(start) = deref_obj(doc, &pair[0])
+                    .and_then(|n| n.as_i64().ok())
+                    .and_then(|n| usize::try_from(n).ok())
+                else {
+                    continue;
+                };
+                let Some(def) = deref_obj(doc, &pair[1]).and_then(|o| o.as_dict().ok()) else {
+                    continue;
+                };
+                let get = |k: &[u8]| deref_obj(doc, def.get(k).ok()?);
+                let prefix = get(b"P")
+                    .map(decode_pdf_string)
+                    .unwrap_or_default()
+                    .chars()
+                    .take(128)
+                    .collect();
+                let style = get(b"S")
+                    .and_then(|s| s.as_name().ok())
+                    .and_then(|v| v.first().copied())
+                    .unwrap_or(0);
+                let offset = get(b"St")
+                    .and_then(|n| n.as_i64().ok())
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(1)
+                    .max(1);
+                ranges.insert(start, (prefix, style, offset));
+            }
+        }
+    }
+    let Ok(root) = doc.catalog().and_then(|c| c.get(b"PageLabels")) else {
+        return Vec::new();
+    };
+    let mut ranges = BTreeMap::new();
+    walk(doc, root, 0, &mut Default::default(), &mut ranges);
+    (0..count)
+        .map(|idx| {
+            let Some((&start, (prefix, style, offset))) = ranges.range(..=idx).next_back() else {
+                return String::new();
+            };
+            let n = offset.saturating_add(idx - start);
+            let suffix = match style {
+                b'D' => n.to_string(),
+                b'r' | b'R' if n <= 39999 => {
+                    let mut num = n;
+                    let mut roman = String::new();
+                    for (value, digits) in [
+                        (1000, "M"),
+                        (900, "CM"),
+                        (500, "D"),
+                        (400, "CD"),
+                        (100, "C"),
+                        (90, "XC"),
+                        (50, "L"),
+                        (40, "XL"),
+                        (10, "X"),
+                        (9, "IX"),
+                        (5, "V"),
+                        (4, "IV"),
+                        (1, "I"),
+                    ] {
+                        while num >= value {
+                            roman.push_str(digits);
+                            num -= value;
+                        }
+                    }
+                    if *style == b'r' {
+                        roman.make_ascii_lowercase();
+                    }
+                    roman
+                }
+                // PDF uses A ... Z, AA ... ZZ, AAA ... (not spreadsheet columns).
+                b'a' | b'A' if n <= 26 * 128 => char::from(*style + ((n - 1) % 26) as u8)
+                    .to_string()
+                    .repeat((n - 1) / 26 + 1),
+                _ => String::new(),
+            };
+            format!("{prefix}{suffix}")
+        })
+        .collect()
+}
+
 /// Open, validate, and extract page list, aspect ratios, metadata in a single PDF parse.
 pub fn inspect(path: &Path) -> Result<(Vec<(u32, u8)>, Vec<f32>, PdfMeta)> {
     let doc = open(path)?;
@@ -107,6 +214,7 @@ pub fn inspect(path: &Path) -> Result<(Vec<(u32, u8)>, Vec<f32>, PdfMeta)> {
     let mut ratios = Vec::with_capacity(map.len());
     let mut meta = PdfMeta::default();
     meta.version = doc.version.clone();
+    meta.page_labels = page_labels(&doc, map.len());
 
     if let Ok(info_ref) = doc.trailer.get(b"Info").and_then(Object::as_reference) {
         if let Ok(info) = doc.get_dictionary(info_ref) {
@@ -180,6 +288,54 @@ pub fn pages(path: &Path) -> Result<Vec<(u32, u8)>> {
     Ok(pages_with_ratios(path)?.0)
 }
 
+/// ISO 32000-1 Table D.2 PDFDocEncoding mappings for 0x80..=0xA0.
+const PDF_DOC_EXT: [char; 33] = [
+    '\u{2022}', // 0x80 bullet
+    '\u{2020}', // 0x81 dagger
+    '\u{2021}', // 0x82 double dagger
+    '\u{2026}', // 0x83 horizontal ellipsis
+    '\u{2014}', // 0x84 em dash
+    '\u{2013}', // 0x85 en dash
+    '\u{0192}', // 0x86 f with hook
+    '\u{2044}', // 0x87 fraction slash
+    '\u{2039}', // 0x88 single left-pointing angle quote
+    '\u{203A}', // 0x89 single right-pointing angle quote
+    '\u{2212}', // 0x8A minus sign
+    '\u{2030}', // 0x8B per mille sign
+    '\u{201E}', // 0x8C double low-9 quote
+    '\u{201C}', // 0x8D left double quote
+    '\u{201D}', // 0x8E right double quote
+    '\u{2018}', // 0x8F left single quote
+    '\u{2019}', // 0x90 right single quote
+    '\u{201A}', // 0x91 single low-9 quote
+    '\u{2122}', // 0x92 trade mark sign
+    '\u{FB01}', // 0x93 fi ligature
+    '\u{FB02}', // 0x94 fl ligature
+    '\u{0141}', // 0x95 L with stroke
+    '\u{0152}', // 0x96 OE ligature
+    '\u{0160}', // 0x97 S with caron
+    '\u{0178}', // 0x98 Y with diaeresis
+    '\u{017D}', // 0x99 Z with caron
+    '\u{0131}', // 0x9A dotless i
+    '\u{0142}', // 0x9B l with stroke
+    '\u{0153}', // 0x9C oe ligature
+    '\u{0161}', // 0x9D s with caron
+    '\u{017E}', // 0x9E z with caron
+    '\u{FFFD}', // 0x9F undefined
+    '\u{20AC}', // 0xA0 euro sign
+];
+
+fn decode_pdf_doc_encoding(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        out.push(match b {
+            0x80..=0xA0 => PDF_DOC_EXT[(b - 0x80) as usize],
+            _ => b as char, // 0x00..=0x7F ASCII and 0xA1..=0xFF Latin-1 match PDFDocEncoding
+        });
+    }
+    out
+}
+
 pub(crate) fn decode_pdf_string(obj: &Object) -> String {
     match obj {
         Object::String(bytes, _) => {
@@ -190,7 +346,7 @@ pub(crate) fn decode_pdf_string(obj: &Object) -> String {
                     .collect();
                 String::from_utf16_lossy(&u16s).trim().to_string()
             } else {
-                String::from_utf8_lossy(bytes)
+                decode_pdf_doc_encoding(bytes)
                     .trim_matches('\0')
                     .trim()
                     .to_string()
@@ -200,24 +356,135 @@ pub(crate) fn decode_pdf_string(obj: &Object) -> String {
     }
 }
 
+fn deref_obj<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a Object> {
+    let mut cur = obj;
+    for _ in 0..16 {
+        match cur {
+            Object::Reference(id) => cur = doc.get_object(*id).ok()?,
+            other => return Some(other),
+        }
+    }
+    None
+}
+
+fn dest_from_direct<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a [Object]> {
+    let resolved = deref_obj(doc, obj)?;
+    if let Ok(arr) = resolved.as_array() {
+        return Some(arr.as_slice());
+    }
+    if let Ok(dict) = resolved.as_dict() {
+        if let Ok(inner) = dict.get(b"D") {
+            return deref_obj(doc, inner)?.as_array().ok().map(Vec::as_slice);
+        }
+    }
+    None
+}
+
+fn lookup_name_tree<'a>(
+    doc: &'a Document,
+    node_obj: &'a Object,
+    target: &[u8],
+    depth: usize,
+    visited: &mut std::collections::HashSet<ObjectId>,
+) -> Option<&'a Object> {
+    if depth > 32 {
+        return None;
+    }
+    if let Object::Reference(id) = node_obj {
+        if !visited.insert(*id) {
+            return None;
+        }
+    }
+    let node = deref_obj(doc, node_obj)?.as_dict().ok()?;
+    if let Ok(limits_obj) = node.get(b"Limits") {
+        if let Some(limits) = deref_obj(doc, limits_obj).and_then(|o| o.as_array().ok()) {
+            if limits.len() == 2 {
+                let lo = deref_obj(doc, &limits[0]).and_then(|o| match o {
+                    Object::String(b, _) | Object::Name(b) => Some(b.as_slice()),
+                    _ => None,
+                });
+                let hi = deref_obj(doc, &limits[1]).and_then(|o| match o {
+                    Object::String(b, _) | Object::Name(b) => Some(b.as_slice()),
+                    _ => None,
+                });
+                if let (Some(lo), Some(hi)) = (lo, hi) {
+                    if target < lo || target > hi {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(names_obj) = node.get(b"Names") {
+        if let Some(arr) = deref_obj(doc, names_obj).and_then(|o| o.as_array().ok()) {
+            for pair in arr.chunks_exact(2) {
+                let key = deref_obj(doc, &pair[0]).and_then(|o| match o {
+                    Object::String(b, _) | Object::Name(b) => Some(b.as_slice()),
+                    _ => None,
+                });
+                if key == Some(target) {
+                    return Some(&pair[1]);
+                }
+            }
+        }
+    }
+    if let Ok(kids_obj) = node.get(b"Kids") {
+        if let Some(kids) = deref_obj(doc, kids_obj).and_then(|o| o.as_array().ok()) {
+            for kid in kids {
+                if let Some(found) = lookup_name_tree(doc, kid, target, depth + 1, visited) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_named_dest<'a>(doc: &'a Document, name: &[u8]) -> Option<&'a Object> {
+    let catalog = doc.catalog().ok()?;
+    if let Ok(dests_obj) = catalog.get(b"Dests") {
+        if let Some(dests_dict) = deref_obj(doc, dests_obj).and_then(|o| o.as_dict().ok()) {
+            if let Ok(val) = dests_dict.get(name) {
+                return Some(val);
+            }
+        }
+    }
+    if let Ok(names_obj) = catalog.get(b"Names") {
+        if let Some(names_dict) = deref_obj(doc, names_obj).and_then(|o| o.as_dict().ok()) {
+            if let Ok(dests_tree) = names_dict.get(b"Dests") {
+                let mut visited = std::collections::HashSet::new();
+                if let Some(val) = lookup_name_tree(doc, dests_tree, name, 0, &mut visited) {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn resolve_dest_page(
     doc: &Document,
     dest: &Object,
     page_map: &BTreeMap<ObjectId, u32>,
 ) -> Option<u32> {
-    let obj = match dest {
-        Object::Reference(id) => doc.get_object(*id).ok()?,
-        other => other,
-    };
-    if let Ok(arr) = obj.as_array() {
-        if let Some(first) = arr.first() {
-            if let Ok(pid) = first.as_reference() {
-                return page_map.get(&pid).copied();
+    let obj = deref_obj(doc, dest)?;
+    let arr = if let Some(direct) = dest_from_direct(doc, obj) {
+        Some(direct)
+    } else {
+        match obj {
+            Object::Name(bytes) | Object::String(bytes, _) => {
+                let target = resolve_named_dest(doc, bytes)?;
+                dest_from_direct(doc, target)
             }
-            if let Ok(idx) = first.as_i64() {
-                return Some((idx + 1).max(1) as u32);
-            }
+            _ => None,
         }
+    }?;
+    let first = arr.first()?;
+    if let Ok(pid) = first.as_reference() {
+        return page_map.get(&pid).copied();
+    }
+    if let Ok(idx) = first.as_i64() {
+        return u32::try_from(idx).ok()?.checked_add(1);
     }
     None
 }
@@ -462,6 +729,7 @@ fn collect_text_matches(
     q: &str,
     page_idx: usize,
     run_idx: Option<usize>,
+    page_offset: usize,
     run: Option<&crate::pdf_text::PdfTextRun>,
     hits: &mut Vec<SearchHit>,
 ) -> bool {
@@ -474,15 +742,14 @@ fn collect_text_matches(
         let abs_folded = start + pos;
         let end_folded = (abs_folded + q.len()).min(folded.len());
         let abs_orig = orig_byte_for_folded.get(abs_folded).copied().unwrap_or(0);
-        let end_orig = orig_byte_for_folded
-            .get(end_folded)
-            .copied()
-            .unwrap_or(text.len());
+        let last = orig_byte_for_folded[end_folded - 1];
+        let end_orig = last + text[last..].chars().next().unwrap().len_utf8();
         hits.push(SearchHit {
             page_idx,
             page_num: page_idx as u32 + 1,
             snippet: build_snippet(text, abs_orig, end_orig),
             run_idx,
+            page_range: page_offset + abs_orig..page_offset + end_orig,
             rect: run.map(|r| r.match_rect(abs_orig, end_orig)),
         });
         start = end_folded.max(abs_folded + 1);
@@ -507,17 +774,21 @@ pub fn search_document(
     for (idx, &(orig_n, _)) in page_order.iter().enumerate() {
         let page_slot = orig_n.saturating_sub(1) as usize;
         if let Some(runs) = page_runs.get(page_slot).filter(|r| !r.is_empty()) {
+            // The reflow index joins runs with one newline, preserving UTF-8 byte offsets.
+            let mut offset = 0;
             for (ri, run) in runs.iter().enumerate() {
-                if collect_text_matches(&run.text, &q, idx, Some(ri), Some(run), &mut hits) {
+                if collect_text_matches(&run.text, &q, idx, Some(ri), offset, Some(run), &mut hits)
+                {
                     return SearchResults {
                         hits,
                         truncated: true,
                     };
                 }
+                offset += run.text.len() + 1;
             }
         } else {
             if let Some(text) = page_texts.get(page_slot) {
-                if collect_text_matches(text, &q, idx, None, None, &mut hits) {
+                if collect_text_matches(text, &q, idx, None, 0, None, &mut hits) {
                     return SearchResults {
                         hits,
                         truncated: true,
@@ -618,5 +889,129 @@ mod tests {
         let uhits = search_document(&[], &uni, &order, "needle");
         assert_eq!(uhits.hits.len(), 1);
         assert!(uhits.hits[0].snippet.contains("needle"));
+    }
+
+    #[test]
+    fn decode_pdf_string_handles_pdfdoc_encoding_and_utf16be() {
+        let raw = Object::String(
+            b"\x8DCh\xE9\x8E \x84 \x8Fnote\x90 \x80 \xA05\x83 \x81 \xFC".to_vec(),
+            lopdf::StringFormat::Literal,
+        );
+        assert_eq!(decode_pdf_string(&raw), "\u{201C}Ch\u{00E9}\u{201D} \u{2014} \u{2018}note\u{2019} \u{2022} \u{20AC}5\u{2026} \u{2020} \u{00FC}");
+
+        let utf16 = Object::String(
+            vec![0xFE, 0xFF, 0x00, b'O', 0x00, b'K'],
+            lopdf::StringFormat::Hexadecimal,
+        );
+        assert_eq!(decode_pdf_string(&utf16), "OK");
+    }
+
+    #[test]
+    fn nested_page_labels_and_start_offsets() {
+        use lopdf::dictionary;
+        let mut doc = Document::new();
+        let leaf = doc.add_object(dictionary! { "Nums" => vec![
+            0.into(), dictionary!{"S"=>"r","St"=>4}.into(),
+            2.into(), dictionary!{"P"=>Object::string_literal("App-"),"S"=>"A","St"=>26}.into(),
+            5.into(), dictionary!{"S"=>"D","St"=>9}.into(),
+            6.into(), dictionary!{"P"=>Object::string_literal("Back")}.into(),
+        ]});
+        let tree = doc.add_object(dictionary! {"Kids"=>vec![leaf.into()]});
+        let root = doc.add_object(dictionary! {"PageLabels"=>tree});
+        doc.trailer.set("Root", root);
+        assert_eq!(
+            page_labels(&doc, 7),
+            ["iv", "v", "App-Z", "App-AA", "App-BB", "9", "Back"]
+        );
+    }
+
+    #[test]
+    fn resolve_dest_page_supports_named_dests_dict_and_name_tree() {
+        use lopdf::dictionary;
+
+        let mut doc = Document::with_version("1.7");
+        let p1 = doc.add_object(dictionary! { "Type" => "Page" });
+        let p2 = doc.add_object(dictionary! { "Type" => "Page" });
+        let p3 = doc.add_object(dictionary! { "Type" => "Page" });
+
+        let kid_a = doc.add_object(dictionary! {
+            "Limits" => vec![
+                Object::String(b"a".to_vec(), lopdf::StringFormat::Literal),
+                Object::String(b"m".to_vec(), lopdf::StringFormat::Literal),
+            ],
+            "Names" => vec![
+                Object::String(b"ch2".to_vec(), lopdf::StringFormat::Literal),
+                Object::Dictionary(dictionary! {
+                    "D" => vec![Object::Reference(p2), Object::Name(b"Fit".to_vec())],
+                }),
+            ],
+        });
+        let kid_b = doc.add_object(dictionary! {
+            "Limits" => vec![
+                Object::String(b"n".to_vec(), lopdf::StringFormat::Literal),
+                Object::String(b"z".to_vec(), lopdf::StringFormat::Literal),
+            ],
+            "Names" => vec![
+                Object::String(b"sec3".to_vec(), lopdf::StringFormat::Literal),
+                Object::Array(vec![Object::Reference(p3), Object::Name(b"Fit".to_vec())]),
+            ],
+        });
+        // Add a self-cycle to verify cycle guard terminates cleanly.
+        let cycle_id = doc.new_object_id();
+        doc.objects.insert(
+            cycle_id,
+            dictionary! { "Kids" => vec![Object::Reference(cycle_id)] }.into(),
+        );
+        let dests_tree = doc.add_object(dictionary! {
+            "Kids" => vec![
+                Object::Reference(cycle_id),
+                Object::Reference(kid_a),
+                Object::Reference(kid_b),
+            ],
+        });
+        let names_dict = doc.add_object(dictionary! { "Dests" => dests_tree });
+        let dests_dict = doc.add_object(dictionary! {
+            "Intro" => vec![Object::Reference(p1), Object::Name(b"Fit".to_vec())],
+        });
+        let catalog = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Dests" => dests_dict,
+            "Names" => names_dict,
+        });
+        doc.trailer.set("Root", catalog);
+
+        let mut page_map = BTreeMap::new();
+        page_map.insert(p1, 1);
+        page_map.insert(p2, 2);
+        page_map.insert(p3, 3);
+
+        assert_eq!(
+            resolve_dest_page(&doc, &Object::Name(b"Intro".to_vec()), &page_map),
+            Some(1)
+        );
+        assert_eq!(
+            resolve_dest_page(
+                &doc,
+                &Object::String(b"ch2".to_vec(), lopdf::StringFormat::Literal),
+                &page_map,
+            ),
+            Some(2)
+        );
+        assert_eq!(
+            resolve_dest_page(
+                &doc,
+                &Object::String(b"sec3".to_vec(), lopdf::StringFormat::Literal),
+                &page_map,
+            ),
+            Some(3)
+        );
+        assert_eq!(
+            resolve_dest_page(
+                &doc,
+                &Object::String(b"missing".to_vec(), lopdf::StringFormat::Literal),
+                &page_map,
+            ),
+            None
+        );
     }
 }

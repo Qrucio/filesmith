@@ -88,7 +88,7 @@ pub(super) fn tags(file: &lofty::file::TaggedFile) -> Song {
 }
 
 // Compare digit runs without overflow or a dependency on locale settings.
-fn natural(mut a: &str, mut b: &str) -> Cmp {
+pub(crate) fn natural(mut a: &str, mut b: &str) -> Cmp {
     while !a.is_empty() && !b.is_empty() {
         if a.as_bytes()[0].is_ascii_digit() && b.as_bytes()[0].is_ascii_digit() {
             let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
@@ -130,11 +130,16 @@ impl Candidate {
             .unwrap_or_default()
             .to_string_lossy()
             .to_lowercase();
+        let album_artist = if song.album_artist.is_empty() {
+            &song.artist
+        } else {
+            &song.album_artist
+        };
         Self {
             path,
             name,
             album: song.album.to_lowercase(),
-            artist: song.album_artist.to_lowercase(),
+            artist: album_artist.to_lowercase(),
             song,
         }
     }
@@ -397,5 +402,41 @@ mod tests {
         list.sort_by(|a, b| a.compare(b, "a", ""));
         assert_eq!(list.map(|c| c.name), ["3", "2", "1", "0"]);
         assert_eq!(natural("錄音 2.wav", "錄音 10.wav"), Cmp::Less);
+    }
+
+    #[test]
+    fn missing_album_artist_falls_back_to_artist_for_grouping() {
+        let mut list = [
+            Candidate::new(
+                "other.flac".into(),
+                Song {
+                    album: "Other".into(),
+                    artist: "Someone".into(),
+                    track: Some(1),
+                    ..Default::default()
+                },
+            ),
+            Candidate::new(
+                "t2.flac".into(),
+                Song {
+                    album: "Fjord".into(),
+                    album_artist: "North Atlas".into(),
+                    artist: "North Atlas".into(),
+                    track: Some(2),
+                    ..Default::default()
+                },
+            ),
+            Candidate::new(
+                "t1.flac".into(),
+                Song {
+                    album: "Fjord".into(),
+                    artist: "North Atlas".into(),
+                    track: Some(1),
+                    ..Default::default()
+                },
+            ),
+        ];
+        list.sort_by(|a, b| a.compare(b, "fjord", "north atlas"));
+        assert_eq!(list.map(|c| c.name), ["t1.flac", "t2.flac", "other.flac"]);
     }
 }

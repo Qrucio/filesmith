@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
-import { ArrowLeftRight, Eye, FileWarning, LoaderCircle, Maximize2, RotateCcw, ScanSearch } from "lucide-react";
+import { Eye, FileWarning, LoaderCircle, Maximize2, RotateCcw, ScanSearch } from "lucide-react";
 import type { Doc } from "../lib/types";
 import { outputFormat, sourceLabel } from "../lib/conversion";
 import { formatLabel } from "../lib/format";
 import { haptic } from "../lib/haptics";
 import { useImageZoom } from "../lib/imageZoom";
+import { CompareSlider } from "./CompareSlider";
 import { ImageLightbox } from "./ImageLightbox";
 
 interface Props {
@@ -107,6 +108,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
       }
     }
     const zoom = Math.max(1, 2 * scale);
+    ctx.imageSmoothingEnabled = zoom < 2.5;
     for (const [index, img] of [a, b].entries()) {
       ctx.save();
       ctx.beginPath();
@@ -238,7 +240,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
         ) : (
           <div
             ref={frameRef}
-            className={`frame ${display.toLowerCase()}${after ? " has-output" : ""}${canPeek ? " peekable" : ""}${!magnify && !compare ? " expandable" : ""}${zoomed ? " zoomed" : ""}${panning ? " panning" : ""}`}
+            className={`frame ${display.toLowerCase()}${after ? " has-output" : ""}${canPeek ? " peekable" : ""}${!magnify && !compare ? " expandable" : ""}${zoomed ? " zoomed" : ""}${zoomPct >= 400 ? " pixelated" : ""}${panning ? " panning" : ""}`}
             style={{ width, height, touchAction: magnify ? "none" : undefined }}
             onContextMenu={(e) => {
               if (canPeek) e.preventDefault();
@@ -348,38 +350,7 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
               </div>
             )}
             {compare && (
-              <>
-                <span style={{ opacity: (split - 22) / 4 }} className="badge left" aria-hidden="true">
-                  Original
-                </span>
-                <span style={{ opacity: (78 - split) / 4 }} className="badge right" aria-hidden="true">
-                  Output
-                </span>
-                <div
-                  className="split"
-                  style={{ transform: `translateX(${(split / 100) * width}px)` }}
-                >
-                  <ArrowLeftRight />
-                </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="0.1"
-                  value={split}
-                  style={{ touchAction: magnify ? "none" : undefined }}
-                  aria-label="Compare original with output"
-                  onChange={(e) => {
-                    const next = e.currentTarget.valueAsNumber;
-                    const nearCenter = Math.abs(split - 50) <= 1.5;
-                    const crosses = (split - 50) * (next - 50) <= 0;
-                    if (next === 0 || next === 100 || (!nearCenter && (crosses || Math.abs(next - 50) <= 1.5))) {
-                      haptic.snap();
-                    }
-                    setSplit(next);
-                  }}
-                />
-              </>
+              <CompareSlider split={split} setSplit={setSplit} width={width} captureTouch={magnify} />
             )}
             {magnify && <canvas ref={lens} width="178" height="178" className="lens" />}
           </div>
@@ -438,7 +409,8 @@ export function Specimen({ doc, loupe, onToggleLoupe, diff }: Props) {
         <ImageLightbox
           before={before}
           after={after}
-          initialMode={current === "Compare" ? "Output" : current}
+          initialMode={current}
+          initialSplit={split}
           title={doc.file.name}
           dimensions={info}
           onClose={() => setExpanded(false)}

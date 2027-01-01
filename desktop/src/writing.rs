@@ -791,6 +791,289 @@ enum ListKind {
     Numbered,
 }
 
+fn is_xml_off(val: Option<String>) -> bool {
+    val.is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "off"))
+}
+
+fn is_mono_font(font: &str) -> bool {
+    let lf = font.to_ascii_lowercase();
+    [
+        "mono",
+        "courier",
+        "consolas",
+        "jetbrains",
+        "fira",
+        "menlo",
+        "source code",
+        "plex mono",
+        "cascadia",
+        "hack",
+        "sf mono",
+    ]
+    .iter()
+    .any(|needle| lf.contains(needle))
+}
+
+fn parse_docx_xml(
+    xml: &str,
+    rels: &HashMap<String, String>,
+    numbering_map: &HashMap<String, bool>,
+) -> Result<String> {
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut out = String::new();
+    let mut in_p = false;
+    let mut in_ppr = false;
+    let mut in_r = false;
+    let mut in_rpr = false;
+    let mut in_t = false;
+    let mut in_link = false;
+    let mut link_url: Option<String> = None;
+    let mut p_heading: Option<u8> = None;
+    let mut p_quote = false;
+    let mut p_list = ListKind::None;
+    let mut p_body = String::new();
+    let mut run_style = RunStyle::default();
+    let mut run_text = String::new();
+    let mut open_list = ListKind::None;
+    let mut tbl_depth = 0usize;
+    let mut in_tr = false;
+    let mut in_tc = false;
+    let mut row_cells: Vec<String> = Vec::new();
+    let mut cell_buf = String::new();
+
+    let flush_run = |run_text: &mut String, style: &RunStyle, dst: &mut String| {
+        if run_text.is_empty() {
+            return;
+        }
+        if style.code {
+            dst.push_str("<code>");
+        }
+        if style.bold {
+            dst.push_str("<strong>");
+        }
+        if style.italic {
+            dst.push_str("<em>");
+        }
+        if style.underline {
+            dst.push_str("<u>");
+        }
+        if style.strike {
+            dst.push_str("<s>");
+        }
+        push_escaped_html(run_text, dst);
+        if style.strike {
+            dst.push_str("</s>");
+        }
+        if style.underline {
+            dst.push_str("</u>");
+        }
+        if style.italic {
+            dst.push_str("</em>");
+        }
+        if style.bold {
+            dst.push_str("</strong>");
+        }
+        if style.code {
+            dst.push_str("</code>");
+        }
+        run_text.clear();
+    };
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => match local_name(e.name().as_ref()) {
+                b"tbl" => tbl_depth += 1,
+                b"tr" if tbl_depth == 1 => {
+                    match open_list {
+                        ListKind::Bullet => out.push_str("</ul>"),
+                        ListKind::Numbered => out.push_str("</ol>"),
+                        ListKind::None => {}
+                    }
+                    open_list = ListKind::None;
+                    row_cells.clear();
+                    in_tr = true;
+                }
+                b"tc" if in_tr && tbl_depth == 1 => {
+                    cell_buf.clear();
+                    in_tc = true;
+                }
+                b"p" => {
+                    in_p = true;
+                    p_heading = None;
+                    p_quote = false;
+                    p_list = ListKind::None;
+                    p_body.clear();
+                }
+                b"pPr" if in_p => in_ppr = true,
+                b"hyperlink" if in_p => {
+                    in_link = true;
+                    link_url = attr_value(&e, b"id").and_then(|id| rels.get(&id).cloned());
+                    if let Some(url) = &link_url {
+                        p_body.push_str("<a href=\"");
+                        push_escaped_attr(url, &mut p_body);
+                        p_body.push_str("\">");
+                    }
+                }
+                b"r" if in_p => {
+                    in_r = true;
+                    run_style = RunStyle::default();
+                    run_text.clear();
+                }
+                b"rPr" if in_r => in_rpr = true,
+                b"t" if in_r => in_t = true,
+                _ => {}
+            },
+            Ok(Event::Empty(e)) => match local_name(e.name().as_ref()) {
+                b"pStyle" if in_ppr => {
+                    if let Some(val) = attr_value(&e, b"val") {
+                        let lower = val.to_ascii_lowercase();
+                        if lower == "title" {
+                            p_heading = Some(1);
+                        } else if lower == "subtitle" {
+                            p_heading = Some(2);
+                        } else if let Some(rest) = lower.strip_prefix("heading") {
+                            if let Ok(n) = rest.trim().parse::<u8>() {
+                                p_heading = Some(n.clamp(1, 6));
+                            }
+                        } else if lower.contains("quote") {
+                            p_quote = true;
+                        }
+                    }
+                }
+                b"numId" if in_ppr => {
+                    if let Some(val) = attr_value(&e, b"val") {
+                        if val != "0" {
+                            p_list = if numbering_map.get(&val).copied().unwrap_or(false) {
+                                ListKind::Numbered
+                            } else {
+                                ListKind::Bullet
+                            };
+                        }
+                    }
+                }
+                b"b" if in_rpr => run_style.bold = !is_xml_off(attr_value(&e, b"val")),
+                b"i" if in_rpr => run_style.italic = !is_xml_off(attr_value(&e, b"val")),
+                b"u" if in_rpr => {
+                    let off = attr_value(&e, b"val").is_some_and(|v| v.eq_ignore_ascii_case("none"));
+                    run_style.underline = !off;
+                }
+                b"strike" | b"dstrike" if in_rpr => {
+                    run_style.strike = !is_xml_off(attr_value(&e, b"val"));
+                }
+                b"rFonts" if in_rpr => {
+                    if let Some(font) = attr_value(&e, b"ascii")
+                        && is_mono_font(&font)
+                    {
+                        run_style.code = true;
+                    }
+                }
+                b"br" if in_r => {
+                    flush_run(&mut run_text, &run_style, &mut p_body);
+                    p_body.push_str("<br>");
+                }
+                b"tab" if in_r => run_text.push('\t'),
+                b"pBdr" if in_ppr => {}
+                _ => {}
+            },
+            Ok(Event::Text(e)) if in_t => {
+                if let Ok(t) = e.xml_content() {
+                    run_text.push_str(&t);
+                }
+            }
+            Ok(Event::End(e)) => match local_name(e.name().as_ref()) {
+                b"t" => in_t = false,
+                b"rPr" => in_rpr = false,
+                b"r" => {
+                    flush_run(&mut run_text, &run_style, &mut p_body);
+                    in_r = false;
+                }
+                b"hyperlink" if in_link => {
+                    if link_url.take().is_some() {
+                        p_body.push_str("</a>");
+                    }
+                    in_link = false;
+                }
+                b"pPr" => in_ppr = false,
+                b"p" if in_p => {
+                    in_p = false;
+                    if in_tc {
+                        if !p_body.is_empty() {
+                            if !cell_buf.is_empty() {
+                                cell_buf.push(' ');
+                            }
+                            cell_buf.push_str(&p_body);
+                        }
+                        continue;
+                    }
+                    if p_list != open_list {
+                        match open_list {
+                            ListKind::Bullet => out.push_str("</ul>"),
+                            ListKind::Numbered => out.push_str("</ol>"),
+                            ListKind::None => {}
+                        }
+                        match p_list {
+                            ListKind::Bullet => out.push_str("<ul>"),
+                            ListKind::Numbered => out.push_str("<ol>"),
+                            ListKind::None => {}
+                        }
+                        open_list = p_list;
+                    }
+                    match p_list {
+                        ListKind::Bullet | ListKind::Numbered => {
+                            out.push_str("<li>");
+                            out.push_str(&p_body);
+                            out.push_str("</li>");
+                        }
+                        ListKind::None => {
+                            if let Some(level) = p_heading {
+                                out.push_str(&format!("<h{level}>{p_body}</h{level}>"));
+                            } else if p_quote {
+                                out.push_str("<blockquote><p>");
+                                out.push_str(&p_body);
+                                out.push_str("</p></blockquote>");
+                            } else {
+                                out.push_str("<p>");
+                                out.push_str(&p_body);
+                                out.push_str("</p>");
+                            }
+                        }
+                    }
+                }
+                b"tc" if in_tc && tbl_depth == 1 => {
+                    row_cells.push(std::mem::take(&mut cell_buf));
+                    in_tc = false;
+                }
+                b"tr" if in_tr && tbl_depth == 1 => {
+                    if row_cells.iter().any(|c| !c.is_empty()) {
+                        out.push_str("<p>");
+                        out.push_str(&row_cells.join("  |  "));
+                        out.push_str("</p>");
+                    }
+                    row_cells.clear();
+                    in_tr = false;
+                }
+                b"tbl" => tbl_depth = tbl_depth.saturating_sub(1),
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(err) => return Err(format!("Could not parse DOCX: {err}").into()),
+            _ => {}
+        }
+        buf.clear();
+    }
+    match open_list {
+        ListKind::Bullet => out.push_str("</ul>"),
+        ListKind::Numbered => out.push_str("</ol>"),
+        ListKind::None => {}
+    }
+    if out.is_empty() {
+        Ok("<p></p>".into())
+    } else {
+        Ok(out)
+    }
+}
+
 pub fn read_docx(bytes: &[u8]) -> Result<String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     let xml = read_zip_string(&mut archive, "word/document.xml")?
@@ -874,225 +1157,7 @@ pub fn read_docx(bytes: &[u8]) -> Result<String> {
         }
     }
 
-    let mut reader = Reader::from_str(&xml);
-    let mut buf = Vec::new();
-    let mut out = String::new();
-    let mut in_p = false;
-    let mut in_ppr = false;
-    let mut in_r = false;
-    let mut in_rpr = false;
-    let mut in_t = false;
-    let mut in_link = false;
-    let mut link_url: Option<String> = None;
-    let mut p_heading: Option<u8> = None;
-    let mut p_quote = false;
-    let mut p_list = ListKind::None;
-    let mut p_body = String::new();
-    let mut run_style = RunStyle::default();
-    let mut run_text = String::new();
-    let mut open_list = ListKind::None;
-
-    let flush_run = |run_text: &mut String, style: &RunStyle, dst: &mut String| {
-        if run_text.is_empty() {
-            return;
-        }
-        if style.code {
-            dst.push_str("<code>");
-        }
-        if style.bold {
-            dst.push_str("<strong>");
-        }
-        if style.italic {
-            dst.push_str("<em>");
-        }
-        if style.underline {
-            dst.push_str("<u>");
-        }
-        if style.strike {
-            dst.push_str("<s>");
-        }
-        push_escaped_html(run_text, dst);
-        if style.strike {
-            dst.push_str("</s>");
-        }
-        if style.underline {
-            dst.push_str("</u>");
-        }
-        if style.italic {
-            dst.push_str("</em>");
-        }
-        if style.bold {
-            dst.push_str("</strong>");
-        }
-        if style.code {
-            dst.push_str("</code>");
-        }
-        run_text.clear();
-    };
-
-    loop {
-        match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => match local_name(e.name().as_ref()) {
-                b"p" => {
-                    in_p = true;
-                    p_heading = None;
-                    p_quote = false;
-                    p_list = ListKind::None;
-                    p_body.clear();
-                }
-                b"pPr" if in_p => in_ppr = true,
-                b"hyperlink" if in_p => {
-                    in_link = true;
-                    link_url = attr_value(&e, b"id").and_then(|id| rels.get(&id).cloned());
-                    if let Some(url) = &link_url {
-                        p_body.push_str("<a href=\"");
-                        push_escaped_attr(url, &mut p_body);
-                        p_body.push_str("\">");
-                    }
-                }
-                b"r" if in_p => {
-                    in_r = true;
-                    run_style = RunStyle::default();
-                    run_text.clear();
-                }
-                b"rPr" if in_r => in_rpr = true,
-                b"t" if in_r => in_t = true,
-                _ => {}
-            },
-            Ok(Event::Empty(e)) => match local_name(e.name().as_ref()) {
-                b"pStyle" if in_ppr => {
-                    if let Some(val) = attr_value(&e, b"val") {
-                        let lower = val.to_ascii_lowercase();
-                        if lower == "title" {
-                            p_heading = Some(1);
-                        } else if lower == "subtitle" {
-                            p_heading = Some(2);
-                        } else if let Some(rest) = lower.strip_prefix("heading") {
-                            if let Ok(n) = rest.trim().parse::<u8>() {
-                                p_heading = Some(n.clamp(1, 6));
-                            }
-                        } else if lower.contains("quote") {
-                            p_quote = true;
-                        }
-                    }
-                }
-                b"numId" if in_ppr => {
-                    if let Some(val) = attr_value(&e, b"val") {
-                        if val != "0" {
-                            p_list = if numbering_map.get(&val).copied().unwrap_or(false) {
-                                ListKind::Numbered
-                            } else {
-                                ListKind::Bullet
-                            };
-                        }
-                    }
-                }
-                b"b" if in_rpr => {
-                    let off = attr_value(&e, b"val").is_some_and(|v| v == "0" || v == "false");
-                    run_style.bold = !off;
-                }
-                b"i" if in_rpr => {
-                    let off = attr_value(&e, b"val").is_some_and(|v| v == "0" || v == "false");
-                    run_style.italic = !off;
-                }
-                b"u" if in_rpr => {
-                    let off = attr_value(&e, b"val").is_some_and(|v| v == "none");
-                    run_style.underline = !off;
-                }
-                b"strike" | b"dstrike" if in_rpr => {
-                    let off = attr_value(&e, b"val").is_some_and(|v| v == "0" || v == "false");
-                    run_style.strike = !off;
-                }
-                b"rFonts" if in_rpr => {
-                    if let Some(font) = attr_value(&e, b"ascii") {
-                        let lf = font.to_ascii_lowercase();
-                        if lf.contains("mono") || lf.contains("courier") || lf.contains("consolas")
-                        {
-                            run_style.code = true;
-                        }
-                    }
-                }
-                b"br" if in_r => {
-                    flush_run(&mut run_text, &run_style, &mut p_body);
-                    p_body.push_str("<br>");
-                }
-                b"tab" if in_r => run_text.push('\t'),
-                b"pBdr" if in_ppr => {}
-                _ => {}
-            },
-            Ok(Event::Text(e)) if in_t => {
-                if let Ok(t) = e.xml_content() {
-                    run_text.push_str(&t);
-                }
-            }
-            Ok(Event::End(e)) => match local_name(e.name().as_ref()) {
-                b"t" => in_t = false,
-                b"rPr" => in_rpr = false,
-                b"r" => {
-                    flush_run(&mut run_text, &run_style, &mut p_body);
-                    in_r = false;
-                }
-                b"hyperlink" if in_link => {
-                    if link_url.take().is_some() {
-                        p_body.push_str("</a>");
-                    }
-                    in_link = false;
-                }
-                b"pPr" => in_ppr = false,
-                b"p" if in_p => {
-                    in_p = false;
-                    if p_list != open_list {
-                        match open_list {
-                            ListKind::Bullet => out.push_str("</ul>"),
-                            ListKind::Numbered => out.push_str("</ol>"),
-                            ListKind::None => {}
-                        }
-                        match p_list {
-                            ListKind::Bullet => out.push_str("<ul>"),
-                            ListKind::Numbered => out.push_str("<ol>"),
-                            ListKind::None => {}
-                        }
-                        open_list = p_list;
-                    }
-                    match p_list {
-                        ListKind::Bullet | ListKind::Numbered => {
-                            out.push_str("<li>");
-                            out.push_str(&p_body);
-                            out.push_str("</li>");
-                        }
-                        ListKind::None => {
-                            if let Some(level) = p_heading {
-                                out.push_str(&format!("<h{level}>{p_body}</h{level}>"));
-                            } else if p_quote {
-                                out.push_str("<blockquote><p>");
-                                out.push_str(&p_body);
-                                out.push_str("</p></blockquote>");
-                            } else {
-                                out.push_str("<p>");
-                                out.push_str(&p_body);
-                                out.push_str("</p>");
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            },
-            Ok(Event::Eof) => break,
-            Err(err) => return Err(format!("Could not parse DOCX: {err}").into()),
-            _ => {}
-        }
-        buf.clear();
-    }
-    match open_list {
-        ListKind::Bullet => out.push_str("</ul>"),
-        ListKind::Numbered => out.push_str("</ol>"),
-        ListKind::None => {}
-    }
-    if out.is_empty() {
-        Ok("<p></p>".into())
-    } else {
-        Ok(out)
-    }
+    parse_docx_xml(&xml, &rels, &numbering_map)
 }
 
 fn push_escaped_html(s: &str, out: &mut String) {
@@ -1190,5 +1255,36 @@ mod tests {
             "---",
         );
         assert_eq!(html_to_markdown(html), expected);
+    }
+
+    #[test]
+    fn docx_tables_off_flags_and_mono_fonts() {
+        let xml = concat!(
+            "<w:document><w:body>",
+            "<w:p><w:r><w:rPr><w:b w:val=\"off\"/><w:i w:val=\"off\"/><w:strike w:val=\"off\"/>",
+            "<w:rFonts w:ascii=\"JetBrains Mono\"/></w:rPr><w:t>code</w:t></w:r></w:p>",
+            "<w:tbl>",
+            "<w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>",
+            "<w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc></w:tr>",
+            "<w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>",
+            "</w:tbl>",
+            "</w:body></w:document>",
+        );
+        let html = parse_docx_xml(xml, &HashMap::new(), &HashMap::new()).unwrap();
+        assert_eq!(html, "<p><code>code</code></p><p>A  |  B C</p>");
+        for font in [
+            "Courier New",
+            "Consolas",
+            "Fira Code",
+            "Menlo",
+            "Source Code Pro",
+            "IBM Plex Mono",
+            "Cascadia Code",
+            "Hack",
+            "SF Mono",
+        ] {
+            assert!(is_mono_font(font), "{font}");
+        }
+        assert!(!is_mono_font("Calibri"));
     }
 }

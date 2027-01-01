@@ -57,6 +57,14 @@ test("landing page, help, comparison, native resolution and a real limit", async
   await button(page, "Output").click();
   await button(page, "Compare").click();
   await expect(slider).toHaveValue("0");
+  await button(page, "Expand preview").click();
+  const expanded = page.getByRole("dialog");
+  await expect(expanded.getByRole("button", { name: "Compare" })).toHaveAttribute("aria-pressed", "true");
+  const split = expanded.getByRole("slider");
+  await expect(split).toHaveValue("0");
+  await split.dblclick({ position: { x: 30, y: 40 } });
+  await expect(split).toHaveValue("50");
+  await button(page, "Close expanded preview").click();
   await button(page, "JPEG").click();
   await field(page, "Size limit", "500 KB");
   const reduced = await save(page);

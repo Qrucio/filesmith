@@ -11,6 +11,17 @@ use std::{hash::BuildHasher, io::Cursor, path::Path};
 
 mod folder;
 pub use folder::Folder;
+pub(crate) use folder::natural;
+
+struct TabQueueCache {
+    shuffle_key: Option<(u64, u64)>,
+    entries: Vec<(usize, u64)>,
+    order: Arc<[usize]>,
+}
+
+thread_local! {
+    static TAB_QUEUE_CACHE: std::cell::RefCell<Option<TabQueueCache>> = const { std::cell::RefCell::new(None) };
+}
 
 #[derive(Default, Clone)]
 pub struct Song {
@@ -258,19 +269,50 @@ impl State {
         if !self.audio_tabs && self.doc().is_some_and(|d| d.folder.is_some()) {
             return self.active.into_iter().collect();
         }
-        let mut order: Vec<_> = self
+        let shuffle_key = self
+            .shuffle
+            .as_ref()
+            .map(|(first, seed)| (*first, seed.hash_one(*first)));
+        let cached = TAB_QUEUE_CACHE.with(|cell| {
+            let borrow = cell.borrow();
+            let entry = borrow.as_ref()?;
+            if entry.shuffle_key != shuffle_key {
+                return None;
+            }
+            let current = self
+                .docs
+                .iter()
+                .enumerate()
+                .filter_map(|(i, d)| (d.kind() == Kind::Audio).then_some((i, d.id)));
+            current
+                .eq(entry.entries.iter().copied())
+                .then(|| entry.order.clone())
+        });
+        if let Some(order) = cached {
+            return order;
+        }
+        let entries: Vec<_> = self
             .docs
             .iter()
             .enumerate()
-            .filter_map(|(i, d)| (d.kind() == Kind::Audio).then_some(i))
+            .filter_map(|(i, d)| (d.kind() == Kind::Audio).then_some((i, d.id)))
             .collect();
+        let mut order: Vec<_> = entries.iter().map(|&(i, _)| i).collect();
         if let Some((first, seed)) = &self.shuffle {
             order.sort_by_cached_key(|&i| {
                 let id = self.docs[i].id;
                 (id != *first, seed.hash_one(id))
             });
         }
-        order.into()
+        let order: Arc<[usize]> = order.into();
+        TAB_QUEUE_CACHE.with(|cell| {
+            *cell.borrow_mut() = Some(TabQueueCache {
+                shuffle_key,
+                entries,
+                order: order.clone(),
+            });
+        });
+        order
     }
     pub fn play_song(&mut self, index: usize, tx: &mut Tx) {
         if self.folder_queue().is_some() {

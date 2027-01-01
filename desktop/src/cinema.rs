@@ -22,6 +22,19 @@ pub struct Video {
     pub resume_hide_at: Option<f64>,
 }
 impl Video {
+    pub fn status(&self) -> String {
+        let stage = if self.url.is_none() {
+            "Finding peers…"
+        } else if self.buffering || self.torrent.is_some() {
+            "Buffering…"
+        } else {
+            "Connecting…"
+        };
+        self.torrent
+            .as_ref()
+            .map_or_else(|| stage.into(), |job| job.status(stage))
+    }
+
     pub fn remote(&self) -> bool {
         self.url.is_some() || self.torrent.is_some()
     }
@@ -95,25 +108,43 @@ fn episode_label(path: &Path) -> String {
 fn episode(path: &Path) -> Option<(String, u32, u32)> {
     static TAGS: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"\[[^\]]*\]|\([^)]*\)").unwrap());
-    static EP: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^(.*?)(?:\bs(\d{1,3})\s*e|\b(?:episode|ep|e)\s*|\b(\d{1,2})x|(?:^|\s))([0-9]{1,4})(?:v\d+)?(?:\s|$)").unwrap()
+    static EXPLICIT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)^(.*?)(?:\bs(\d{1,3})\s*e|\b(?:episode|ep|e)\s*|\b(\d{1,2})x)([0-9]{1,4})(?:v\d+)?(?:\s|$)",
+        )
+        .unwrap()
+    });
+    static TRAILING: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(.*)(?:^|\s)([0-9]{1,4})(?:v\d+)?(?:\s|$)").unwrap()
     });
     let stem = path.file_stem()?.to_str()?.replace(['.', '_', '-'], " ");
     let cleaned = TAGS.replace_all(&stem, " ");
-    let c = EP.captures(cleaned.trim())?;
-    let num = c[4].parse().ok()?;
+    let trimmed = cleaned.trim();
+    let (prefix, season, num_str) = if let Some(c) = EXPLICIT.captures(trimmed) {
+        (
+            c[1].to_owned(),
+            c.get(2)
+                .or(c.get(3))
+                .and_then(|v| v.as_str().parse().ok())
+                .unwrap_or(1),
+            c[4].to_owned(),
+        )
+    } else if let Some(c) = TRAILING.captures(trimmed) {
+        (c[1].to_owned(), 1, c[2].to_owned())
+    } else {
+        return None;
+    };
+    let num = num_str.parse().ok()?;
     if num >= 1900 {
         return None;
     }
     Some((
-        c[1].split_whitespace()
+        prefix
+            .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
             .to_lowercase(),
-        c.get(2)
-            .or(c.get(3))
-            .and_then(|v| v.as_str().parse().ok())
-            .unwrap_or(1),
+        season,
         num,
     ))
 }
@@ -254,6 +285,9 @@ impl State {
             // current series' language, autoplay and playback speed.
             self.remembered.apply(&mut doc);
             video.delay = doc.video.delay;
+            video.resume_at = doc.video.resume_at;
+            video.resume_dismissed = false;
+            video.resume_hide_at = None;
         }
         doc.video = video;
         doc.playback_rate = rate;
@@ -316,7 +350,24 @@ mod tests {
             episode(Path::new("Orbit.S02E11.Dual.Audio.mkv")),
             Some(("orbit".into(), 2, 11))
         );
+        assert_eq!(
+            episode(Path::new("Doctor.Who.2005.S01E01.mkv")),
+            Some(("doctor who 2005".into(), 1, 1))
+        );
+        assert_eq!(
+            episode(Path::new("Show.2024.03.mkv")),
+            Some(("show 2024".into(), 1, 3))
+        );
+        assert_eq!(
+            episode(Path::new("Show.2024.Ep.02.mkv")),
+            Some(("show 2024".into(), 1, 2))
+        );
+        assert_eq!(
+            episode(Path::new("Show.2024.1x04.720p.mkv")),
+            Some(("show 2024".into(), 1, 4))
+        );
         assert!(episode(Path::new("Movie (2024) [1080p].mp4")).is_none());
+        assert!(episode(Path::new("Movie 2024 [1080p].mp4")).is_none());
     }
     #[test]
     fn only_explicit_media_protocols() {

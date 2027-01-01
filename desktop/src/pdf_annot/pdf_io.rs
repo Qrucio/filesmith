@@ -183,6 +183,7 @@ fn is_supported_markup_subtype(sub: &[u8]) -> bool {
 
 /// Load existing `/Highlight`, `/Underline`, `/StrikeOut`, and `/Ink` annotations
 /// from a PDF file, keyed by 0-based page slot (`page_num - 1`).
+#[cfg(test)]
 pub fn load_annotations(path: &Path) -> Result<BTreeMap<usize, Vec<Annotation>>> {
     let doc = crate::pdf::open(path)?;
     load_annotations_from_doc(&doc)

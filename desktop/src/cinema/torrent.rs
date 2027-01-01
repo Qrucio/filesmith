@@ -9,9 +9,35 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 
 pub struct Job {
+    id: u64,
+    peers: u32,
+    fetched: u64,
+    attempts: u64,
     _stop: oneshot::Sender<()>,
     _cache: tempfile::TempDir,
 }
+impl Job {
+    pub(super) fn status(&self, stage: &str) -> String {
+        let peers = if self.peers == 1 { "peer" } else { "peers" };
+        let mut text = format!("{stage}  ·  {} {peers}", self.peers);
+        if self.peers == 0 && self.fetched == 0 && self.attempts > 0 {
+            let unit = if self.attempts == 1 {
+                "attempt"
+            } else {
+                "attempts"
+            };
+            text.push_str(&format!("  ·  {} {unit}", self.attempts));
+        }
+        if self.fetched > 0 {
+            text.push_str(&format!(
+                "  ·  {} received",
+                engine::format_bytes(self.fetched)
+            ));
+        }
+        text
+    }
+}
+
 pub fn launch(source: String, id: u64, handle: AppHandle<State>) -> Result<Job, String> {
     let cache = tempfile::Builder::new()
         .prefix("filesmith-")
@@ -46,6 +72,10 @@ pub fn launch(source: String, id: u64, handle: AppHandle<State>) -> Result<Job, 
         })
         .map_err(|_| "Could not start the torrent engine")?;
     Ok(Job {
+        id,
+        peers: 0,
+        fetched: 0,
+        attempts: 0,
         _stop: stop,
         _cache: cache,
     })
@@ -71,6 +101,44 @@ async fn serve(
     )
     .await
     .map_err(|_| "Could not start peer discovery.")?;
+    // Each tab has a private session. Sample it during metadata lookup too,
+    // before add_torrent returns a managed torrent. The runtime owns this task.
+    let weak = Arc::downgrade(&session);
+    let progress = handle.clone();
+    tokio::spawn(async move {
+        let mut last = (0, 0, 0);
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let Some(session) = weak.upgrade() else { break };
+            let stats = session.stats_snapshot();
+            // Before metadata arrives there may be connection attempts but no
+            // registered torrent peers. Keep these two figures distinct.
+            let c = stats.connections;
+            let attempts =
+                c.tcp.v4.attempts + c.tcp.v6.attempts + c.utp.v4.attempts + c.utp.v6.attempts;
+            let sample = (stats.peers.live, stats.counters.fetched_bytes, attempts);
+            if sample == last {
+                continue;
+            }
+            last = sample;
+            progress.update(move |s: &mut State, tx| {
+                // Episode changes replace the document but retain the job.
+                if let Some(d) = s
+                    .docs
+                    .iter_mut()
+                    .find(|d| d.video.torrent.as_ref().is_some_and(|job| job.id == id))
+                    && let Some(job) = d.video.torrent.as_mut()
+                {
+                    (job.peers, job.fetched, job.attempts) = sample;
+                    if d.loading || d.video.buffering {
+                        tx.instant();
+                    } else {
+                        tx.live_only();
+                    }
+                }
+            });
+        }
+    });
     let input = if network(Path::new(&source)) {
         AddTorrent::from_url(source)
     } else {

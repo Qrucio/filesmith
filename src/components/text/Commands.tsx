@@ -19,7 +19,9 @@ export function Commands({ items, selected, choose }: Options) {
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => choose(item)}
         >
-          <item.icon /> {item.name}
+          <item.icon />
+          <span>{item.name}</span>
+          {item.hint && <span className="command-hint">{item.hint}</span>}
         </button>
       ))}
     </div>

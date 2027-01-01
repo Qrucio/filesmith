@@ -144,11 +144,13 @@ async function pdf(job: Job, lines: Line[]) {
             link: r.link,
             color: r.link ? "#1557a2" : "#1c1c1e",
             background: r.highlight ? "#fff098" : r.code ? "#eeeff0" : undefined,
+            preserveLeadingSpaces: r.code || undefined,
           };
         })
       : " ",
     alignment: line.align,
     fontSize: line.size,
+    preserveLeadingSpaces: line.runs.some((r) => r.code) || undefined,
     margin: [line.indent * 16, line.level ? 9 : 0, 0, 5],
   }));
   return make
@@ -156,7 +158,7 @@ async function pdf(job: Job, lines: Line[]) {
       content,
       info: { title: job.title },
       pageSize: job.settings.page === "A4" ? "A4" : "LETTER",
-      pageMargins: 54,
+      pageMargins: pageMargin(job.settings) * 72,
       defaultStyle: { lineHeight: 1.3, fontSize: job.settings.size },
     })
     .getBlob();

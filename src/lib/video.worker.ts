@@ -89,15 +89,15 @@ async function filmstrip(track: InputVideoTrack) {
   const sink = new CanvasSink(track, { width: 144, height: 84, fit: "cover", poolSize: 1 });
   const start = await track.getFirstTimestamp();
   const duration = ((await track.getDurationFromMetadata()) ?? (await track.computeDuration())) - start;
-  const images: Blob[] = [];
+  let index = 0;
   const times = Array.from({ length: 12 }, (_, i) => start + (duration * (i + 0.25)) / 12);
   for await (const frame of sink.canvasesAtTimestamps(times)) {
-    if (frame)
-      images.push(
-        await (frame.canvas as OffscreenCanvas).convertToBlob({ type: "image/jpeg", quality: 0.72 }),
-      );
+    if (frame) {
+      const blob = await (frame.canvas as OffscreenCanvas).convertToBlob({ type: "image/jpeg", quality: 0.72 });
+      self.postMessage({ progress: { index, total: times.length, blob } });
+    }
+    index++;
   }
-  return images;
 }
 
 // Both containers seek backwards to finish their headers. Use fixed-size byte

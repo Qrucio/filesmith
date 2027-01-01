@@ -91,6 +91,8 @@ impl Remembered {
 #[derive(Serialize, Deserialize, Debug)]
 struct Preferences {
     light: bool,
+    #[serde(default = "default_font_scale")]
+    font_scale: f32,
     volume: f32,
     muted: bool,
     remaining: bool,
@@ -98,10 +100,15 @@ struct Preferences {
     queue_hidden: bool,
 }
 
+fn default_font_scale() -> f32 {
+    1.
+}
+
 impl Preferences {
     fn capture(s: &State) -> Self {
         Self {
             light: s.light,
+            font_scale: s.font_scale,
             volume: s.player.volume,
             muted: s.player.muted,
             remaining: s.player.remaining,
@@ -111,6 +118,7 @@ impl Preferences {
     }
     fn apply(self, s: &mut State) {
         s.light = self.light;
+        s.font_scale = self.font_scale.clamp(0.7, 2.);
         s.player.volume = self.volume.clamp(0., 1.);
         s.player.muted = self.muted;
         s.player.remaining = self.remaining;
@@ -414,6 +422,7 @@ mod tests {
     fn player_and_appearance_survive_with_no_tabs_and_rates_stay_per_file() {
         let mut s = State::empty();
         s.light = true;
+        s.font_scale = 1.4;
         s.player.volume = 0.27;
         s.player.muted = true;
         s.player.remaining = true;
@@ -432,6 +441,7 @@ mod tests {
         let mut restored = restart(&s);
         assert!(restored.light && restored.player.waveform && restored.player.queue_hidden);
         assert!(restored.player.remaining && restored.player.muted);
+        assert_eq!(restored.font_scale, 1.4);
         assert_eq!(restored.player.volume, 0.27);
         restored.append_files(&[song, clip]);
         assert_eq!(

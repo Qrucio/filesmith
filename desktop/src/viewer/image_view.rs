@@ -237,32 +237,165 @@ fn zoom(tx: &mut Tx, action: Zoom, animated: bool) {
     });
 }
 
-fn has_alpha_format(d: &Doc) -> bool {
-    let Some(path) = d.path.as_ref() else {
-        return true;
-    };
-    matches!(
-        engine::extension(path).as_str(),
-        "png" | "webp" | "gif" | "svg" | "ico" | "avif" | "tif" | "tiff" | "bmp"
-    )
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(super) enum Backdrop {
+    #[default]
+    Dark,
+    Light,
+    White,
+    Black,
 }
 
-fn checkerboard() -> Pixels {
-    thread_local! {
-        static TILE: Pixels = {
-            let px = Pixels::new();
-            px.set(
-                2,
-                2,
-                vec![
-                    0x28, 0x2a, 0x31, 0xff, 0x36, 0x39, 0x42, 0xff,
-                    0x36, 0x39, 0x42, 0xff, 0x28, 0x2a, 0x31, 0xff,
-                ],
-            );
-            px
-        };
+impl Backdrop {
+    fn next(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::White,
+            Self::White => Self::Black,
+            Self::Black => Self::Dark,
+        }
     }
-    TILE.with(Clone::clone)
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark checker",
+            Self::Light => "Light checker",
+            Self::White => "White",
+            Self::Black => "Black",
+        }
+    }
+
+    fn layer(self) -> El {
+        fn tile(a: [u8; 4], b: [u8; 4]) -> Pixels {
+            let px = Pixels::new();
+            px.set(2, 2, [a, b, b, a].concat());
+            px
+        }
+        thread_local! {
+            static DARK: Pixels = tile([0x28,0x2a,0x31,255],[0x36,0x39,0x42,255]);
+            static LIGHT: Pixels = tile([0xe4,0xe5,0xe8,255],[0xfa,0xfa,0xfa,255]);
+        }
+        let layer = el().w_full().h_full().absolute(0., 0.);
+        let checker = match self {
+            Self::Dark => DARK.with(Clone::clone),
+            Self::Light => LIGHT.with(Clone::clone),
+            Self::White => return layer.fill(color("#ffffff")),
+            Self::Black => return layer.fill(color("#000000")),
+        };
+        layer
+            .pixels_wrap(&checker, [0., 0., 16., 16.], rune::PixelsWrap::Repeat)
+            .image_filter(rune::ImageFilter::Nearest)
+    }
+}
+
+struct SiblingCache {
+    dir: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    items: Vec<PathBuf>,
+}
+
+thread_local! {
+    static SIBLING_CACHE: std::cell::RefCell<Option<SiblingCache>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn is_hidden(path: &std::path::Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
+}
+
+fn compare_sibling_paths(a: &std::path::Path, b: &std::path::Path) -> std::cmp::Ordering {
+    let an = a
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    let bn = b
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    crate::music::natural(&an, &bn).then_with(|| a.cmp(b))
+}
+
+fn scan_siblings(dir: &std::path::Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut items: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            if name.as_encoded_bytes().starts_with(b".") {
+                return None;
+            }
+            let path = entry.path();
+            if Kind::of(&path).ok() != Some(Kind::Image)
+                || !std::fs::metadata(&path).is_ok_and(|m| m.is_file())
+            {
+                return None;
+            }
+            Some((name.to_string_lossy().to_lowercase(), path))
+        })
+        .collect();
+    items.sort_by(|(an, ap), (bn, bp)| crate::music::natural(an, bn).then_with(|| ap.cmp(bp)));
+    items.into_iter().map(|(_, p)| p).collect()
+}
+
+fn with_siblings<R>(
+    current_path: &std::path::Path,
+    f: impl FnOnce(&[PathBuf], usize) -> R,
+) -> Option<R> {
+    let dir = current_path.parent()?;
+    let modified = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+    let hidden_current = is_hidden(current_path);
+    SIBLING_CACHE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let fresh = slot.as_ref().is_some_and(|cache| {
+            cache.dir == dir && modified.is_some() && cache.modified == modified
+        });
+        if !fresh {
+            *slot = Some(SiblingCache {
+                dir: dir.to_path_buf(),
+                modified,
+                items: scan_siblings(dir),
+            });
+        }
+        let items = &slot.as_ref()?.items;
+        if hidden_current {
+            let mut with_current = items.clone();
+            if !with_current.iter().any(|p| p == current_path) {
+                let pos = with_current
+                    .binary_search_by(|p| compare_sibling_paths(p, current_path))
+                    .unwrap_or_else(|i| i);
+                with_current.insert(pos, current_path.to_path_buf());
+            }
+            let idx = with_current.iter().position(|p| p == current_path)?;
+            Some(f(&with_current, idx))
+        } else {
+            let idx = items.iter().position(|p| p == current_path)?;
+            Some(f(items, idx))
+        }
+    })
+}
+
+fn sibling_position(current_path: &std::path::Path) -> Option<(usize, usize)> {
+    with_siblings(current_path, |items, idx| {
+        (items.len() > 1).then_some((idx + 1, items.len()))
+    })
+    .flatten()
+}
+
+fn metadata_label(dims: &str, file_size: u64, sibling_pos: Option<(usize, usize)>) -> String {
+    let mut meta = dims.to_owned();
+    if file_size > 0 {
+        meta.push_str(" · ");
+        meta.push_str(&engine::format_bytes(file_size));
+    }
+    if let Some((idx, total)) = sibling_pos {
+        meta.push_str(&format!(" · {idx} / {total}"));
+    }
+    meta
 }
 
 fn step_sibling(s: &mut State, delta: isize, tx: &mut Tx) -> bool {
@@ -270,43 +403,16 @@ fn step_sibling(s: &mut State, delta: isize, tx: &mut Tx) -> bool {
     let Some(current_path) = s.docs.get(slot).and_then(|d| d.path.clone()) else {
         return false;
     };
-    let Some(dir) = current_path.parent() else {
+    let Some(next_path) = with_siblings(&current_path, |siblings, idx| {
+        if siblings.len() < 2 {
+            return None;
+        }
+        let next_idx = (idx as isize + delta).rem_euclid(siblings.len() as isize) as usize;
+        Some(siblings[next_idx].clone())
+    })
+    .flatten() else {
         return false;
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    let mut siblings: Vec<PathBuf> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if path != current_path
-                && (entry.file_name().as_encoded_bytes().starts_with(b".")
-                    || !entry.file_type().is_ok_and(|t| t.is_file())
-                    || Kind::of(&path).ok() != Some(Kind::Image))
-            {
-                return None;
-            }
-            Some(path)
-        })
-        .collect();
-    if siblings.len() < 2 {
-        return false;
-    }
-    siblings.sort_by_cached_key(|p| {
-        (
-            p.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_lowercase(),
-            p.clone(),
-        )
-    });
-    let Some(idx) = siblings.iter().position(|p| p == &current_path) else {
-        return false;
-    };
-    let next_idx = (idx as isize + delta).rem_euclid(siblings.len() as isize) as usize;
-    let next_path = siblings.swap_remove(next_idx);
     if let Some(existing) = s
         .docs
         .iter()
@@ -338,6 +444,13 @@ fn step_sibling(s: &mut State, delta: isize, tx: &mut Tx) -> bool {
 pub(super) fn key(s: &mut State, key: &Key, tx: &mut Tx) -> bool {
     let at_fit = s.doc().is_some_and(|d| d.view_zoom == 0.);
     match key {
+        Key::Text(c)
+            if c.eq_ignore_ascii_case("b") && s.doc().is_some_and(|d| d.data.info.has_alpha) =>
+        {
+            s.player.backdrop = s.player.backdrop.next();
+            s.player.flash(Readout::Backdrop, tx);
+            return true;
+        }
         Key::PageUp => return step_sibling(s, -1, tx),
         Key::PageDown => return step_sibling(s, 1, tx),
         Key::Left if at_fit => return step_sibling(s, -1, tx),
@@ -410,15 +523,8 @@ pub(super) fn view(
         .frame_motion(ease(0.16))
         .offset_motion(ease(0.16))
         .rotate_motion(ease(0.18));
-    if has_alpha_format(d) {
-        let tile = checkerboard();
-        frame = frame.child(
-            el().w_full()
-                .h_full()
-                .absolute(0., 0.)
-                .pixels_wrap(&tile, [0., 0., 16., 16.], rune::PixelsWrap::Repeat)
-                .image_filter(rune::ImageFilter::Nearest),
-        );
+    if d.data.info.has_alpha {
+        frame = frame.child(s.player.backdrop.layer());
     }
     frame = frame.child(
         el().w_full()
@@ -530,7 +636,13 @@ pub(super) fn view(
         } else {
             dims.clone()
         };
-        let dims_w = (dims.len() as f32 * 6.8 + 18.).round().clamp(84., 128.);
+        let sibling_pos = d.path.as_deref().and_then(sibling_position);
+        let dims = metadata_label(&dims, d.data.info.file_size, sibling_pos);
+        let fixed_w = 2. * DIVIDER + 4. * HIT + READOUT + FIT + 2. * INSET;
+        let max_dims_w = (w - fixed_w - 24.).max(84.).min(320.);
+        let dims_w = (dims.chars().count() as f32 * 6.8 + 18.)
+            .round()
+            .clamp(84., max_dims_w);
         let line = row()
             .center_y()
             .px(INSET)
@@ -608,7 +720,7 @@ pub(super) fn view(
                 .child(t.icon(&ic.rotate_cw, 17., t.ink)),
             )
             .child(target(focus_button(s, t, fullscreen)));
-        let width = dims_w + 2. * DIVIDER + 4. * HIT + READOUT + FIT + 2. * INSET;
+        let width = dims_w + fixed_w;
         canvas = canvas.child(
             overlay(width, HIT + 2. * INSET, w, h)
                 .cursor(Cursor::Default)
@@ -630,6 +742,28 @@ mod tests {
         iw: 3200.,
         ih: 2133.,
     };
+
+    #[test]
+    fn decode_only_marks_pngs_with_transparent_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("alpha.png");
+        let mut im = image::RgbaImage::from_pixel(2, 2, image::Rgba([255; 4]));
+        for alpha in [255, 254, 0] {
+            im.get_pixel_mut(1, 1)[3] = alpha;
+            im.save(&path).unwrap();
+            let loaded = engine::load(&path, Kind::Image, &Default::default(), 0).unwrap();
+            assert_eq!(loaded.data.info.has_alpha, alpha < 255);
+        }
+    }
+
+    #[test]
+    fn backdrop_cycle() {
+        use Backdrop::*;
+        assert_eq!(
+            [Dark, Light, White, Black].map(Backdrop::next),
+            [Light, White, Black, Dark]
+        );
+    }
 
     #[test]
     fn resumed_crop_keeps_source_center_across_window_and_display_changes() {
@@ -761,5 +895,66 @@ mod tests {
         assert_eq!(d.view_pan, original_pan);
         PHOTO.change(&mut d, Zoom::RotateCCW, 0., 0.);
         assert_eq!(d.view_rotation, 3);
+    }
+
+    #[test]
+    fn metadata_label_formats_size_and_sibling_position() {
+        assert_eq!(metadata_label("800 × 600 px", 0, None), "800 × 600 px");
+        assert_eq!(
+            metadata_label("800 × 600 px", 1_420_000, None),
+            "800 × 600 px · 1.42 MB"
+        );
+        assert_eq!(
+            metadata_label("800 × 600 px", 1_420_000, Some((2, 12))),
+            "800 × 600 px · 1.42 MB · 2 / 12"
+        );
+    }
+
+    #[test]
+    fn siblings_sort_naturally_follow_file_symlinks_and_keep_hidden_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let target_dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("img2.png");
+        let ten = dir.path().join("IMG10.png");
+        let hidden = dir.path().join(".secret.png");
+        let txt = dir.path().join("notes.txt");
+        let nested = dir.path().join("sub.png");
+        let target = target_dir.path().join("ext.png");
+        std::fs::write(&real, b"").unwrap();
+        std::fs::write(&ten, b"").unwrap();
+        std::fs::write(&hidden, b"").unwrap();
+        std::fs::write(&txt, b"").unwrap();
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(&target, b"").unwrap();
+
+        #[cfg(unix)]
+        let link = {
+            let link = dir.path().join("img3.png");
+            let broken = dir.path().join("img4.png");
+            let dir_link = dir.path().join("img5.png");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            std::os::unix::fs::symlink(target_dir.path().join("missing.png"), &broken).unwrap();
+            std::os::unix::fs::symlink(target_dir.path(), &dir_link).unwrap();
+            link
+        };
+
+        let listed = with_siblings(&real, |items, idx| (items.to_vec(), idx)).unwrap();
+        #[cfg(unix)]
+        {
+            assert_eq!(listed.0, vec![real.clone(), link.clone(), ten.clone()]);
+            assert_eq!(listed.1, 0);
+            assert_eq!(sibling_position(&link), Some((2, 3)));
+            assert_eq!(sibling_position(&ten), Some((3, 3)));
+        }
+        #[cfg(not(unix))]
+        {
+            assert_eq!(listed.0, vec![real.clone(), ten.clone()]);
+            assert_eq!(listed.1, 0);
+            assert_eq!(sibling_position(&ten), Some((2, 2)));
+        }
+
+        let hidden_pos = sibling_position(&hidden).unwrap();
+        assert_eq!(hidden_pos.0, 1);
+        assert_eq!(hidden_pos.1, listed.0.len() + 1);
     }
 }

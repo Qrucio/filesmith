@@ -21,6 +21,11 @@ const OPEN_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl+O"
 };
+const PRINT_KEY: &str = if cfg!(target_os = "macos") {
+    "⌘P"
+} else {
+    "Ctrl+P"
+};
 const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
     "Show in Finder"
 } else if cfg!(target_os = "windows") {
@@ -48,6 +53,7 @@ enum Action {
     Stream,
     Note,
     Duplicate(u64),
+    Print(u64),
     Reveal(u64),
     CopyLocation(u64),
     Close(u64),
@@ -127,6 +133,7 @@ fn entries(s: &State, target: Option<u64>) -> Vec<Entry> {
     let len = s.docs.len();
     vec![
         item(Action::Duplicate(id), "Duplicate", "", local),
+        item(Action::Print(id), "Print…", PRINT_KEY, print::can_print(d)),
         item(Action::Reveal(id), REVEAL_LABEL, "", local),
         item(
             Action::CopyLocation(id),
@@ -207,6 +214,7 @@ fn run(s: &mut State, action: Action, tx: &mut Tx) {
             s.duplicate_tab(id);
             s.reveal(tx);
         }
+        Action::Print(id) => print::open_doc(s, id, tx),
         Action::Reveal(id) => {
             let Some(path) = s
                 .docs
@@ -525,6 +533,7 @@ mod tests {
 
         // First tab: cannot close left, can close right and others, nothing closed yet.
         assert!(enabled(&s, Some(ids[0]), "Duplicate"));
+        assert!(has_label(&s, Some(ids[0]), "Print…"));
         assert!(enabled(&s, Some(ids[0]), REVEAL_LABEL));
         assert!(enabled(&s, Some(ids[0]), "Copy path"));
         assert!(enabled(&s, Some(ids[0]), "Close"));

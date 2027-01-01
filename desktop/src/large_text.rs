@@ -17,6 +17,7 @@ pub(crate) struct LargeDoc {
     pub lang: Option<Lang>,
     pub bytes: u64,
     pub scroll_y: f32,
+    target_line: Option<usize>,
     pending: Option<Arc<()>>,
     failure: Option<&'static str>,
     /// `(line_index, col_byte_start, col_byte_end)`
@@ -41,6 +42,7 @@ impl LargeDoc {
             lang,
             bytes,
             scroll_y: 0.,
+            target_line: None,
             pending: None,
             failure: None,
             matches: Vec::new(),
@@ -61,12 +63,26 @@ impl LargeDoc {
         slice.strip_suffix('\r').unwrap_or(slice)
     }
 
+    pub(super) fn first_visible_line(&self, scale: f32) -> usize {
+        ((self.scroll_y / (LINE_H * scale)) as usize + 1).min(self.lines.len())
+    }
+
+    pub(super) fn goto(&mut self, id: u64, n: usize, tx: &mut Tx) {
+        let line = n.clamp(1, self.lines.len()) - 1;
+        self.target_line = Some(line);
+        Self::scroll_line(id, line, tx);
+    }
+
+    fn scroll_line(id: u64, line: usize, tx: &mut Tx) {
+        tx.scroll_center_unless_visible_in_instant(
+            format!("large-scroll-{id}"),
+            format!("block-{id}-{}", line / BLOCK),
+        );
+    }
+
     fn reveal(&self, id: u64, tx: &mut Tx) {
         if let Some(&(line, ..)) = self.matches.get(self.active_match) {
-            tx.scroll_center_unless_visible_in_instant(
-                format!("large-scroll-{id}"),
-                format!("block-{id}-{}", line / BLOCK),
-            );
+            Self::scroll_line(id, line, tx);
         }
     }
 }
@@ -358,12 +374,14 @@ struct LineStyle<'a> {
     mono: &'a rune::TextStyle,
     columns: usize,
     gutter_w: f32,
+    scale: f32,
+    target: Option<usize>,
 }
 
 impl LineStyle<'_> {
     fn render(&self, id: u64, i: usize, hits: &[Hit], active: Option<Hit>) -> El {
         let theme = self.theme;
-        let is_active_line = active.is_some();
+        let is_active_line = active.is_some() || self.target == Some(i);
         let (text, range, prefix) = excerpt(self.doc.line_text(i), active, self.columns);
         let mut spans = line_spans(&text, self.doc.lang, theme);
         if !hits.is_empty() {
@@ -399,7 +417,7 @@ impl LineStyle<'_> {
         row()
             .key(format!("ll-{id}-{i}"))
             .w_full()
-            .h(LINE_H)
+            .h(LINE_H * self.scale)
             .center_y()
             .fill(if is_active_line {
                 color(if theme.light {
@@ -413,12 +431,12 @@ impl LineStyle<'_> {
             .child(
                 row()
                     .w(self.gutter_w)
-                    .h(LINE_H)
+                    .h(LINE_H * self.scale)
                     .pr(12.)
                     .center_y()
                     .border_sides([0., 1., 0., 0.], theme.line)
                     .child(el().grow(1.))
-                    .child(theme.mono((i + 1).to_string(), 12., 400., theme.soft)),
+                    .child(theme.mono((i + 1).to_string(), 12. * self.scale, 400., theme.soft)),
             )
             .child(content.pl(10.).grow(1.))
     }
@@ -432,17 +450,21 @@ pub(crate) fn view(s: &State, d: &Doc, doc: &LargeDoc, t: &Theme, width: f32, he
         .fill(t.paper_bg())
         .child(if d.find_open {
             find_bar(d, doc, t, &s.icons, width)
+        } else if let Some(input) = &d.goto_input {
+            text_view::goto_bar(input, t, &s.icons, width, doc.lines.len())
         } else {
             toolbar(s, d, doc, t, width)
         });
+    let scale = s.font_scale;
+    let target = if d.find_open { None } else { doc.target_line };
     let line_count = doc.lines.len();
     let digits = line_count.to_string().len().max(3);
-    let gutter_w = (digits as f32 * 8.5 + 22.).round();
+    let gutter_w = (digits as f32 * 8.5 * scale + 22.).round();
     let row_h = (height - 44.).max(120.);
-    let columns = ((width - gutter_w - 26.) / 8.1).max(16.) as usize;
-    let mono = rune::TextStyle::new(13.5, 400.)
+    let columns = ((width - gutter_w - 26.) / (8.1 * scale)).max(16.) as usize;
+    let mono = rune::TextStyle::new(13.5 * scale, 400.)
         .family(rune::Family::Named("IBM Plex Mono"))
-        .lh(LINE_H);
+        .lh(LINE_H * scale);
     let light = t.light;
     let searching = d.find_open && !doc.matches.is_empty();
 
@@ -452,7 +474,7 @@ pub(crate) fn view(s: &State, d: &Doc, doc: &LargeDoc, t: &Theme, width: f32, he
         .growth(rune::GrowthSpec::default())
         .virtual_rows(
             line_count.div_ceil(BLOCK),
-            LINE_H * BLOCK as f32,
+            LINE_H * scale * BLOCK as f32,
             move |_: &State, block| format!("block-{id}-{block}").into(),
             move |s: &State, block| {
                 let Some(ld) = s.doc().and_then(|d| d.large_doc.as_ref()) else {
@@ -474,7 +496,7 @@ pub(crate) fn view(s: &State, d: &Doc, doc: &LargeDoc, t: &Theme, width: f32, he
                     .filter(|&(line, ..)| searching && (start..end).contains(&line));
                 rune::memo(
                     format!("text-block-{id}-{block}"),
-                    (columns, light, hits, selected),
+                    (columns, light, hits, selected, target, scale.to_bits()),
                     || {
                         let theme = Theme::new(light, width);
                         let style = LineStyle {
@@ -483,8 +505,10 @@ pub(crate) fn view(s: &State, d: &Doc, doc: &LargeDoc, t: &Theme, width: f32, he
                             mono: &mono,
                             columns,
                             gutter_w,
+                            scale,
+                            target,
                         };
-                        let mut group = col().w_full().h((end - start) as f32 * LINE_H);
+                        let mut group = col().w_full().h((end - start) as f32 * LINE_H * scale);
                         for i in start..end {
                             let active = selected.filter(|&(line, ..)| line == i);
                             group = group.child(style.render(id, i, hits, active));
@@ -529,6 +553,18 @@ pub(crate) fn view(s: &State, d: &Doc, doc: &LargeDoc, t: &Theme, width: f32, he
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn goto_uses_scaled_line_height_and_clamps_to_last_block() {
+        let mut doc = LargeDoc::from_string("row\n".repeat(34), None);
+        let mut tx = Tx::default();
+        doc.scroll_y = LINE_H * 1.5 * 9.;
+        assert_eq!(doc.first_visible_line(1.5), 10);
+        doc.goto(7, 10, &mut tx);
+        assert_eq!(doc.target_line, Some(9));
+        doc.goto(7, 500, &mut tx);
+        assert_eq!(doc.target_line, Some(34));
+    }
 
     #[test]
     fn indexes_and_searches_large_buffer_cleanly() {

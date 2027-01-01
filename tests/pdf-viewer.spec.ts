@@ -1,4 +1,4 @@
-import { PDFDocument } from "pdf-lib";
+import { PDFArray, PDFDocument, PDFName } from "pdf-lib";
 import { chromium, expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
@@ -83,7 +83,7 @@ test("Chrome opens a PDF stream in the standalone reader", async ({ baseURL }) =
     const surface = viewer.getByLabel("PDF pages", { exact: true });
     await expect(surface).toHaveCSS("outline-style", "none");
     await surface.press("Tab");
-    for (const label of ["Pages", "Go to page", "Next page", "Zoom out", "Fit width", "Zoom in", "Print", "Download original PDF"]) {
+    for (const label of ["Pages", "Go to page", "Next page", "Find", "Annotate", "Rotate", "Grid view", "Zoom out", "Fit width", "Zoom in", "Print", "Download original PDF"]) {
       const control = viewer.getByLabel(label, { exact: true });
       await expect(control).toBeFocused();
       await control.press("Tab");
@@ -215,6 +215,158 @@ test("Print button and shortcut paginate every PDF page with mixed sizes", async
     await tab.keyboard.press(process.platform === "darwin" ? "Meta+p" : "Control+p");
     await expect(tab.locator("body")).toHaveAttribute("data-print-calls", "2");
     await expect(tab.locator(".reader-print-page")).toHaveCount(3);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Annotations toolbar, drawing, undo/redo, save, find, rotate, fit page, and grid view", async () => {
+  const context = await launchViewer();
+  try {
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+    const tab = await context.newPage();
+    const errors: string[] = [];
+    tab.on("pageerror", (error) => errors.push(error.message));
+    await tab.goto(new URL("viewer.html?open", worker.url()).href);
+
+    const pdf = await PDFDocument.create();
+    const p1 = pdf.addPage([612, 792]);
+    p1.drawText("FileSmith annotation needle alpha", { x: 72, y: 700, size: 16 });
+    const p2 = pdf.addPage([612, 792]);
+    p2.drawText("Second page needle beta", { x: 72, y: 700, size: 16 });
+    await tab.locator("input").setInputFiles({
+      name: "annotate-test.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from(await pdf.save()),
+    });
+
+    await expect(tab.locator('[data-page="1"] canvas')).toBeVisible();
+
+    // Verify manifest version bumped to 1.1.1.
+    const manifest = JSON.parse(readFileSync(resolve("dist-extension/chrome/manifest.json"), "utf8"));
+    expect(manifest.version).toBe("1.1.1");
+
+    // Open annotation bar, verify desktop slate/cobalt theme, test drag -> orb collapse -> dock bottom/left/top.
+    await tab.emulateMedia({ colorScheme: "dark" });
+    await tab.getByRole("button", { name: "Annotate", exact: true }).click();
+    const annotToolbar = tab.getByRole("toolbar", { name: "Annotation tools" });
+    await expect(annotToolbar).toBeVisible();
+    await expect(annotToolbar).toHaveClass(/dock-top/);
+    const accent = await tab.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim());
+    expect(accent).toBe("#6b93ff");
+
+    // Drag grip down toward center -> must collapse into orb under cursor (NOT lose capture or freeze).
+    const grip = tab.getByRole("button", { name: "Drag to dock annotation bar" });
+    const gripBox = await grip.boundingBox();
+    expect(gripBox).not.toBeNull();
+    const gx = gripBox!.x + gripBox!.width / 2;
+    const gy = gripBox!.y + gripBox!.height / 2;
+    const bodyBox = await tab.locator(".pdf-body").boundingBox();
+    expect(bodyBox).not.toBeNull();
+
+    await tab.mouse.move(gx, gy);
+    await tab.mouse.down();
+    await tab.mouse.move(gx, gy + 120, { steps: 10 });
+    await expect(annotToolbar).toHaveClass(/is-collapsed/);
+    await expect(annotToolbar).toHaveClass(/is-dragging/);
+    // The collapsed class precedes the end of the width transition.
+    await expect.poll(async () => (await annotToolbar.boundingBox())?.width).toBeLessThanOrEqual(48);
+    const orbBox = await annotToolbar.boundingBox();
+    expect(Math.abs(orbBox!.x + orbBox!.width / 2 - gx)).toBeLessThan(12);
+    expect(Math.abs(orbBox!.y + orbBox!.height / 2 - (gy + 120))).toBeLessThan(12);
+
+    // Continue dragging all the way to bottom edge and release -> docks to bottom cleanly.
+    await tab.mouse.move(bodyBox!.x + bodyBox!.width / 2, bodyBox!.y + bodyBox!.height - 24, { steps: 10 });
+    await tab.mouse.up();
+    await expect(annotToolbar).not.toHaveClass(/is-dragging/);
+    await expect(annotToolbar).not.toHaveClass(/is-collapsed/);
+    await expect(annotToolbar).toHaveClass(/dock-bottom/);
+
+    // Drag from bottom to left edge -> docks vertically on the left, clear of the thumbnail rail.
+    const bottomGrip = await grip.boundingBox();
+    await tab.mouse.move(bottomGrip!.x + bottomGrip!.width / 2, bottomGrip!.y + bottomGrip!.height / 2);
+    await tab.mouse.down();
+    await tab.mouse.move(bodyBox!.x + 36, bodyBox!.y + bodyBox!.height / 2, { steps: 10 });
+    await expect(annotToolbar).toHaveClass(/is-collapsed/);
+    await tab.mouse.up();
+    await expect(annotToolbar).toHaveClass(/dock-left/);
+    await expect(annotToolbar).toHaveClass(/is-vertical/);
+    const railBox = await tab.locator(".reader-rail").boundingBox();
+    const leftBarBox = await annotToolbar.boundingBox();
+    expect(leftBarBox!.x).toBeGreaterThanOrEqual(railBox!.x + railBox!.width);
+
+    // Light mode check matches desktop light palette (#2452ff cobalt accent).
+    await tab.emulateMedia({ colorScheme: "light" });
+    const lightAccent = await tab.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim());
+    expect(lightAccent).toBe("#2452ff");
+    await tab.emulateMedia({ colorScheme: "dark" });
+
+    // Drag back to top.
+    const leftGrip = await grip.boundingBox();
+    await tab.mouse.move(leftGrip!.x + leftGrip!.width / 2, leftGrip!.y + leftGrip!.height / 2);
+    await tab.mouse.down();
+    await tab.mouse.move(bodyBox!.x + bodyBox!.width / 2, bodyBox!.y + 28, { steps: 10 });
+    await tab.mouse.up();
+    await expect(annotToolbar).toHaveClass(/dock-top/);
+
+    // Draw a pen stroke, undo, redo, and save.
+    await tab.getByRole("button", { name: "Pen", exact: true }).click();
+    const input = tab.getByRole("application", { name: "Annotate page 1 with pen" });
+    const box = await input.boundingBox();
+    expect(box).not.toBeNull();
+    await tab.mouse.move(box!.x + 80, box!.y + 160);
+    await tab.mouse.down();
+    await tab.mouse.move(box!.x + 220, box!.y + 165, { steps: 6 });
+    await tab.mouse.up();
+
+    await expect(tab.locator(".annot-svg path").first()).toBeVisible();
+    await expect(tab.getByRole("button", { name: "Save annotated PDF" })).toBeVisible();
+
+    // Undo removes the stroke; redo restores it.
+    await tab.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect(tab.locator(".annot-svg path")).toHaveCount(0);
+    await tab.getByRole("button", { name: "Redo", exact: true }).click();
+    await expect(tab.locator(".annot-svg path").first()).toBeVisible();
+
+    // Saving produces a valid PDF containing an /Ink annotation.
+    const dlPromise = tab.waitForEvent("download");
+    await tab.getByRole("button", { name: "Save annotated PDF" }).click();
+    const dl = await dlPromise;
+    const savedBytes = readFileSync(await dl.path());
+    const savedPdf = await PDFDocument.load(savedBytes);
+    const annots = savedPdf.getPage(0).node.lookup(PDFName.of("Annots"));
+    expect(annots).toBeInstanceOf(PDFArray);
+    expect((annots as PDFArray).size()).toBe(1);
+
+    // Find bar locates both occurrences and jumps to page 2 on Next match.
+    await tab.getByRole("button", { name: "Close annotation toolbar" }).click();
+    await tab.getByRole("button", { name: "Find", exact: true }).click();
+    const findInput = tab.getByLabel("Find in document");
+    await findInput.fill("needle");
+    await expect(tab.locator(".reader-find-count")).toHaveText("1 / 2");
+    await tab.getByRole("button", { name: "Next match" }).click();
+    await expect(tab.locator(".reader-find-count")).toHaveText("2 / 2");
+    await expect(tab.getByLabel("Go to page")).toHaveValue("2");
+    await findInput.press("Escape");
+
+    // Fit width -> Fit page toggle & Rotate CW.
+    await tab.getByLabel("Fit width").click();
+    await expect(tab.getByLabel("Fit width")).toHaveText("Fit page");
+    await tab.getByLabel("Fit width").click();
+    await expect(tab.getByLabel("Fit width")).toHaveText("Fit width");
+    const page2 = tab.locator('[data-page="2"]');
+    const beforeBox = await page2.boundingBox();
+    await tab.getByRole("button", { name: "Rotate", exact: true }).click();
+    await expect.poll(async () => (await page2.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(beforeBox!.width);
+
+    // Grid view opens and jumps cleanly to page 1.
+    await tab.getByRole("button", { name: "Grid view", exact: true }).click();
+    await expect(tab.getByRole("region", { name: "Page grid" })).toBeVisible();
+    await tab.locator('[data-grid-page="1"]').click();
+    await expect(tab.getByLabel("Go to page")).toHaveValue("1");
+    await expect(tab.getByRole("region", { name: "Page grid" })).toBeHidden();
+
+    expect(errors).toEqual([]);
   } finally {
     await context.close();
   }

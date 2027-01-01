@@ -602,7 +602,7 @@ test("Auto preserves transparency when enforcing a limit", async ({ page }) => {
 });
 
 test("pinching back to fit resets the expanded preview and its controls", async ({ page }) => {
-  await page.locator("input[type=file]").setInputFiles("public/samples/photo-1018.jpg");
+  await page.locator("input[type=file]").setInputFiles("tests/fixtures/photo-1018.jpg");
   await button(page, "Expand preview").click();
   const stage = page.locator(".lightbox-stage");
   await button(page, "Zoom in").click();

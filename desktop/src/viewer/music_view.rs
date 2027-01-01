@@ -8,12 +8,26 @@ pub(super) fn song_time(seconds: f64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+impl State {
+    pub fn prev_song(&mut self, tx: &mut Tx) -> bool {
+        if self.queue().len() <= 1 {
+            return false;
+        }
+        if self.doc().is_some_and(|d| d.time > 3.0) {
+            self.command("seek 0 absolute+exact");
+            self.player.flash(Readout::Seek, tx);
+            return true;
+        }
+        self.step_song(false, true, tx)
+    }
+}
+
 // A single record already has a prominent sleeve and artist credit. Show
 // track numbers in that case and reserve repeated artwork for mixed queues.
-fn same_record(s: &State, order: &[usize]) -> bool {
+fn same_record(s: &State, order: &[usize]) -> (bool, bool) {
     // Bound the check on every playback tick, even in a library-sized folder.
     if !(2..=128).contains(&order.len()) {
-        return false;
+        return (false, false);
     }
     let folder = s.folder_queue();
     let song = |i: usize| {
@@ -24,7 +38,7 @@ fn same_record(s: &State, order: &[usize]) -> bool {
         }
     };
     let Some(first) = song(order[0]) else {
-        return false;
+        return (false, false);
     };
     fn record_artist(s: &music::Song) -> &str {
         if s.album_artist.is_empty() {
@@ -34,22 +48,36 @@ fn same_record(s: &State, order: &[usize]) -> bool {
         }
     }
     let first_artist = record_artist(first);
-    !first.album.is_empty()
+    let same = !first.album.is_empty()
         && !first_artist.is_empty()
         && order[1..].iter().all(|&i| {
             song(i).is_some_and(|other| {
-                other.album == first.album
-                    && record_artist(other) == first_artist
-                    && other.disc == first.disc
+                other.album == first.album && record_artist(other) == first_artist
             })
-        })
+        });
+    if !same {
+        return (false, false);
+    }
+    let first_disc = first.disc.unwrap_or(1);
+    let multi_disc = order[1..]
+        .iter()
+        .any(|&i| song(i).is_some_and(|other| other.disc.unwrap_or(1) != first_disc));
+    (true, multi_disc)
 }
 
 fn track_height(album: bool) -> f32 {
     if album { 44. } else { 58. }
 }
 
-fn track(s: &State, t: &Theme, index: usize, position: usize, w: f32, album: bool) -> El {
+fn track(
+    s: &State,
+    t: &Theme,
+    index: usize,
+    position: usize,
+    w: f32,
+    album: bool,
+    multi_disc: bool,
+) -> El {
     let Some(id) = s.queue_id(index) else {
         return el();
     };
@@ -84,7 +112,13 @@ fn track(s: &State, t: &Theme, index: usize, position: usize, w: f32, album: boo
     // the duration column, even before Rune has measured the faded text.
     let pad = 10.;
     let gap = 10.;
-    let art_size = if album { 26. } else { 38. };
+    let art_size = if album && multi_disc {
+        38.
+    } else if album {
+        26.
+    } else {
+        38.
+    };
     let measure = w - 2. * (pad + gap) - art_size - time_width;
     let mut metadata = col().w(measure).gap(2.).child(
         t.label(title.clone(), 14., if active { 600. } else { 500. }, t.ink)
@@ -150,7 +184,13 @@ fn track(s: &State, t: &Theme, index: usize, position: usize, w: f32, album: boo
                     .filter(|_| album)
                     .and_then(|song| song.track)
                     .map_or(position + 1, |n| n as usize);
-                t.number(n.to_string(), color("#ffffffaa"))
+                let text = if album && multi_disc {
+                    let disc = song.and_then(|song| song.disc).unwrap_or(1);
+                    format!("D{disc}·{n}")
+                } else {
+                    n.to_string()
+                };
+                t.number(text, color("#ffffffaa"))
             })
             .group_opacity(1., 0.),
         );
@@ -224,7 +264,42 @@ fn track(s: &State, t: &Theme, index: usize, position: usize, w: f32, album: boo
 
 fn queue(s: &State, t: &Theme, order: Arc<[usize]>, w: f32, h: f32) -> El {
     let count = order.len();
-    let album = same_record(s, &order);
+    let (album, multi_disc) = same_record(s, &order);
+    let folder = s.folder_queue();
+    let mut total_duration = 0.;
+    let mut all_known = count > 0;
+    for &i in order.iter() {
+        let dur = if let Some(f) = folder {
+            f.tracks.get(i).map_or(0., |tr| {
+                if s.queue_current() == Some(i) {
+                    s.doc()
+                        .and_then(|d| d.song.as_ref())
+                        .unwrap_or(&tr.song)
+                        .duration
+                } else {
+                    tr.song.duration
+                }
+            })
+        } else {
+            s.docs.get(i).map_or(0., |d| {
+                d.song
+                    .as_ref()
+                    .map_or(0., |song| song.duration)
+                    .max(d.data.duration())
+            })
+        };
+        if dur > 0. {
+            total_duration += dur;
+        } else {
+            all_known = false;
+            break;
+        }
+    }
+    let count_label = if all_known && total_duration > 0. {
+        format!("{count} · {}", song_time(total_duration))
+    } else {
+        count.to_string()
+    };
     let row_h = track_height(album);
     let height = ((h - 44.) / row_h).floor().max(1.).min(count as f32) * row_h;
     let keys = order.clone();
@@ -248,7 +323,7 @@ fn queue(s: &State, t: &Theme, order: Arc<[usize]>, w: f32, h: f32) -> El {
                     move |s: &State, i| {
                         format!("song-{}", s.queue_id(keys[i]).unwrap_or_default()).into()
                     },
-                    move |s: &State, i| track(s, &dark, order[i], i, w, album),
+                    move |s: &State, i| track(s, &dark, order[i], i, w, album, multi_disc),
                 )
                 .virtual_overscan(0.5, 0.25)
                 .reveal_selected(true)
@@ -271,7 +346,7 @@ fn queue(s: &State, t: &Theme, order: Arc<[usize]>, w: f32, h: f32) -> El {
                 .px(10.)
                 .gap(8.)
                 .child(t.label(if album { "Tracks" } else { "Queue" }, 18., 600., t.ink))
-                .child(t.label(count.to_string(), 13., 500., color("#ffffffa8")))
+                .child(t.number(count_label, color("#ffffffa8")))
                 .child(el().grow(1.))
                 .child(
                     button("shuffle", "Shuffle queue (S)")
@@ -398,7 +473,7 @@ fn timeline(s: &State, d: &Doc, t: &Theme, w: f32) -> El {
                         "Show remaining time"
                     },
                 )
-                .size(if span >= 3600. { 76. } else { 48. }, 22.)
+                .size(if span >= 3600. { 76. } else { 56. }, 22.)
                 .child(el().grow(1.))
                 .on_press(|s: &mut State| s.player.remaining = !s.player.remaining)
                 .child(t.number(
@@ -414,6 +489,7 @@ fn timeline(s: &State, d: &Doc, t: &Theme, w: f32) -> El {
 }
 
 fn controls(s: &State, d: &Doc, t: &Theme, w: f32, multiple: bool) -> El {
+    let repeat = s.repeat_mode(d);
     let ic = &s.icons;
     let skip = |forward: bool| {
         let (key, label, icon) = match (forward, multiple) {
@@ -427,8 +503,12 @@ fn controls(s: &State, d: &Doc, t: &Theme, w: f32, multiple: bool) -> El {
             .radius(21.)
             .hover(color("#ffffff16"))
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                if !s.step_song(forward, true, tx) {
-                    s.skip(if forward { 5. } else { -5. });
+                if forward {
+                    if !s.step_song(true, true, tx) {
+                        s.skip(5.);
+                    }
+                } else if !s.prev_song(tx) {
+                    s.skip(-5.);
                 }
             })
             .child(t.icon(icon, 29., color("#fffffff2")))
@@ -476,11 +556,11 @@ fn controls(s: &State, d: &Doc, t: &Theme, w: f32, multiple: bool) -> El {
         .child(el().grow(1.))
         .child(
             row().w(44.).center().child(
-                button("viewer-repeat", "Repeat track (L)")
+                button("viewer-repeat", &format!("{} (L)", repeat.label()))
                     .size(32., 32.)
                     .radius(8.)
-                    .checked(d.data.loop_play)
-                    .fill(if d.data.loop_play {
+                    .checked(repeat != Repeat::Off)
+                    .fill(if repeat != Repeat::Off {
                         color("#ffffff22")
                     } else {
                         Color::TRANSPARENT
@@ -489,7 +569,7 @@ fn controls(s: &State, d: &Doc, t: &Theme, w: f32, multiple: bool) -> El {
                     .child(t.icon(
                         &ic.repeat,
                         17.,
-                        if d.data.loop_play {
+                        if repeat != Repeat::Off {
                             color("#fff5e9")
                         } else {
                             color("#ffffffa6")
@@ -699,9 +779,9 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
                     .help(detail_help),
             ),
         )
-        .child(el().h(spacing(4., 10.)))
+        .child(el().h(spacing(16., 18.)))
         .child(timeline(s, d, t, width))
-        .child(el().h(spacing(4., 10.)))
+        .child(el().h(spacing(6., 10.)))
         .child(controls(s, d, t, width, multiple));
     let mut content = row().center_y().gap(gap).child(player);
     if show_queue {
@@ -743,18 +823,21 @@ mod tests {
             });
             s.docs.push(d);
         }
-        assert!(same_record(&s, &[1, 0]));
+        assert_eq!(same_record(&s, &[1, 0]), (true, false));
         s.docs[1].song.as_mut().unwrap().artist.clear();
-        assert!(!same_record(&s, &[0, 1]));
+        assert_eq!(same_record(&s, &[0, 1]), (false, false));
         // Compilations with distinct per-track artists still group by album_artist.
         s.docs[0].song.as_mut().unwrap().album_artist = "Various Artists".into();
         s.docs[1].song.as_mut().unwrap().album_artist = "Various Artists".into();
         s.docs[1].song.as_mut().unwrap().artist = "Guest Artist".into();
-        assert!(same_record(&s, &[0, 1]));
+        assert_eq!(same_record(&s, &[0, 1]), (true, false));
+        // Multi-disc releases stay compact and flag multi_disc.
         s.docs[1].song = s.docs[0].song.clone();
+        s.docs[1].song.as_mut().unwrap().disc = Some(1);
+        assert_eq!(same_record(&s, &[0, 1]), (true, false));
         s.docs[1].song.as_mut().unwrap().disc = Some(2);
-        assert!(!same_record(&s, &[0, 1]));
+        assert_eq!(same_record(&s, &[0, 1]), (true, true));
         s.docs[1].song = None;
-        assert!(!same_record(&s, &[0, 1]));
+        assert_eq!(same_record(&s, &[0, 1]), (false, false));
     }
 }

@@ -9,8 +9,8 @@ const shared = {
   icons,
   manifest_version: 3,
   name: "FileSmith PDF Viewer",
-  version: "1.0.0",
-  description: "Read PDFs locally with FileSmith’s page thumbnails, zoom and fit controls.",
+  version: "1.1.1",
+  description: "Read and annotate PDFs locally with FileSmith’s shape-snapping ink, highlights, search, rotate, grid view, and print controls.",
   action: { default_icon: icons, default_title: "Open a PDF in FileSmith" },
   content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'" },
 };

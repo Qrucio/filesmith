@@ -2,24 +2,27 @@ import { useEffect, useEffectEvent, useRef, useState, type PointerEvent } from "
 import { Minus, Plus, RotateCcw, X } from "lucide-react";
 import { haptic } from "../lib/haptics";
 import { MAX_ZOOM, useImageZoom } from "../lib/imageZoom";
+import { CompareSlider } from "./CompareSlider";
 
-export type LightboxMode = "Original" | "Output" | "Difference";
+export type LightboxMode = "Compare" | "Original" | "Output" | "Difference";
 
 interface Props {
   before: string;
   after?: string;
   initialMode: LightboxMode;
+  initialSplit?: number;
   title: string;
   dimensions: { width: number; height: number };
   onClose: () => void;
 }
 
-export function ImageLightbox({ before, after, initialMode, title, dimensions, onClose }: Props) {
+export function ImageLightbox({ before, after, initialMode, initialSplit = 50, title, dimensions, onClose }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const { stage: stageRef, frameRef, txRef, zoomPct, width: baseW, height: baseH, clampOffsets, applyTransform, setZoomAt } =
     useImageZoom(dimensions, { expanded: true });
   const zoomed = zoomPct > 102;
   const [mode, setMode] = useState<LightboxMode>(after ? initialMode : "Original");
+  const [split, setSplit] = useState(initialSplit);
   const [peeking, setPeeking] = useState(false);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const singleStartRef = useRef<{
@@ -47,10 +50,20 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
   const holdTimerRef = useRef(0);
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const skipBackdropClickRef = useRef(false);
+  const zoomScrubRef = useRef<{
+    id: number;
+    x: number;
+    baseScale: number;
+    baseX: number;
+    baseY: number;
+    dragged: boolean;
+  } | null>(null);
+  const scrubbedRef = useRef(false);
 
   const activeMode: LightboxMode = after ? mode : "Original";
   const canPeek = activeMode === "Output";
   const isPeeking = peeking && canPeek;
+  const compare = activeMode === "Compare";
   const displayMode = isPeeking ? "Original" : activeMode;
 
   useEffect(() => {
@@ -65,18 +78,20 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
   };
 
   const onKeyDown = useEffectEvent((e: KeyboardEvent) => {
-    if (e.key === " " && canPeek) {
+    if (
+      e.key === " " &&
+      canPeek &&
+      !e.defaultPrevented &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !(
+        e.target instanceof Element &&
+        e.target.closest("button, a, input, textarea, select, [contenteditable], [role=slider]")
+      )
+    ) {
       e.preventDefault();
       setPeeking(true);
-    } else if (e.key === "=" || e.key === "+") {
-      e.preventDefault();
-      setZoomAt(txRef.current.scale * 1.4);
-    } else if (e.key === "-" || e.key === "_") {
-      e.preventDefault();
-      setZoomAt(txRef.current.scale / 1.4);
-    } else if (e.key === "0") {
-      e.preventDefault();
-      setZoomAt(1);
     }
   });
   const onKeyUp = useEffectEvent((e: KeyboardEvent) => {
@@ -264,28 +279,28 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
       return;
     }
 
-    if (txRef.current.scale > 1.02) {
-      const clamped = clampOffsets(txRef.current.x, txRef.current.y, txRef.current.scale);
-      if (clamped.x !== txRef.current.x || clamped.y !== txRef.current.y) {
-        applyTransform(clamped.x, clamped.y, txRef.current.scale, true);
-      }
-      return;
-    }
-
     if (s && !s.moved && !s.wasPinch && !s.wasPeeking && e.type === "pointerup") {
       const now = performance.now();
       const prev = lastTapRef.current;
       if (prev && now - prev.time < 280 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 32) {
         lastTapRef.current = null;
+        skipBackdropClickRef.current = true;
         haptic.tap();
         setZoomAt(txRef.current.scale > 1.2 ? 1 : 2.5, e.clientX, e.clientY, true);
-      } else {
-        lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+        return;
+      }
+      lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+    }
+
+    if (txRef.current.scale > 1.02) {
+      const clamped = clampOffsets(txRef.current.x, txRef.current.y, txRef.current.scale);
+      if (clamped.x !== txRef.current.x || clamped.y !== txRef.current.y) {
+        applyTransform(clamped.x, clamped.y, txRef.current.scale, true);
       }
     }
   };
 
-  const visibleModes: LightboxMode[] = after ? ["Original", "Output", "Difference"] : ["Original"];
+  const visibleModes: LightboxMode[] = after ? ["Original", "Output", "Compare", "Difference"] : ["Original"];
 
   return (
     <dialog
@@ -297,9 +312,84 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
       <div className="lightbox-bar">
         <div className="lightbox-meta">
           <strong className="truncate">{title}</strong>
-          <span className="lightbox-zoom-pill">
+          <button
+            type="button"
+            className="lightbox-zoom-pill"
+            aria-label={`Zoom ${zoomPct}%. Click to ${zoomPct === 100 ? "zoom to 200%" : "reset to 100%"}, or drag horizontally to zoom.`}
+            title={
+              zoomPct === 100
+                ? "Click for 200% · Drag horizontally to zoom"
+                : "Click for 100% · Drag horizontally to zoom"
+            }
+            style={{
+              border: 0,
+              cursor: "ew-resize",
+              fontVariantNumeric: "tabular-nums",
+              touchAction: "none",
+              userSelect: "none",
+            }}
+            onPointerDown={(e) => {
+              if (e.pointerType === "mouse" && e.button !== 0) return;
+              e.stopPropagation();
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                /* Ignore synthetic pointer events */
+              }
+              scrubbedRef.current = false;
+              zoomScrubRef.current = {
+                id: e.pointerId,
+                x: e.clientX,
+                baseScale: txRef.current.scale,
+                baseX: txRef.current.x,
+                baseY: txRef.current.y,
+                dragged: false,
+              };
+            }}
+            onPointerMove={(e) => {
+              const z = zoomScrubRef.current;
+              if (!z || z.id !== e.pointerId) return;
+              const dx = e.clientX - z.x;
+              if (!z.dragged && Math.abs(dx) > 4) z.dragged = true;
+              if (!z.dragged) return;
+              const stops = (dx - Math.sign(dx) * 4) / 96;
+              const nextScale = z.baseScale * 2 ** stops;
+              txRef.current = { scale: z.baseScale, x: z.baseX, y: z.baseY };
+              setZoomAt(nextScale, undefined, undefined, false);
+            }}
+            onPointerUp={(e) => {
+              const z = zoomScrubRef.current;
+              if (!z || z.id !== e.pointerId) return;
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+              zoomScrubRef.current = null;
+              if (z.dragged) scrubbedRef.current = true;
+            }}
+            onPointerCancel={(e) => {
+              const z = zoomScrubRef.current;
+              if (!z || z.id !== e.pointerId) return;
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+              zoomScrubRef.current = null;
+              if (z.dragged) {
+                scrubbedRef.current = true;
+                applyTransform(z.baseX, z.baseY, z.baseScale, false);
+              }
+            }}
+            onClick={(e) => {
+              if (scrubbedRef.current && e.detail !== 0) {
+                scrubbedRef.current = false;
+                return;
+              }
+              scrubbedRef.current = false;
+              haptic.tap();
+              setZoomAt(zoomPct === 100 ? 2 : 1);
+            }}
+          >
             {zoomPct}%
-          </span>
+          </button>
         </div>
         {after && (
           <div className="options lightbox-modes" role="group" aria-label="Expanded view mode">
@@ -377,9 +467,13 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
       <div
         ref={stageRef}
         className="lightbox-stage"
-        onPointerDown={onPointerDown}
+        onPointerDown={(event) => {
+          if (!(event.target instanceof HTMLInputElement)) onPointerDown(event);
+        }}
         onPointerMove={onPointerMove}
-        onPointerUp={onPointerEnd}
+        onPointerUp={(event) => {
+          if (pointersRef.current.has(event.pointerId)) onPointerEnd(event);
+        }}
         onPointerCancel={onPointerEnd}
         onContextMenu={(e) => e.preventDefault()}
         onClick={(e) => {
@@ -392,26 +486,29 @@ export function ImageLightbox({ before, after, initialMode, title, dimensions, o
       >
         <div
           ref={frameRef}
-          className={`frame lightbox-frame ${displayMode.toLowerCase()}${canPeek ? " peekable" : ""}`}
+          className={`frame lightbox-frame ${displayMode.toLowerCase()}${canPeek ? " peekable" : ""}${zoomPct >= 400 ? " pixelated" : ""}`}
           style={{ width: baseW, height: baseH }}
         >
           <div className="layer source">
             <img src={before} alt="Original" draggable={false} />
           </div>
           {after && (
-            <div className="layer output">
+            <div className="layer output" style={{ clipPath: compare ? `inset(-1px -1px -1px ${split}%)` : undefined }}>
               <img src={after} alt="Converted output" draggable={false} />
             </div>
           )}
+          {compare && <CompareSlider split={split} setSplit={setSplit} width={baseW} captureTouch />}
         </div>
 
         {isPeeking && <span className="badge lightbox-peek">Original</span>}
       </div>
 
       <div className="lightbox-hint">
-        {canPeek
-          ? "Hold image for original · Scroll, pinch, or double-click to zoom"
-          : "Scroll, pinch, or double-click to zoom"}
+        {compare
+          ? "Drag to compare · Double-click to center"
+          : canPeek
+            ? "Hold image for original · Scroll, pinch, or double-click to zoom"
+            : "Scroll, pinch, or double-click to zoom"}
       </div>
     </dialog>
   );

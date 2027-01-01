@@ -1,11 +1,11 @@
 // A job owns its decoder and WASM heap. Terminating the worker also
 // interrupts synchronous codecs when a file is removed or settings change.
-export function runWorker<T>(
+export function runWorker<T, Progress = string>(
   worker: Worker,
   job: unknown,
   failure: string,
   signal?: AbortSignal,
-  progress?: (label: string) => void,
+  progress?: (label: Progress) => void,
   transfer: Transferable[] = [],
   recycle?: (worker: Worker) => void,
 ): Promise<T> {

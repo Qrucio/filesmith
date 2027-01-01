@@ -86,7 +86,14 @@ pub(crate) fn ensure_loaded(s: &mut State, id: u64) {
     }
     ann.loading = true;
     let _ = rune::task::spawn_background("PDF annotations load", move || {
-        let result = pdf_io::load_annotations(&path);
+        let result = crate::pdf::open(&path).and_then(|doc| {
+            let pages = doc.get_pages();
+            Ok((
+                pdf_io::load_annotations_from_doc(&doc)?,
+                crate::pdf::links::read(&doc, &pages),
+                crate::pdf::page_labels(&doc, pages.len()),
+            ))
+        });
         handle.update(move |s: &mut State, tx: &mut Tx| {
             let Some(d) = s.docs.iter_mut().find(|d| d.id == id) else {
                 tx.live_only();
@@ -94,8 +101,10 @@ pub(crate) fn ensure_loaded(s: &mut State, id: u64) {
             };
             let ann = d.pdf_annots.get_or_insert_with(PdfAnnotState::new);
             match result {
-                Ok(pages) => {
-                    let had_any = !pages.is_empty();
+                Ok((pages, links, labels)) => {
+                    let had_any = !pages.is_empty() || !links.is_empty() || !labels.is_empty();
+                    ann.links = links;
+                    d.pdf_meta.page_labels = labels;
                     ann.set_loaded(pages);
                     if !had_any {
                         tx.live_only();
@@ -286,6 +295,22 @@ pub(crate) fn save_pdf_to_path(
                     }
                 }
                 ann.pages = next_pages;
+                ann.links = std::mem::take(&mut ann.links)
+                    .into_iter()
+                    .filter_map(|(old, mut links)| {
+                        let page = *old_to_new.get(&(old as usize - 1))? as u32 + 1;
+                        links.retain_mut(|link| {
+                            if let crate::pdf::links::Target::Page(target) = &mut link.target {
+                                let Some(&new) = old_to_new.get(&(*target as usize - 1)) else {
+                                    return false;
+                                };
+                                *target = new as u32 + 1;
+                            }
+                            true
+                        });
+                        Some((page, links))
+                    })
+                    .collect();
                 ann.undo.clear();
                 ann.redo.clear();
                 ann.selected = None;
@@ -297,6 +322,12 @@ pub(crate) fn save_pdf_to_path(
                 d.pdf_ratios = old_slots
                     .iter()
                     .map(|&old| d.pdf_ratios.get(old).copied().unwrap_or(0.77))
+                    .collect();
+            }
+            if !d.pdf_meta.page_labels.is_empty() {
+                d.pdf_meta.page_labels = old_slots
+                    .iter()
+                    .map(|&old| d.pdf_meta.page_labels.get(old).cloned().unwrap_or_default())
                     .collect();
             }
             if !d.pdf_meta.sizes.is_empty() {
@@ -515,6 +546,20 @@ fn collect_selection_rects(
     Some((page_slot, merged, preview))
 }
 
+fn clear_pending_for_slot(d: &mut Doc, slot: usize) -> bool {
+    d.pdf_annots.as_mut().is_some_and(|a| {
+        if a.pending_selection
+            .as_ref()
+            .is_some_and(|p| p.page_slot == slot)
+        {
+            a.pending_selection = None;
+            true
+        } else {
+            false
+        }
+    })
+}
+
 pub(crate) fn on_text_selection_change(
     s: &mut State,
     orig_n: u32,
@@ -526,27 +571,32 @@ pub(crate) fn on_text_selection_change(
         tx.live_only();
         return;
     };
-    if change.dragging() {
-        tx.live_only();
+    let slot = orig_n.saturating_sub(1) as usize;
+    // Handle `cleared()` before `dragging()`: clicking empty space clears the
+    // selection on pointer-down while `dragging()` is true, and Rune does not
+    // send a second callback on pointer-up when the selection stays empty.
+    if change.cleared() {
+        if !clear_pending_for_slot(d, slot) {
+            tx.live_only();
+        }
         return;
     }
-    if change.cleared() {
-        let had = d
-            .pdf_annots
-            .as_mut()
-            .and_then(|a| a.pending_selection.take())
-            .is_some_and(|p| p.page_slot == orig_n.saturating_sub(1) as usize);
-        if !had {
+    if change.dragging() {
+        if !clear_pending_for_slot(d, slot) {
             tx.live_only();
         }
         return;
     }
     let Some(sel) = change.selection() else {
-        tx.live_only();
+        if !clear_pending_for_slot(d, slot) {
+            tx.live_only();
+        }
         return;
     };
     let Some((page_slot, rects, preview)) = collect_selection_rects(d, orig_n, sel) else {
-        tx.live_only();
+        if !clear_pending_for_slot(d, slot) {
+            tx.live_only();
+        }
         return;
     };
     let ann = d.pdf_annots.get_or_insert_with(PdfAnnotState::new);
@@ -2364,7 +2414,7 @@ pub(crate) fn selection_picker(d: &Doc, t: &Theme, ic: &Icons) -> Option<El> {
                 format!("sel-hl-{i}"),
                 &format!("Highlight {name}"),
                 c,
-                c == ann.highlight_color,
+                false,
                 t,
             )
             .on_press(move |s: &mut State, tx: &mut Tx| {

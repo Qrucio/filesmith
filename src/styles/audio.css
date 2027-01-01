@@ -34,8 +34,11 @@
   box-shadow: inset 0 0 0 1px var(--line);
 }
 .wave:focus-visible { outline-offset: -2px; }
-.wave canvas { position: absolute; width: 100%; height: 100%; }
-[data-theme=light] .wave canvas { filter: saturate(160%) brightness(.8); }
+.wave canvas {
+  position: absolute; width: 100%; height: 100%;
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 var(--progress, 0%), rgba(0, 0, 0, 0.44) var(--progress, 0%), rgba(0, 0, 0, 0.44) 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 var(--progress, 0%), rgba(0, 0, 0, 0.44) var(--progress, 0%), rgba(0, 0, 0, 0.44) 100%);
+}
 .playhead, .splice, .wave-range, .clip-active { position: absolute; top: 0; bottom: 0; pointer-events: none; }
 .clip-active { background: color-mix(in srgb, var(--accent) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
 .playhead { width: 2px; background: var(--ink); box-shadow: 0 0 4px #0006; }
@@ -85,3 +88,7 @@
 }
 .audio-details { flex-wrap: wrap; }
 .audio-details .listen { font-size: 13px; padding: 0 8px; }
+.audio-delta { font-style: normal; color: var(--accent); margin-left: 2px; font-variant-numeric: tabular-nums; }
+.audio-gain-readout { display: inline-flex; align-items: center; gap: 8px; }
+.audio-inline-action { font-size: 12px; font-weight: 500; padding: 0 2px; min-height: auto; color: var(--accent); }
+.audio-inline-action:disabled { color: var(--soft); opacity: 0.55; }

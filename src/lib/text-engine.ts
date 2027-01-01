@@ -204,13 +204,13 @@ export function pastedDraft(raw: string, html: string) {
 }
 
 export async function readDraft(file: File): Promise<Draft> {
-  const title = file.name.replace(/\.(txt|md|markdown|docx|html?)$/i, "");
+  const title = file.name.replace(/\.(txt|md|markdown|mdown|mkd|docx|html?)$/i, "");
   const format =
     /\.docx$/i.test(file.name) || file.type.endsWith("wordprocessingml.document")
       ? "docx"
       : /\.html?$/i.test(file.name) || file.type === "text/html"
         ? "html"
-        : /\.(md|markdown)$/i.test(file.name) || file.type === "text/markdown"
+        : /\.(md|markdown|mdown|mkd)$/i.test(file.name) || file.type === "text/markdown"
           ? "md"
           : "txt";
   if (format === "docx") {

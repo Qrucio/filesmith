@@ -825,3 +825,31 @@ test("Automatic accepts a new batch scan only after inspection clears it", async
   await expect(page.getByText("3 of 4 ready")).toBeVisible();
   await expect(page.locator(".file-info").filter({ hasText: "signed.pdf" })).toContainText(/signature/i);
 });
+
+test("editor finds across sheets and prints just the PDF", async ({ page }) => {
+  const pdf = await PDFDocument.create();
+  for (const text of ["Needle, needle", "Other", "NEEDLE"]) pdf.addPage([300, 400]).drawText(text, { y: 300 });
+  await open(page, Buffer.from(await pdf.save()));
+  await expect(page.locator('[data-page="1"] canvas').first()).toBeVisible();
+  await page.keyboard.press("Control+f");
+  const find = page.getByRole("searchbox", { name: "Find in document" });
+  await find.fill("needle");
+  await expect(page.locator(".reader-find-count")).toHaveText("1 / 3");
+  await find.press("Shift+Enter");
+  await expect(page.locator('[data-page="3"] .reader-find-hit.active')).toBeVisible();
+  await find.press("Enter");
+  await expect(page.locator('[data-page="1"] .reader-find-hit.active')).toBeVisible();
+  await find.press("Escape");
+  await expect(find).toBeHidden();
+  await page.evaluate(() => {
+    window.print = () => { document.body.dataset.printed = "true"; };
+  });
+  await page.keyboard.press("Control+p");
+  await expect(page.locator("body")).toHaveAttribute("data-printed", "true");
+  await page.emulateMedia({ media: "print" });
+  await expect(page.locator(".pdf-toolbar")).toBeHidden();
+  await expect(page.locator(".reader-print-page")).toHaveCount(3);
+  await expect(page.locator(".reader-print-page").first()).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("afterprint")));
+  await expect(page.locator(".reader-print-page")).toHaveCount(0);
+});

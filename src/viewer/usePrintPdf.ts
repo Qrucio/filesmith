@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { AnnotationMode, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { canvasScale } from "../lib/canvas-limits";
+import { renderAnnotationsToCanvas } from "./annot/pdfIo";
+import type { Annotation } from "./annot/types";
 
 // Match PDF.js's default print resolution while staying inside canvas limits.
 const PRINT_DPI = 150;
@@ -61,7 +63,14 @@ function canvasToPngBlob(canvas: HTMLCanvasElement, signal: AbortSignal) {
   });
 }
 
-export function usePrintPdf(pdf: PDFDocumentProxy) {
+export interface PrintOptions {
+  paintEdits?: (ctx: CanvasRenderingContext2D, page: PDFPageProxy, viewport: ReturnType<PDFPageProxy["getViewport"]>) => Promise<void>;
+  getPageAnnotations?: (pageNumber: number) => readonly Annotation[];
+  isPageBaseModified?: (pageNumber: number) => boolean;
+}
+
+export function usePrintPdf(pdf: PDFDocumentProxy | undefined, options: PrintOptions = {}) {
+  const { paintEdits, getPageAnnotations, isPageBaseModified } = options;
   const containerRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<AbortController | null>(null);
   const urlsRef = useRef<string[]>([]);
@@ -91,7 +100,7 @@ export function usePrintPdf(pdf: PDFDocumentProxy) {
   }, []);
 
   const start = useCallback(async () => {
-    if (controllerRef.current) return;
+    if (!pdf || controllerRef.current) return;
     clearTimer();
     clearPages();
     setError("");
@@ -126,10 +135,30 @@ export function usePrintPdf(pdf: PDFDocumentProxy) {
         const viewport = page.getViewport({ scale });
         canvas.width = Math.max(1, Math.round(viewport.width));
         canvas.height = Math.max(1, Math.round(viewport.height));
-        task = page.render({ canvas, viewport, intent: "print", background: "#fff" });
+        const baseModified = isPageBaseModified?.(number) ?? false;
+        const pageAnnots = getPageAnnotations?.(number) ?? [];
+        const overlayAnnots = baseModified ? pageAnnots : pageAnnots.filter((a) => !a.inBaseRaster);
+        task = page.render({
+          canvas,
+          viewport,
+          intent: "print",
+          background: "#fff",
+          ...(baseModified ? { annotationMode: AnnotationMode.DISABLE } : {}),
+        });
         await task.promise;
         task = undefined;
         signal.throwIfAborted();
+        if (overlayAnnots.length > 0) {
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            renderAnnotationsToCanvas(ctx, overlayAnnots, canvas.width, canvas.height, 0, [base.width, base.height]);
+          }
+        }
+        if (paintEdits) {
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("Unable to open a drawing surface.");
+          await paintEdits(ctx, page, viewport);
+        }
         const blob = await canvasToPngBlob(canvas, signal);
         const url = URL.createObjectURL(blob);
         createdUrls.push(url);
@@ -180,7 +209,7 @@ export function usePrintPdf(pdf: PDFDocumentProxy) {
         setBusy(false);
       }
     }
-  }, [pdf, clearTimer, clearPages]);
+  }, [pdf, paintEdits, clearTimer, clearPages, getPageAnnotations, isPageBaseModified]);
 
   useEffect(() => {
     const onAfterPrint = () => clearPages();
@@ -192,7 +221,7 @@ export function usePrintPdf(pdf: PDFDocumentProxy) {
       revokeAll(urlsRef.current);
       urlsRef.current = [];
     };
-  }, [clearPages, clearTimer]);
+  }, [pdf, clearPages, clearTimer]);
 
   const pageCss = useMemo(() => buildPageCss(pages), [pages]);
 

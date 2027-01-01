@@ -1,4 +1,5 @@
 import { ChevronDown } from "lucide-react";
+import { bytes } from "../lib/format";
 import { haptic } from "../lib/haptics";
 import type { Doc, Preferences } from "../lib/types";
 import { codecs, geometry, videoPlan, type Codec, type VideoSettings as Settings } from "../lib/video-plan";
@@ -55,6 +56,10 @@ export function VideoSettings({
     info &&
     doc &&
     videoPlan(info, prefs, doc.file.size, doc.timeline?.clips ?? [{ start: 0, end: info.duration }]);
+  const estimatedBytes =
+    plan && (plan.compress || plan.edited) && !plan.copyVideo && plan.bitrate > 0 && plan.duration > 0
+      ? Math.round(((plan.bitrate + plan.audioRate) * plan.duration) / 8)
+      : undefined;
   const web = available.filter((c) => c !== "avc");
   const height = info ? geometry(info, { crop: v.crop }).height : Infinity;
   const sizes = [2160, 1440, 1080, 720, 540, 480, 360, 240, 144].filter((n) => n < height || n === v.height);
@@ -145,6 +150,11 @@ export function VideoSettings({
         }
       />
       {v.crop && slider("position", "Crop position", 50)}
+      {estimatedBytes !== undefined && plan && (
+        <p className="video-estimate">
+          ~{bytes(estimatedBytes)} · {plan.width} × {plan.height}
+        </p>
+      )}
       <details className="settings-group">
         <summary className="line" onClick={() => haptic.tap()}>
           <span>Video settings</span>
@@ -207,7 +217,7 @@ export function VideoSettings({
       </details>
       {(!doc || info?.audio) && (
         <details className="settings-group">
-          <summary className="line">
+          <summary className="line" onClick={() => haptic.tap()}>
             <span>Audio track</span>
             <span>
               {v.mute

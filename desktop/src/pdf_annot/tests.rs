@@ -1945,3 +1945,79 @@ fn reorder_save_preserves_inherited_page_attrs_and_remaps_doc_metadata() {
         vec![(0, "Second".into(), 2), (0, "Third".into(), 1)]
     );
 }
+
+#[test]
+fn selection_change_dismisses_on_cleared_while_dragging_and_keeps_other_page() {
+    use rune::Tx;
+
+    let mut s = crate::State::empty();
+    let mut d = crate::State::make_doc(
+        7,
+        None,
+        "sel".into(),
+        crate::engine::Kind::Pdf,
+    );
+    d.loading = false;
+    let mut ann = PdfAnnotState::new();
+    ann.pending_selection = Some(PendingSelection {
+        page_slot: 1,
+        page_idx: 1,
+        rects: vec![PdfRect::clamped(0.1, 0.2, 0.4, 0.24)].into_boxed_slice(),
+        text_preview: "hello".into(),
+    });
+    d.pdf_annots = Some(ann);
+    s.docs.push(d);
+    s.active = Some(0);
+
+    // Clearing page 1 (slot 0) must not wipe page 2's (slot 1) pending selection.
+    let cleared_while_dragging = rune::SelectionChange {
+        selection: None,
+        lazy: None,
+        was: true,
+        dragging: true,
+    };
+    let mut tx_other = Tx::default();
+    ui::on_text_selection_change(&mut s, 1, 0, &cleared_while_dragging, &mut tx_other);
+    assert!(s.doc().unwrap().pdf_annots.as_ref().unwrap().pending_selection.is_some());
+
+    // Clearing page 2 (slot 1) while `dragging == true` (click-to-deselect pointer-down)
+    // must immediately dismiss `pending_selection`.
+    let mut tx_same = Tx::default();
+    ui::on_text_selection_change(&mut s, 2, 1, &cleared_while_dragging, &mut tx_same);
+    assert!(s.doc().unwrap().pdf_annots.as_ref().unwrap().pending_selection.is_none());
+
+    // A non-cleared dragging update also hides a stale picker for that slot.
+    s.doc_mut().unwrap().pdf_annots.as_mut().unwrap().pending_selection = Some(PendingSelection {
+        page_slot: 1,
+        page_idx: 1,
+        rects: vec![PdfRect::clamped(0.1, 0.2, 0.4, 0.24)].into_boxed_slice(),
+        text_preview: "again".into(),
+    });
+    let new_drag = rune::SelectionChange {
+        selection: None,
+        lazy: None,
+        was: false,
+        dragging: true,
+    };
+    let mut tx_drag = Tx::default();
+    ui::on_text_selection_change(&mut s, 2, 1, &new_drag, &mut tx_drag);
+    assert!(s.doc().unwrap().pdf_annots.as_ref().unwrap().pending_selection.is_none());
+
+    // Empty/non-selectable result (no rects, `selection: None`, `was: false`) also clears
+    // any stale picker for that slot.
+    s.doc_mut().unwrap().pdf_annots.as_mut().unwrap().pending_selection = Some(PendingSelection {
+        page_slot: 1,
+        page_idx: 1,
+        rects: vec![PdfRect::clamped(0.1, 0.2, 0.4, 0.24)].into_boxed_slice(),
+        text_preview: "stale".into(),
+    });
+    let empty_sel = rune::SelectionChange {
+        selection: None,
+        lazy: None,
+        was: false,
+        dragging: false,
+    };
+    let mut tx_empty = Tx::default();
+    ui::on_text_selection_change(&mut s, 2, 1, &empty_sel, &mut tx_empty);
+    assert!(s.doc().unwrap().pdf_annots.as_ref().unwrap().pending_selection.is_none());
+}

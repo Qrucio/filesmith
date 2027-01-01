@@ -332,6 +332,31 @@ impl Client {
         }
         Ok(())
     }
+    fn chapters(&self) -> Vec<(f64, String)> {
+        let count = self.get("chapter-list/count").parse::<usize>().unwrap_or(0);
+        let mut chapters: Vec<_> = (0..count.min(4096))
+            .filter_map(|i| {
+                let at = self
+                    .get(&format!("chapter-list/{i}/time"))
+                    .parse::<f64>()
+                    .ok()?;
+                if !at.is_finite() {
+                    return None;
+                }
+                let title = self.get(&format!("chapter-list/{i}/title"));
+                let title = if title.trim().is_empty() {
+                    format!("Chapter {}", i + 1)
+                } else {
+                    title.split_whitespace().collect::<Vec<_>>().join(" ")
+                };
+                // A demuxer can offset chapter zero by a negative audio preroll.
+                Some((at.max(0.), title))
+            })
+            .collect();
+        chapters.sort_by(|a, b| a.0.total_cmp(&b.0));
+        chapters
+    }
+
     fn tracks(&self) -> Vec<Track> {
         let count = self.get("track-list/count").parse::<usize>().unwrap_or(0);
         (0..count.min(512))
@@ -520,7 +545,7 @@ pub fn start(s: &mut State, autoplay: bool) {
         paused: !playing,
         time: d.time,
         rate: d.playback_rate,
-        repeat: d.data.loop_play,
+        repeat: s.repeat_mode(d) == viewer::Repeat::Track,
         volume: s.player.gain(),
         muted: s.player.gain() == 0.,
         tracks: d.tracks.clone(),
@@ -775,6 +800,9 @@ fn control(
                 info.audio_codec = c.get("current-tracks/audio/codec");
             }
             let has_video = start.video && w > 0 && h > 0;
+            if has_video {
+                info.chapters = c.chapters();
+            }
             duration = info.duration;
             let available = c.tracks();
             track_change = true;
@@ -836,9 +864,10 @@ fn control(
                     return;
                 }
                 if finished
-                    && s.doc().is_some_and(|d| !d.scrubbing && !d.data.loop_play)
+                    && s.doc()
+                        .is_some_and(|d| !d.scrubbing && s.repeat_mode(d) != viewer::Repeat::Track)
                     && if s.doc().is_some_and(|d| d.kind() == Kind::Audio) {
-                        s.step_song(true, false, tx)
+                        s.step_song(true, s.player.audio_repeat == viewer::Repeat::Queue, tx)
                     } else {
                         s.doc().is_some_and(|d| d.video.auto) && s.episode_by(1)
                     }
@@ -933,6 +962,38 @@ mod tests {
     use super::*;
     fn sample(name: &str, video: bool) -> Start {
         silent_start(engine::resolve_sample(name).unwrap(), video)
+    }
+
+    #[test]
+    fn video_chapters_are_read_at_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = dir.path().join("chapters.txt");
+        let clip = dir.path().join("clip.mkv");
+        std::fs::write(&meta, ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=500\ntitle=Intro\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=500\nEND=1000\ntitle=Detail\n").unwrap();
+        assert!(
+            engine::command("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(engine::resolve_sample("ridge-clip.mp4").unwrap())
+                .arg("-i")
+                .arg(meta)
+                .args(["-map_chapters", "1", "-c", "copy"])
+                .arg(&clip)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let client = Client::new(&silent_start(clip, true)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !client.events().unwrap().0 {
+            assert!(Instant::now() < deadline);
+            thread::park_timeout(Duration::from_millis(10));
+        }
+        let chapters = client.chapters();
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0], (0., "Intro".into()));
+        assert_eq!(chapters[1].1, "Detail");
+        // Remuxing the sample can shift the media origin by one audio frame.
+        assert!((chapters[1].0 - 0.5).abs() < 0.03);
     }
 
     #[test]

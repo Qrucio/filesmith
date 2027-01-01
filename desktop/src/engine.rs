@@ -66,6 +66,8 @@ pub struct MediaInfo {
     pub channels: u32,
     pub audio_codec: String,
     pub file_size: u64,
+    pub has_alpha: bool,
+    pub chapters: Vec<(f64, String)>,
 }
 pub struct DocumentData {
     pub kind: Kind,
@@ -152,7 +154,9 @@ pub fn load(
         Kind::Image => {
             let im = images::decode_source(path)?;
             let info = format!("{} × {} px", im.width(), im.height());
-            initial_preview = Some((im.into_rgba8(), info));
+            let rgba = im.into_rgba8();
+            data.info.has_alpha = rgba.pixels().any(|p| p[3] < 255);
+            initial_preview = Some((rgba, info));
         }
         Kind::Audio | Kind::Video => unreachable!(),
     }

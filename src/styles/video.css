@@ -42,10 +42,23 @@
 @starting-style {
   .video-range { opacity: 0; }
 }
-.video-hover-time {
+.video-hover {
   position: absolute; top: -4px; transform: translate(-50%, -100%); z-index: 3; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+}
+.video-hover-thumb {
+  display: block; max-width: 120px; max-height: 68px; width: auto; height: auto;
+  border-radius: 6px; border: 1px solid #ffffff29; background: #090a0c;
+  box-shadow: 0 4px 12px #0006; object-fit: cover;
+}
+.video-hover-time {
   padding: 2px 6px; border-radius: 4px; background: #0c0e12e0; color: #fff;
   font: 500 11px var(--mono); white-space: nowrap; box-shadow: 0 2px 8px #0004;
+  font-variant-numeric: tabular-nums;
+}
+.video-hover-dur { color: #ffbe80; }
+.video-estimate {
+  margin: 0; color: var(--soft); font: 12px var(--mono); font-variant-numeric: tabular-nums;
 }
 .video-seek { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; touch-action: pan-y; }
 .video-timeline i { position: absolute; width: 2px; top: 17px; bottom: 0; margin-left: -1px; background: var(--orange); box-shadow: 0 0 4px #000; pointer-events: none; }

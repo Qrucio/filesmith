@@ -1,4 +1,11 @@
-import { defaultBitrate, lossyRates, maxBitrate, sampleRates, selectableBitrates } from "../lib/audio-settings";
+import {
+  audioOutputFormat,
+  defaultBitrate,
+  lossyRates,
+  maxBitrate,
+  sampleRates,
+  selectableBitrates,
+} from "../lib/audio-settings";
 import { frames } from "../lib/audio-edits";
 import { haptic } from "../lib/haptics";
 import { ChevronDown } from "lucide-react";
@@ -28,6 +35,50 @@ export function AudioSettings({
   const fadeMax = Math.min(10, Math.floor(duration * 5) / 10);
   const fadeIn = Math.min(prefs.fadeIn ?? 0, fadeMax);
   const fadeOut = Math.min(prefs.fadeOut ?? 0, fadeMax);
+  const outFormat = audioOutputFormat(prefs, track?.format);
+  const sourceRate = track?.sourceSampleRate ?? track?.sampleRate;
+  const hasEdits =
+    !!(prefs.mono || prefs.gainDb || prefs.fadeIn || prefs.fadeOut) ||
+    (!!prefs.sampleRate && prefs.sampleRate !== sourceRate) ||
+    !!(
+      track &&
+      doc?.timeline &&
+      (doc.timeline.clips.length !== 1 ||
+        doc.timeline.clips[0].start !== 0 ||
+        doc.timeline.clips[0].end !== track.length)
+    );
+  const autoLabel =
+    !hasEdits && (doc?.result?.original || !compress)
+      ? "Original"
+      : `Auto · ${outFormat.toUpperCase()}`;
+  let maxPeak = 0;
+  if (track?.peaks.length) {
+    const activeClips = (doc?.timeline ?? track.initial).clips;
+    const { peaks, length } = track;
+    for (const clip of activeClips) {
+      const first = Math.max(0, Math.floor((clip.start * peaks.length) / length));
+      const last = Math.min(peaks.length, Math.ceil((clip.end * peaks.length) / length));
+      for (let i = first; i < last; i++) {
+        if (peaks[i] > maxPeak) maxPeak = peaks[i];
+      }
+    }
+  }
+  const peakDb = maxPeak > 0 ? 20 * Math.log10(maxPeak) : -Infinity;
+  const currentGain = prefs.gainDb ?? 0;
+  const willClip = Number.isFinite(peakDb) && peakDb + currentGain > 0.05;
+  const normalizeDb = Number.isFinite(peakDb)
+    ? Math.max(-24, Math.min(12, Math.round((-1 - peakDb) * 2) / 2))
+    : undefined;
+  const canNormalize = normalizeDb !== undefined && Math.abs(normalizeDb - currentGain) >= 0.5;
+  const estBitrate = prefs.ceiling && duration > 0 ? (prefs.ceiling * 8) / (1000 * duration) : Infinity;
+  const measuredRate = doc?.result?.audio?.bitrate;
+  const suggestMono =
+    !mono &&
+    lossy &&
+    !!prefs.ceiling &&
+    !doc?.result?.original &&
+    (!!doc?.result?.blockedReason ||
+      (measuredRate !== undefined ? measuredRate <= 64 : estBitrate <= 64));
   const extras = [
     prefs.mono && "Mono",
     prefs.gainDb && `${prefs.gainDb > 0 ? "+" : ""}${prefs.gainDb} dB`,
@@ -43,11 +94,7 @@ export function AudioSettings({
           Audio format
           <small>
             {format === "auto"
-              ? compress
-                ? doc?.result?.original
-                  ? "Original"
-                  : "Auto · MP3"
-                : "Original"
+              ? autoLabel
               : { mp3: "Compatible", m4a: "AAC", flac: "Lossless codec", wav: "PCM · 16-bit" }[format]}
           </small>
         </div>
@@ -114,6 +161,21 @@ export function AudioSettings({
           />
         </div>
       )}
+      {suggestMono && (
+        <div className="format-change">
+          <span className="warning">Tight limit — mono doubles headroom per channel.</span>
+          <button
+            type="button"
+            className="quiet"
+            onClick={() => {
+              haptic.tap();
+              set({ mono: true });
+            }}
+          >
+            Mix to mono
+          </button>
+        </div>
+      )}
       <div className="line">
         <label htmlFor="rate">Sample rate (kHz)</label>
         <div className="select">
@@ -167,18 +229,34 @@ export function AudioSettings({
                   <label htmlFor={key}>
                     {{ gainDb: "Volume", fadeIn: "Fade in", fadeOut: "Fade out" }[key]}
                   </label>
-                  <output htmlFor={key}>
-                    {gain && value > 0 ? "+" : ""}
-                    {Number(value.toFixed(2))}
-                    {gain ? " dB" : " s"}
-                  </output>
+                  <span className="audio-gain-readout">
+                    {gain && normalizeDb !== undefined && (
+                      <button
+                        type="button"
+                        className="quiet audio-inline-action"
+                        disabled={!canNormalize}
+                        title={`Set volume to ${normalizeDb > 0 ? "+" : ""}${normalizeDb} dB (peak −1 dBFS)`}
+                        onClick={() => {
+                          haptic.tap();
+                          set({ gainDb: normalizeDb });
+                        }}
+                      >
+                        Normalize
+                      </button>
+                    )}
+                    <output htmlFor={key}>
+                      {gain && value > 0 ? "+" : ""}
+                      {Number(value.toFixed(2))}
+                      {gain ? " dB" : " s"}
+                    </output>
+                  </span>
                 </div>
                 <input
                   type="range"
                   id={key}
                   min={min}
                   max={maxValue}
-                  step={gain ? 1 : 0.1}
+                  step={gain ? 0.5 : 0.1}
                   value={value}
                   style={{
                     backgroundSize: Math.min(100, (100 * (value - min)) / (maxValue - min || 1)) + "% 100%",
@@ -193,7 +271,11 @@ export function AudioSettings({
               </div>
             );
           })}
-          {(prefs.gainDb ?? 0) > 0 && <p className="warning">Boosting loud recordings can cause distortion.</p>}
+          {willClip && (
+            <p className="warning">
+              Peaks reach +{(peakDb + currentGain).toFixed(1)} dBFS and may clip.
+            </p>
+          )}
         </div>
       </details>
     </>

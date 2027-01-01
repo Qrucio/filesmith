@@ -1,3 +1,9 @@
+import { createPortal } from "react-dom";
+import type { PdfRect } from "../viewer/annot/types";
+import { FindBar, FindHits } from "../viewer/FindBar";
+import { useFindPdf } from "../viewer/useFindPdf";
+import { usePrintPdf } from "../viewer/usePrintPdf";
+import { PrintPages } from "../viewer/PrintPages";
 import { PageNumber } from "./PageNumber";
 import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -15,6 +21,7 @@ import {
   Minus,
   PanelLeft,
   Plus,
+  Printer,
   Redo2,
   SquareDashed,
   TextCursorInput,
@@ -27,7 +34,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { Doc } from "../lib/types";
 import { copyPng } from "../lib/export";
 import { bytes } from "../lib/format";
-import { renderPagePng, type PdfEdit } from "../lib/pdf-edits";
+import { paintPageEdits, renderPagePng, type PdfEdit } from "../lib/pdf-edits";
 import { withPdf } from "../lib/open-pdf";
 import { haptic } from "../lib/haptics";
 import { useSheetDrag } from "../lib/sheetDrag";
@@ -419,7 +426,24 @@ function DocumentView({
           ? "Redacted pages are image-only; underlying text, links and forms on those pages are removed."
           : "";
 
-  const chromePinned = exportOpen || !!draft || !!activeText || atTopEdge || hoveringChrome || focusInChrome;
+  const covered = useMemo(() => {
+    if (viewingOriginal || isBakedOutput) return;
+    const masks = new Map<number, PdfRect[]>();
+    for (const edit of edits) {
+      if (edit.type !== "redact" && edit.type !== "replace") continue;
+      const list = masks.get(edit.page) ?? [];
+      list.push(edit);
+      masks.set(edit.page, list);
+    }
+    return masks;
+  }, [edits, viewingOriginal, isBakedOutput]);
+  const find = useFindPdf(source?.pdf, jump, covered);
+  const print = usePrintPdf(source?.pdf, {
+    paintEdits: isBakedOutput || viewingOriginal || (!hasEdits && !activeText) ? undefined
+      : (ctx, page, viewport) => paintPageEdits(ctx, page, viewport, currentEdits()),
+  });
+
+  const chromePinned = find.open || exportOpen || !!draft || !!activeText || atTopEdge || hoveringChrome || focusInChrome;
   const chromeShown = !viewerOnly || chromeVisible || chromePinned;
 
   const revealChrome = useCallback(() => {
@@ -513,12 +537,9 @@ function DocumentView({
     setFocusInChrome(false);
     onViewerOnlyChange(false);
   }
-  async function capturePage() {
-    const pdf = source?.pdf;
-    if (!pdf || capturing) return;
-    const targetPage = current;
+  function currentEdits() {
     let snapshotEdits = edits;
-    if (activeText?.page === targetPage) {
+    if (activeText) {
       if (activeText.text.trim()) {
         snapshotEdits = edits.slice();
         snapshotEdits[activeText.index ?? snapshotEdits.length] = resolveInlineTextEdit(activeText, metrics);
@@ -526,6 +547,13 @@ function DocumentView({
         snapshotEdits = edits.filter((_, i) => i !== activeText.index);
       }
     }
+    return snapshotEdits;
+  }
+  async function capturePage() {
+    const pdf = source?.pdf;
+    if (!pdf || capturing) return;
+    const targetPage = current;
+    const snapshotEdits = currentEdits();
     const hideOverlays = isBakedOutput || viewingOriginal;
     setCapturing(true);
     try {
@@ -589,12 +617,22 @@ function DocumentView({
     if (viewerOnly && !chromeShown && e.key === "Tab" && !e.defaultPrevented) {
       revealChrome();
     }
-    if (
-      e.defaultPrevented ||
-      document.querySelector("dialog[open]") ||
-      (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable]"))
-    )
+    if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open]")) return;
+    const key = e.key.toLowerCase();
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (key === "f" || key === "p")) {
+      e.preventDefault();
+      if (key === "f") find.show();
+      else if (!e.repeat) void print.start();
       return;
+    }
+    if (e.key === "Escape" && (print.busy || find.open)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (print.busy) print.cancel();
+      else find.close();
+      return;
+    }
+    if (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable]")) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
       e.preventDefault();
       if (e.shiftKey) redo();
@@ -628,6 +666,9 @@ function DocumentView({
     } else if (e.key === "0") {
       e.preventDefault();
       magnify(1);
+    } else if (e.key === "1") {
+      e.preventDefault();
+      fitPage();
     } else if (e.key.toLowerCase() === "f" && !e.repeat) {
       if (e.target instanceof Element && e.target.closest("button, a")) return;
       e.preventDefault();
@@ -748,6 +789,7 @@ function DocumentView({
     programmaticScrollUntil.current = performance.now() + 140;
     el.scrollTop = pageAt(n).offsetTop - getTopPad();
     setCurrent(n);
+    if (innerWidth <= 600) setShowPages(false);
   }
   function locate() {
     const el = scroll.current!;
@@ -788,6 +830,10 @@ function DocumentView({
     };
     setZoom(value);
   }
+  function fitPage() {
+    const height = scroll.current!.clientHeight - 32;
+    magnify(Math.max(0.1, Math.min(1, height / (available * (metrics[current]?.ratio ?? ratio)))), true);
+  }
   useLayoutEffect(() => {
     const previous = beforeZoom.current;
     if (!previous) return;
@@ -807,11 +853,11 @@ function DocumentView({
       <button
         className="icon fit-page"
         aria-label="Fit page"
-        title="Fit page"
+        aria-keyshortcuts="1"
+        title="Fit page (1)"
         onClick={() => {
           haptic.tap();
-          const height = scroll.current!.clientHeight - 32;
-          magnify(Math.max(0.1, Math.min(1, height / (available * (metrics[current]?.ratio ?? ratio)))), true);
+          fitPage();
         }}
       >
         <Maximize size={16} />
@@ -1003,6 +1049,10 @@ function DocumentView({
                   <Camera size={16} />
                 )}
               </button>
+              <button className="icon" aria-label="Print" aria-keyshortcuts="Control+P Meta+P"
+                title="Print PDF" disabled={!source?.pdf || print.busy} onClick={() => void print.start()}>
+                {print.busy ? <LoaderCircle className="spin" size={16} /> : <Printer size={16} />}
+              </button>
               <button
                 className="icon"
                 aria-label={viewerOnly ? "Exit fullscreen" : "Fullscreen"}
@@ -1036,6 +1086,17 @@ function DocumentView({
         </p>
       </div>
       <div className="pdf-body">
+        {find.open && <FindBar query={find.query} onQueryChange={find.setQuery}
+          totalMatches={find.matches.length} activeIndex={find.activeIndex} searching={find.searching}
+          onPrev={find.prev} onNext={find.next} onClose={find.close} />}
+        {print.progress && <div className="reader-print-status" role="status">
+          Preparing pages {print.progress.done} / {print.progress.total}
+          <button onClick={print.cancel}>Cancel</button>
+        </div>}
+        {print.error && <div className="reader-print-status error" role="alert">
+          {print.error}<button onClick={print.dismissError}>Dismiss</button>
+        </div>}
+        {print.pages.length > 0 && createPortal(<PrintPages {...print} />, document.body)}
         {showPages && (
           <>
             <div className="pdf-thumbs-backdrop" aria-hidden="true" onClick={() => setShowPages(false)} />
@@ -1104,6 +1165,7 @@ function DocumentView({
                     <MemoPdfPage
                       key={n}
                       pdf={source.pdf}
+                      overlay={find.open ? <FindHits hits={find.hitsByPage.get(n)} active={find.activeIndex} /> : undefined}
                       number={n}
                       width={width}
                       mode={viewingOriginal ? "Read" : mode}

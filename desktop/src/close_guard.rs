@@ -103,7 +103,7 @@ fn can_save_all(req: &Request, s: &State) -> bool {
     req.edited(s).all(|d| {
         let text_ok = d.body.is_some()
             && d.text_meta.as_ref().is_some_and(|m| m.baseline.is_some());
-        let pdf_ok = d.kind() == Kind::Pdf && d.pdf_annots.is_some();
+        let pdf_ok = d.kind() == Kind::Pdf && (d.pdf_annots.is_some() || d.pdf_pages_dirty);
         (text_ok || pdf_ok) && d.path.as_ref().is_some_and(|path| paths.insert(path))
     })
 }

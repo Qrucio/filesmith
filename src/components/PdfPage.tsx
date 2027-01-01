@@ -1,5 +1,5 @@
 import { positioned } from "./pdfGeometry";
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { Check, LoaderCircle, Move, Trash2 } from "lucide-react";
 import { Util, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { takePainting, rememberPaint } from "../lib/pdf-paintings";
@@ -442,6 +442,9 @@ interface Props {
   number: number;
   width: number;
   rasterWidth?: number;
+  rotation?: number;
+  annotationMode?: number;
+  overlay?: ReactNode;
   mode: Mode;
   hideOverlays: boolean;
   edits: PdfEdit[];
@@ -460,6 +463,9 @@ export function PdfPage({
   number,
   width,
   rasterWidth = width,
+  rotation = 0,
+  annotationMode,
+  overlay,
   mode,
   hideOverlays,
   edits,
@@ -513,7 +519,9 @@ export function PdfPage({
   useEffect(() => {
     if (!page || !rasterWidth || !layer.current) return;
     const target = layer.current;
-    const view = page.getViewport({ scale: 1 });
+    const rotDeg = (((rotation % 4) + 4) % 4) * 90;
+    const baseView = page.getViewport({ scale: 1 });
+    const view = rotDeg ? page.getViewport({ scale: 1, rotation: (page.rotate + rotDeg) % 360 }) : baseView;
     const scale = canvasScale(
       view.width,
       view.height,
@@ -522,16 +530,24 @@ export function PdfPage({
         Math.sqrt(6000000 / (view.width * view.height)),
       ),
     );
-    const viewport = page.getViewport({ scale });
+    const viewport = rotDeg
+      ? page.getViewport({ scale, rotation: (page.rotate + rotDeg) % 360 })
+      : page.getViewport({ scale });
     const w = Math.max(1, Math.round(viewport.width));
     const h = Math.max(1, Math.round(viewport.height));
-    const cached = takePainting(pdf, number, w, h);
+    const canCache = !rotDeg && annotationMode === undefined;
+    const cached = canCache ? takePainting(pdf, number, w, h) : undefined;
     const canvas = cached ?? document.createElement("canvas");
     let task: ReturnType<PDFPageProxy["render"]> | undefined;
     if (!cached) {
       canvas.width = w;
       canvas.height = h;
-      task = page.render({ canvas, viewport, background: "#fff" });
+      task = page.render({
+        canvas,
+        viewport,
+        background: "#fff",
+        ...(annotationMode !== undefined ? { annotationMode } : {}),
+      });
     }
     let disposed = false;
     (task?.promise ?? Promise.resolve())
@@ -547,7 +563,7 @@ export function PdfPage({
       });
     return () => {
       disposed = true;
-      if (!target.isConnected && canvas.parentNode === target) rememberPaint(pdf, number, canvas);
+      if (canCache && !target.isConnected && canvas.parentNode === target) rememberPaint(pdf, number, canvas);
       else {
         task?.cancel();
         // Keep the displayed canvas until its replacement is ready during zoom.
@@ -558,7 +574,7 @@ export function PdfPage({
         }
       }
     };
-  }, [pdf, page, number, rasterWidth]);
+  }, [pdf, page, number, rasterWidth, rotation, annotationMode]);
 
   const needsFields =
     !hideOverlays && (mode === "Fill forms" || edits.some((e) => e.type === "field"));
@@ -595,6 +611,8 @@ export function PdfPage({
   if (error) return <span className="pdf-page-message">Couldn’t display page {number}.</span>;
   const view = page?.getViewport({ scale: 1 });
   if (!view) return <LoaderCircle className="spin" />;
+  const rotMod = ((rotation % 4) + 4) % 4;
+  const displayViewW = rotMod % 2 === 1 ? view.height : view.width;
   const pageEdits = hideOverlays ? [] : edits.filter((e) => e.page === number && e.type !== "field");
   const coverEdits = pageEdits.filter(
     (e): e is Extract<PdfEdit, { type: "replace" | "redact" }> =>
@@ -622,18 +640,43 @@ export function PdfPage({
                 )
               )
                 return null;
-              const style = { ...positioned(run), fontSize: (run.size * width) / view.width };
+                const baseStyle = { ...positioned(run), fontSize: (run.size * width) / displayViewW };
+                const rotStyle: CSSProperties = rotMod === 0 ? baseStyle : rotMod === 1 ? {
+                  left: `${(1 - run.y) * 100}%`,
+                  top: `${run.x * 100}%`,
+                  width: `${(run.w * view.width / view.height) * 100}%`,
+                  height: `${(run.h * view.height / view.width) * 100}%`,
+                  transformOrigin: "top left",
+                  transform: "rotate(90deg)",
+                  fontSize: baseStyle.fontSize,
+                } : rotMod === 2 ? {
+                  left: `${(1 - run.x) * 100}%`,
+                  top: `${(1 - run.y) * 100}%`,
+                  width: `${run.w * 100}%`,
+                  height: `${run.h * 100}%`,
+                  transformOrigin: "top left",
+                  transform: "rotate(180deg)",
+                  fontSize: baseStyle.fontSize,
+                } : {
+                  left: `${run.y * 100}%`,
+                  top: `${(1 - run.x) * 100}%`,
+                  width: `${(run.w * view.width / view.height) * 100}%`,
+                  height: `${(run.h * view.height / view.width) * 100}%`,
+                  transformOrigin: "top left",
+                  transform: "rotate(270deg)",
+                  fontSize: baseStyle.fontSize,
+                };
               return mode === "Edit text" ? (
                 <button
                   key={i}
                   className="pdf-run"
                   aria-label={"Edit " + run.text}
                   title={run.text}
-                  style={style}
+                  style={rotStyle}
                   onClick={() => open({ edit: run, width: view.width, height: view.height })}
                 />
               ) : (
-                <span key={i} style={style} className="pdf-copy">
+                <span key={i} style={rotStyle} className="pdf-copy">
                   {run.text}
                 </span>
               );
@@ -772,6 +815,7 @@ export function PdfPage({
                   : "No editable fields here. Use Add text to fill a printed form."}
             </p>
           )}
+          {overlay}
         </>
       )}
     </>

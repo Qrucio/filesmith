@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import {
   ArrowLeft,
   ArrowLeftToLine,
@@ -86,7 +86,23 @@ function TimeField({
   );
 }
 
-const Wave = memo(function Wave({ audio, clips, zoom }: { audio: AudioInfo; clips: Clip[]; zoom: number }) {
+const Wave = memo(function Wave({
+  audio,
+  clips,
+  zoom,
+  gainDb,
+  fadeIn,
+  fadeOut,
+  previewOriginal,
+}: {
+  audio: AudioInfo;
+  clips: Clip[];
+  zoom: number;
+  gainDb: number;
+  fadeIn: number;
+  fadeOut: number;
+  previewOriginal: boolean;
+}) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const el = canvas.current!;
@@ -99,9 +115,20 @@ const Wave = memo(function Wave({ audio, clips, zoom }: { audio: AudioInfo; clip
       el.height = Math.round(h * px);
       const ctx = el.getContext("2d")!;
       ctx.scale(px, px);
+      const styles = getComputedStyle(el);
+      const isLight = document.documentElement.dataset.theme === "light";
+      const barColor = styles.getPropertyValue("--accent").trim() || "#ff8f2b";
+      const clipColor = isLight
+        ? styles.getPropertyValue("--bad").trim() || "#ba362c"
+        : styles.getPropertyValue("--ember").trim() || "#e8382c";
       const count = frames(clips);
-      const { peaks, length } = audio;
-      ctx.fillStyle = "#ff8f2b";
+      const { peaks, length, sampleRate } = audio;
+      const duration = count / sampleRate;
+      const fIn = previewOriginal ? 0 : Math.min(fadeIn || 0, duration / 2);
+      const fOut = previewOriginal ? 0 : Math.min(fadeOut || 0, duration / 2);
+      const gain = previewOriginal ? 1 : 10 ** ((gainDb || 0) / 20);
+      let activeColor = barColor;
+      ctx.fillStyle = barColor;
       let offset = 0;
       const step = w > 3000 ? 2 : 3;
       for (const clip of clips) {
@@ -115,16 +142,30 @@ const Wave = memo(function Wave({ audio, clips, zoom }: { audio: AudioInfo; clip
           );
           let peak = 0;
           for (let i = first; i < last; i++) peak = Math.max(peak, peaks[i] || 0);
-          const height = Math.max(2, Math.min(1, peak) * h * 0.9);
-          ctx.fillRect(x, (h - height) / 2, Math.min(step - 0.85, right - x), height);
+          const barW = Math.min(step - 0.85, right - x);
+          const t = ((x + barW * 0.5) / w) * duration;
+          const env = Math.min(1, fIn > 0 ? t / fIn : 1, fOut > 0 ? (duration - t) / fOut : 1);
+          const scaled = peak * gain * env;
+          const nextColor = !previewOriginal && gain > 1 && scaled > 1 ? clipColor : barColor;
+          if (nextColor !== activeColor) {
+            ctx.fillStyle = nextColor;
+            activeColor = nextColor;
+          }
+          const height = Math.max(2, Math.min(1, scaled) * h * 0.9);
+          ctx.fillRect(x, (h - height) / 2, barW, height);
         }
       }
     }
     const observer = new ResizeObserver(draw);
     observer.observe(el);
+    const themeObserver = new MutationObserver(draw);
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     draw();
-    return () => observer.disconnect();
-  }, [clips, audio, zoom]);
+    return () => {
+      observer.disconnect();
+      themeObserver.disconnect();
+    };
+  }, [clips, audio, zoom, gainDb, fadeIn, fadeOut, previewOriginal]);
   return <canvas ref={canvas} aria-hidden="true" />;
 });
 
@@ -480,6 +521,9 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
       }
       return;
     }
+    const onRangeOrTabs = (target: EventTarget | null) =>
+      target instanceof HTMLElement &&
+      !!target.closest("input[type=range],select,[role=tablist],[role=radiogroup]");
     if (e.key === "Escape" && chosen) {
       e.preventDefault();
       select(start);
@@ -488,6 +532,22 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
     if (e.key === " ") {
       e.preventDefault();
       if (!e.repeat) void play();
+      return;
+    }
+    if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && !onRangeOrTabs(e.target)) {
+      e.preventDefault();
+      e.stopPropagation();
+      seek(
+        clamp(
+          cursor + Math.round(rate * (e.shiftKey ? 1 : 0.1)) * (e.key === "ArrowRight" ? 1 : -1),
+        ),
+      );
+      return;
+    }
+    if ((e.key === "Home" || e.key === "End") && !onRangeOrTabs(e.target)) {
+      e.preventDefault();
+      e.stopPropagation();
+      seek(e.key === "End" ? total : 0);
       return;
     }
     if (e.key === "Delete" || e.key === "Backspace") {
@@ -519,6 +579,14 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
   }, []);
   const ticks = zoom * 6;
   const pct = (frame: number) => (100 * frame) / total + "%";
+  const origDuration = audio.length / rate;
+  const editDuration = total / rate;
+  const deltaSec = editDuration - origDuration;
+  const showDelta = !previewOriginal && Math.abs(deltaSec) >= 0.05;
+  const formatDelta = (delta: number) => {
+    const abs = Math.abs(delta);
+    return (delta < 0 ? "−" : "+") + timecode(abs, abs < 1 ? 1 : 0);
+  };
   return (
     <section className="audio-editor" aria-label="Audio editor">
       <div className="audio-top">
@@ -643,20 +711,7 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
               aria-valuemax={total / rate}
               aria-valuenow={cursor / rate}
               aria-valuetext={timecode(cursor / rate)}
-              onKeyDown={(e) => {
-                if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-                  e.preventDefault();
-                  seek(
-                    clamp(
-                      cursor + Math.round(rate * (e.shiftKey ? 1 : 0.1)) * (e.key === "ArrowRight" ? 1 : -1),
-                    ),
-                  );
-                }
-                if (e.key === "Home" || e.key === "End") {
-                  e.preventDefault();
-                  seek(e.key === "End" ? total : 0);
-                }
-              }}
+              style={{ "--progress": pct(cursor) } as CSSProperties}
               onPointerDown={pointerDown}
               onPointerMove={pointerMove}
               onPointerUp={(e) => {
@@ -673,7 +728,15 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
                 if (clips.length > 1) select(boundaries[active], boundaries[active + 1]);
               }}
             >
-              <Wave audio={audio} clips={clips} zoom={zoom} />
+              <Wave
+                audio={audio}
+                clips={clips}
+                zoom={zoom}
+                gainDb={gainDb ?? 0}
+                fadeIn={fadeIn ?? 0}
+                fadeOut={fadeOut ?? 0}
+                previewOriginal={previewOriginal}
+              />
               {clips.length > 1 && !chosen && (
                 <i className="clip-active" style={{ left: pct(clipStart), width: pct(clipEnd - clipStart) }} />
               )}
@@ -727,7 +790,7 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
           </div>
           <button
             className="icon"
-            title="Loop playback"
+            title={chosen ? "Loop selection" : "Loop track"}
             aria-pressed={loop}
             aria-label="Loop playback"
             onClick={() => {
@@ -854,6 +917,14 @@ function Editor({ doc, audio, onEdit }: Props & { audio: AudioInfo }) {
           <AudioLines />
           {formatLabel(audio.format)} · {(audio.sourceSampleRate ?? rate) / 1000} kHz ·{" "}
           {audio.channels === 1 ? "Mono" : "Stereo"}
+          {showDelta && (
+            <em
+              className="audio-delta"
+              title={`Original ${timecode(origDuration, 0)} · Edited ${timecode(editDuration, 0)}`}
+            >
+              {formatDelta(deltaSec)}
+            </em>
+          )}
         </span>
         {chosen && <span>{timecode((end - start) / rate)} selected</span>}
         <button

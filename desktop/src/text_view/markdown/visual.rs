@@ -9,6 +9,7 @@ pub(super) struct Visual {
     block_prefixes: Vec<Range<usize>>,
     replacements: Vec<(Range<usize>, &'static str)>,
     inline: Vec<Inline>,
+    links: Vec<(Range<usize>, String)>,
     quotes: Vec<Range<usize>>,
     quote_depth: usize,
     code_blocks: Vec<CodeBlock>,
@@ -108,7 +109,7 @@ fn current_line(text: &str, pos: usize) -> &str {
     &text[start..end]
 }
 
-fn is_ordered_marker(trimmed: &str) -> Option<usize> {
+pub(super) fn is_ordered_marker(trimmed: &str) -> Option<usize> {
     let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
     if digits == 0 || digits > 9 {
         return None;
@@ -119,6 +120,13 @@ fn is_ordered_marker(trimmed: &str) -> Option<usize> {
     } else {
         None
     }
+}
+
+fn allowed_link_url(raw: &str) -> Option<String> {
+    let url = raw.trim();
+    let lower = url.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:"))
+        .then(|| url.to_owned())
 }
 
 impl Visual {
@@ -162,6 +170,14 @@ impl Visual {
         if pos != te.focus {
             te.set_caret(pos);
         }
+    }
+
+    pub(super) fn link_url_at(&self, byte: usize) -> Option<String> {
+        self.links
+            .iter()
+            .rev()
+            .find(|(r, _)| byte >= r.start && byte < r.end)
+            .map(|(_, url)| url.clone())
     }
 
     pub(super) fn toggle_task_at(&self, te: &mut TextEdit, byte: usize) -> bool {
@@ -268,7 +284,7 @@ impl Visual {
                 self.code_blocks.push(CodeBlock { body, tokens });
                 Kind::Code
             }
-            Event::Start(Tag::Link { .. }) => {
+            Event::Start(Tag::Link { dest_url, .. }) => {
                 if let Some(end) = find_label_end(raw)
                     && (raw[end..].starts_with("](") || raw[end..].starts_with("]["))
                 {
@@ -276,10 +292,23 @@ impl Visual {
                     if !body.is_empty() {
                         self.inline.push(Inline {
                             outer: r.clone(),
-                            body,
+                            body: body.clone(),
                             kind: Kind::Link,
                         });
+                        if let Some(url) = allowed_link_url(dest_url) {
+                            self.links.push((body, url));
+                        }
                     }
+                } else if raw.starts_with('[')
+                    && let Some(end) = find_label_end(raw)
+                    && let Some(url) = allowed_link_url(dest_url)
+                {
+                    let body = start + 1..start + end;
+                    if !body.is_empty() {
+                        self.links.push((body, url));
+                    }
+                } else if let Some(url) = allowed_link_url(dest_url) {
+                    self.links.push((r.clone(), url));
                 }
                 Kind::Link
             }
@@ -518,6 +547,7 @@ impl Visual {
         te: &TextEdit,
         t: &Theme,
         styles: &[(Range<usize>, Kind)],
+        scale: f32,
     ) -> El {
         let mut hidden = self.hidden.clone();
         let mut replacements = self.replacements.clone();
@@ -551,20 +581,27 @@ impl Visual {
         for (r, k) in styles {
             let span = rune::Span::new(r.start, r.end);
             spans.push(match k {
-                Kind::Heading(n) => span.weight(650.).size(match n {
-                    1 => 30.,
-                    2 => 24.,
-                    3 => 20.,
-                    _ => 17.,
-                }),
+                Kind::Heading(n) => span.weight(650.).size(
+                    scale
+                        * match n {
+                            1 => 30.,
+                            2 => 24.,
+                            3 => 20.,
+                            _ => 17.,
+                        },
+                ),
                 Kind::Bold => span.weight(690.),
                 Kind::Italic => span.italic(),
                 Kind::Strike => {
                     strikes.push((r.start, r.end, Some(t.muted)));
                     span.color(t.muted)
                 }
-                Kind::Code => span.mono().size(14.5).color(t.ink),
-                Kind::InlineCode => span.mono().size(14.5).color(code).bg(rs.code_bg, 2.),
+                Kind::Code => span.mono().size(14.5 * scale).color(t.ink),
+                Kind::InlineCode => span
+                    .mono()
+                    .size(14.5 * scale)
+                    .color(code)
+                    .bg(rs.code_bg, 2.),
                 Kind::Link => span.color(rs.link).underline(rs.link),
                 Kind::Image => span.color(t.muted),
                 Kind::Quote => span.color(t.muted).italic(),
@@ -598,7 +635,7 @@ impl Visual {
                     spans.push(
                         rune::Span::new(tok.start, tok.end)
                             .mono()
-                            .size(14.5)
+                            .size(14.5 * scale)
                             .color(syntax::token_color(tok.kind, t)),
                     );
                 }
@@ -743,5 +780,22 @@ mod tests {
         assert_eq!(te.text, "- [x] Todo\n- [x] Done");
         assert_eq!(te.focus, source.len());
         assert!(!md.visual.toggle_task_at(&mut te, 8));
+    }
+
+    #[test]
+    fn link_url_at_resolves_inline_and_reference_links_and_filters_schemes() {
+        let source = "Visit [site](https://example.org), [ref][r], [bad](javascript:alert(1)).\n\n[r]: mailto:a@b.test\n";
+        let md = parse_visual(source);
+        assert_eq!(
+            md.visual.link_url_at(8).as_deref(),
+            Some("https://example.org")
+        );
+        let ref_pos = source.find("ref").unwrap();
+        assert_eq!(
+            md.visual.link_url_at(ref_pos).as_deref(),
+            Some("mailto:a@b.test")
+        );
+        let bad_pos = source.find("bad").unwrap();
+        assert_eq!(md.visual.link_url_at(bad_pos), None);
     }
 }
