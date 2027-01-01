@@ -29,6 +29,8 @@ const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_BINARY_BYTES: u64 = 250 * 1024 * 1024;
 const AUTO_CHECK_WAKE: rune::WakeKey = rune::WakeKey::new(5);
+const UP_TO_DATE_WAKE: rune::WakeKey = rune::WakeKey::new(6);
+const UP_TO_DATE_SECS: f64 = 2.2;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Manifest {
@@ -70,6 +72,7 @@ struct Persisted {
 pub struct Updater {
     pub phase: Phase,
     scheduled_at: Option<f64>,
+    up_to_date_until: Option<f64>,
     auto_started: bool,
     background: bool,
     installed: Option<(String, PathBuf)>,
@@ -80,6 +83,7 @@ pub enum Phase {
     #[default]
     Idle,
     Checking,
+    UpToDate,
     Available {
         release: Release,
         can_install: bool,
@@ -113,9 +117,27 @@ impl Updater {
         !matches!(self.phase, Phase::Idle) && !(self.background && self.busy())
     }
 
+    fn show_up_to_date(&mut self, tx: &mut Tx) {
+        let until = tx.clock() + UP_TO_DATE_SECS;
+        self.phase = Phase::UpToDate;
+        self.up_to_date_until = Some(until);
+        tx.wake_at_key(UP_TO_DATE_WAKE, until);
+    }
+
     fn ready(&mut self, version: String, exe: PathBuf) {
+        self.up_to_date_until = None;
         self.installed = Some((version.clone(), exe));
         self.phase = Phase::Ready { version };
+    }
+}
+
+pub fn banner_height(s: &State) -> f32 {
+    if !s.updater.banner_visible() || s.pending_close.is_some() {
+        0.
+    } else if matches!(s.updater.phase, Phase::Available { .. }) {
+        62.
+    } else {
+        40.
     }
 }
 
@@ -672,6 +694,17 @@ fn schedule(s: &mut State, tx: &mut Tx, delay: u64) {
 }
 
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    if matches!(s.updater.phase, Phase::UpToDate)
+        && s.updater
+            .up_to_date_until
+            .is_some_and(|until| now >= until)
+    {
+        s.updater.up_to_date_until = None;
+        s.updater.phase = Phase::Idle;
+        tx.animated();
+        changed = true;
+    }
     if s.updater.scheduled_at.is_some_and(|when| now >= when) {
         schedule(s, tx, CHECK_INTERVAL_SECS);
         if matches!(
@@ -683,7 +716,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    false
+    changed
 }
 
 pub fn start_check(s: &mut State, manual: bool) {
@@ -710,6 +743,7 @@ pub fn start_check(s: &mut State, manual: bool) {
         return;
     };
     s.updater.background = !manual;
+    s.updater.up_to_date_until = None;
     s.updater.phase = Phase::Checking;
     let auto_install = s.updater.auto_started;
     let spawned = std::thread::Builder::new()
@@ -756,7 +790,8 @@ pub fn start_check(s: &mut State, manual: bool) {
                     }
                     Ok(None) => {
                         if manual {
-                            feedback::copied(s, &format!("Up to date (v{CURRENT_VERSION})"), tx);
+                            s.updater.show_up_to_date(tx);
+                            tx.animated();
                         }
                     }
                     Err(message) => {
@@ -918,11 +953,17 @@ fn restart(_: &mut State, tx: &mut Tx) {
 
 fn dismiss(s: &mut State, tx: &mut Tx) {
     // Later snoozes this prompt, without opting out of the release.
+    s.updater.up_to_date_until = None;
     s.updater.phase = Phase::Idle;
     tx.animated();
 }
 
-fn offer(s: &State, t: &Theme, release: &Release, can_install: bool, w: f32, bottom: f32) -> El {
+fn phase_transition(el: El) -> El {
+    el.transition(rune::Transition::opacity())
+        .transition_motion(ui::ease(0.14), ui::ease(0.09))
+}
+
+fn offer_inner(s: &State, t: &Theme, release: &Release, can_install: bool) -> El {
     let version = &release.version;
     let details = match &release.asset {
         Some(asset) => format!("v{version}  ·  {:.0} MB", asset.size as f64 / 1_000_000.),
@@ -935,177 +976,257 @@ fn offer(s: &State, t: &Theme, release: &Release, can_install: bool, w: f32, bot
     } else {
         "Get update"
     };
-    let width = 392_f32.min(w - 32.);
-    ui::floating(row())
-        .key("update-banner")
-        .absolute(w - width - 16., bottom - 62.)
-        .size(width, 62.)
-        .pl(14.)
-        .pr(10.)
-        .gap(9.)
-        .center_y()
-        .radius(12.)
-        .fill(t.stage)
-        .border(1., t.edge)
-        .shadow(6., 20., t.paper_shadow)
-        .child(t.icon(&s.icons.rotate_cw, 17., t.accent))
-        .child(
-            col()
-                .key("update-notes")
-                .role("button")
-                .label(format!("Release notes for FileSmith v{version}"))
-                .help("View release notes")
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .grow(1.)
-                .gap(3.)
-                .child(t.label("Update available", 13., 600., t.ink))
-                .child(t.label(details, 12., 400., t.muted).truncate_middle())
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if let Err(err) = tx.open_url(&url) {
-                        s.message = format!("Could not open link: {err}");
-                    }
-                }),
-        )
-        .child(
-            row()
-                .key("update-later")
-                .role("button")
-                .label("Remind me later")
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .px(8.)
-                .h(30.)
-                .center()
-                .radius(7.)
-                .hover(t.hover)
-                .child(t.label("Later", 12.5, 500., t.muted))
-                .on_press(dismiss),
-        )
-        .child(
-            row()
-                .key("update-install")
-                .role("button")
-                .label(action)
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .px(11.)
-                .h(32.)
-                .center()
-                .radius(7.)
-                .fill(t.action_bg)
-                .hover(t.action_hover)
-                .child(t.label(action, 12.5, 600., t.action_ink))
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if can_install {
-                        s.updater.background = false;
-                        start_install(s, update.clone(), tx);
-                    } else if let Err(err) = tx.open_url(&update.notes_url) {
-                        s.message = format!("Could not open link: {err}");
-                    }
-                }),
-        )
+    phase_transition(
+        row()
+            .key("update-phase-available")
+            .w_full()
+            .h_full()
+            .pl(14.)
+            .pr(10.)
+            .gap(9.)
+            .center_y(),
+    )
+    .child(t.icon(&s.icons.rotate_cw, 17., t.accent))
+    .child(
+        col()
+            .key("update-notes")
+            .role("button")
+            .label(format!("Release notes for FileSmith v{version}"))
+            .help("View release notes")
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .grow(1.)
+            .gap(3.)
+            .child(t.label("Update available", 13., 600., t.ink))
+            .child(t.label(details, 12., 400., t.muted).truncate_middle())
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if let Err(err) = tx.open_url(&url) {
+                    s.message = format!("Could not open link: {err}");
+                }
+            }),
+    )
+    .child(
+        row()
+            .key("update-later")
+            .role("button")
+            .label("Remind me later")
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .px(8.)
+            .h(30.)
+            .center()
+            .radius(7.)
+            .hover(t.hover)
+            .child(t.label("Later", 12.5, 500., t.muted))
+            .on_press(dismiss),
+    )
+    .child(
+        row()
+            .key("update-install")
+            .role("button")
+            .label(action)
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .px(11.)
+            .h(32.)
+            .center()
+            .radius(7.)
+            .fill(t.action_bg)
+            .hover(t.action_hover)
+            .child(t.label(action, 12.5, 600., t.action_ink))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if can_install {
+                    s.updater.background = false;
+                    start_install(s, update.clone(), tx);
+                } else if let Err(err) = tx.open_url(&update.notes_url) {
+                    s.message = format!("Could not open link: {err}");
+                }
+            }),
+    )
 }
 
-pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
+pub fn view(s: &State, t: &Theme, w: f32, bottom: f32) -> Option<El> {
     if !s.updater.banner_visible() || s.pending_close.is_some() {
         return None;
     }
-    let bottom = h - if s
-        .doc()
-        .is_some_and(|d| d.kind() == Kind::Video && d.error.is_none())
-    {
-        132.
-    } else {
-        16.
-    };
-    if let Phase::Available {
-        release,
-        can_install,
-    } = &s.updater.phase
-    {
-        return Some(offer(s, t, release, *can_install, w, bottom));
-    }
     let max_w = (w - 32.).clamp(240., 460.);
-    let mut card = ui::floating(row())
-        .key("update-banner")
-        .max_w(max_w)
-        .h(40.)
-        .pl(12.)
-        .pr(6.)
-        .gap(8.)
-        .center_y()
-        .radius(10.)
-        .fill(t.stage)
-        .border(1., t.edge)
-        .shadow(6., 20., t.paper_shadow);
-
-    match &s.updater.phase {
-        Phase::Idle | Phase::Available { .. } => return None,
+    let (card_w, card_h, radius, inner) = match &s.updater.phase {
+        Phase::Idle => return None,
+        Phase::Available {
+            release,
+            can_install,
+        } => {
+            let width = 392_f32.min((w - 32.).max(240.));
+            (width, 62., 12., offer_inner(s, t, release, *can_install))
+        }
         Phase::Checking => {
-            card = card
-                .pr(12.)
-                .child(t.icon(&s.icons.history, 14., t.soft))
-                .child(t.label("Checking for updates…", 13., 500., t.muted));
+            let label = "Checking for updates…";
+            let width =
+                (12. + 14. + 8. + ui::measure_text(label, ui::sans(13., 500.)).ceil() + 12. + 2.)
+                    .min(max_w);
+            let inner = phase_transition(
+                row()
+                    .key("update-phase-checking")
+                    .w_full()
+                    .h_full()
+                    .px(12.)
+                    .gap(8.)
+                    .center_y(),
+            )
+            .child(t.icon(&s.icons.history, 14., t.soft))
+            .child(t.label(label, 13., 500., t.muted));
+            (width, 40., 10., inner)
+        }
+        Phase::UpToDate => {
+            let label = format!("Up to date (v{CURRENT_VERSION})");
+            let width =
+                (12. + 15. + 8. + ui::measure_text(&label, ui::sans(13., 500.)).ceil() + 12. + 2.)
+                    .min(max_w);
+            let inner = phase_transition(
+                row()
+                    .key("update-phase-up-to-date")
+                    .w_full()
+                    .h_full()
+                    .px(12.)
+                    .gap(8.)
+                    .center_y(),
+            )
+            .child(t.icon(&s.icons.check, 15., t.good))
+            .child(t.label(label, 13., 500., t.ink));
+            (width, 40., 10., inner)
         }
         Phase::Downloading { version, percent } => {
             let pct = percent.unwrap_or(0);
             let bar_w = 64.;
             let fill_w = (bar_w * (pct as f32 / 100.)).round().max(2.);
-            card = card
-                .pr(12.)
-                .child(t.label(format!("Downloading v{version}… {pct}%"), 13., 500., t.ink))
-                .child(
-                    el().size(bar_w, 5.)
-                        .radius(3.)
-                        .fill(t.field)
-                        .child(el().size(fill_w, 5.).radius(3.).fill(t.accent)),
-                );
+            let label = format!("Downloading v{version}… {pct}%");
+            let measure_label = format!("Downloading v{version}… 100%");
+            let width = (12.
+                + ui::measure_text(&measure_label, ui::sans(13., 500.).features("'tnum' 1")).ceil()
+                + 8.
+                + bar_w
+                + 12.
+                + 2.)
+            .min(max_w);
+            let inner = phase_transition(
+                row()
+                    .key("update-phase-downloading")
+                    .w_full()
+                    .h_full()
+                    .px(12.)
+                    .gap(8.)
+                    .center_y(),
+            )
+            .child(t.number(label, t.ink).grow(1.))
+            .child(
+                el().size(bar_w, 5.)
+                    .radius(3.)
+                    .fill(t.field)
+                    .child(el().size(fill_w, 5.).radius(3.).fill(t.accent)),
+            );
+            (width, 40., 10., inner)
         }
         Phase::Installing { version } => {
-            card = card
-                .pr(12.)
-                .child(t.label(format!("Installing v{version}…"), 13., 500., t.ink));
+            let label = format!("Installing v{version}…");
+            let width =
+                (12. + ui::measure_text(&label, ui::sans(13., 500.)).ceil() + 12. + 2.).min(max_w);
+            let inner = phase_transition(
+                row()
+                    .key("update-phase-installing")
+                    .w_full()
+                    .h_full()
+                    .px(12.)
+                    .center_y(),
+            )
+            .child(t.label(label, 13., 500., t.ink));
+            (width, 40., 10., inner)
         }
         Phase::Ready { version } => {
-            card = card
-                .child(t.icon(&s.icons.check, 15., t.good))
-                .child(t.label(format!("v{version} ready"), 13., 500., t.ink))
-                .child(
-                    row()
-                        .key("update-restart")
-                        .role("button")
-                        .label("Restart to update")
-                        .focusable(true)
-                        .cursor(Cursor::Pointer)
-                        .px(10.)
-                        .h(28.)
-                        .center()
-                        .radius(6.)
-                        .fill(t.action_bg)
-                        .hover(t.action_hover)
-                        .child(t.label("Restart to update", 12.5, 600., t.action_ink))
-                        .on_press(restart),
-                )
-                .child(
-                    t.icon_btn("update-later", "Restart later", &s.icons.x, false)
-                        .size(26., 26.)
-                        .on_press(dismiss),
-                );
+            let label = format!("v{version} ready");
+            let btn_label = "Restart to update";
+            let btn_w = ui::measure_text(btn_label, ui::sans(12.5, 600.)).ceil() + 20.;
+            let width = (12.
+                + 15.
+                + 8.
+                + ui::measure_text(&label, ui::sans(13., 500.)).ceil()
+                + 8.
+                + btn_w
+                + 8.
+                + 26.
+                + 6.
+                + 2.)
+            .min(max_w);
+            let inner = phase_transition(
+                row()
+                    .key("update-phase-ready")
+                    .w_full()
+                    .h_full()
+                    .pl(12.)
+                    .pr(6.)
+                    .gap(8.)
+                    .center_y(),
+            )
+            .child(t.icon(&s.icons.check, 15., t.good))
+            .child(t.label(label, 13., 500., t.ink))
+            .child(
+                row()
+                    .key("update-restart")
+                    .role("button")
+                    .label(btn_label)
+                    .focusable(true)
+                    .cursor(Cursor::Pointer)
+                    .px(10.)
+                    .h(28.)
+                    .center()
+                    .radius(6.)
+                    .fill(t.action_bg)
+                    .hover(t.action_hover)
+                    .child(t.label(btn_label, 12.5, 600., t.action_ink))
+                    .on_press(restart),
+            )
+            .child(
+                t.icon_btn("update-later", "Restart later", &s.icons.x, false)
+                    .size(26., 26.)
+                    .on_press(dismiss),
+            );
+            (width, 40., 10., inner)
         }
         Phase::Error {
             message,
             release,
             can_install,
         } => {
-            card = card.child(
+            let show_retry = release.is_none() || *can_install;
+            let retry_w = if show_retry {
+                8. + ui::measure_text("Retry", ui::sans(12.5, 600.)).ceil() + 16.
+            } else {
+                0.
+            };
+            let chrome_w = 12. + retry_w + 8. + 26. + 6. + 2.;
+            let max_msg_w = (max_w.min(360.) - chrome_w).max(80.);
+            let msg_w = ui::measure_text(message, ui::sans(12.5, 500.))
+                .ceil()
+                .min(max_msg_w);
+            let width = (chrome_w + msg_w).min(max_w);
+            let mut inner = phase_transition(
+                row()
+                    .key("update-phase-error")
+                    .w_full()
+                    .h_full()
+                    .pl(12.)
+                    .pr(6.)
+                    .gap(8.)
+                    .center_y(),
+            )
+            .child(
                 t.label(message, 12.5, 500., t.bad)
-                    .max_w(max_w.min(360.) - 110.)
-                    .truncate_middle(),
+                    .max_w(max_msg_w)
+                    .truncate_middle()
+                    .grow(1.),
             );
-            if release.is_none() || *can_install {
+            if show_retry {
                 let retry = release.clone();
-                card = card.child(
+                inner = inner.child(
                     row()
                         .key("update-retry")
                         .role("button")
@@ -1124,25 +1245,33 @@ pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
                         }),
                 );
             }
-            card = card.child(
+            inner = inner.child(
                 t.icon_btn("update-error-dismiss", "Dismiss", &s.icons.x, false)
                     .size(26., 26.)
                     .on_press(dismiss),
             );
+            (width, 40., 10., inner)
         }
-    }
+    };
 
-    // Anchor bottom-right so it never collides with bottom-left notices/toasts.
-    let est_w = (match &s.updater.phase {
-        Phase::Idle | Phase::Available { .. } => 0.0_f32,
-        Phase::Checking => 196.,
-        Phase::Downloading { .. } => 274.,
-        Phase::Installing { .. } => 168.,
-        Phase::Ready { .. } => 284.,
-        Phase::Error { .. } => 360.,
-    })
-    .min(max_w);
-    Some(card.absolute((w - est_w - 16.).max(16.), bottom - 40.))
+    // Pin bottom-right strictly so morphing only adjusts left/top edges from the corner.
+    let morph = ui::ease(0.20);
+    Some(
+        el().key("update-banner")
+            .absolute((w - card_w - 16.).max(16.), bottom - card_h)
+            .size(card_w, card_h)
+            .radius(radius)
+            .clip_rounded(radius)
+            .fill(t.stage)
+            .border(1., t.edge)
+            .shadow(6., 20., t.paper_shadow)
+            .origin(1., 1.)
+            .transition(rune::Transition::opacity())
+            .transition_motion(ui::ease(0.14), ui::ease(0.12))
+            .animated_changes()
+            .frame_motion(morph)
+            .child(inner),
+    )
 }
 
 #[cfg(test)]
@@ -1421,6 +1550,133 @@ mod tests {
             }
         );
         assert!(!s.updater.busy());
+    }
+
+    #[test]
+    fn up_to_date_stays_in_update_banner_and_expires() {
+        let mut s = State::empty();
+        let mut tx = Tx::default();
+        s.updater.phase = Phase::Checking;
+        assert!(s.updater.banner_visible());
+        assert_eq!(banner_height(&s), 40.);
+        s.updater.show_up_to_date(&mut tx);
+        assert_eq!(s.updater.phase, Phase::UpToDate);
+        assert!(s.updater.banner_visible());
+        assert!(!s.updater.busy());
+        assert_eq!(banner_height(&s), 40.);
+        let until = s.updater.up_to_date_until.unwrap();
+        assert!(!poll(&mut s, until - 0.1, &mut tx));
+        assert_eq!(s.updater.phase, Phase::UpToDate);
+        assert!(poll(&mut s, until, &mut tx));
+        assert_eq!(s.updater.phase, Phase::Idle);
+        assert!(!s.updater.banner_visible());
+        assert_eq!(banner_height(&s), 0.);
+    }
+
+    #[test]
+    fn notifications_stay_pinned_to_bottom_right_during_morphs() {
+        let mut s = State::empty();
+        s.updater.phase = Phase::Checking;
+        let (w, h) = (960., 640.);
+        let mut rt = rune::Runtime::new(s, crate::view, (w, h), rune::Env::default());
+        let rect = |rt: &rune::Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|el| el.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing element {key}"))
+                .rect
+        };
+        let assert_corner = |r: [f32; 4], right: f32, bottom: f32, label: &str| {
+            assert!(
+                (r[0] + r[2] - right).abs() < 0.75,
+                "{label}: right edge drifted ({r:?}, expected {right})"
+            );
+            assert!(
+                (r[1] + r[3] - bottom).abs() < 0.75,
+                "{label}: bottom edge drifted ({r:?}, expected {bottom})"
+            );
+        };
+
+        rt.frame(0.);
+        let r_check = rect(&rt, "update-banner");
+        assert_corner(r_check, w - 16., h - 16., "checking");
+
+        let release = eval_manifest(sample_manifest("0.2.0"), "0.1.8", platform_key())
+            .unwrap()
+            .unwrap();
+        for (name, next_phase) in [
+            ("up_to_date", Phase::UpToDate),
+            (
+                "downloading",
+                Phase::Downloading {
+                    version: "0.2.0".into(),
+                    percent: Some(42),
+                },
+            ),
+            (
+                "installing",
+                Phase::Installing {
+                    version: "0.2.0".into(),
+                },
+            ),
+            (
+                "ready",
+                Phase::Ready {
+                    version: "0.2.0".into(),
+                },
+            ),
+            (
+                "error",
+                Phase::Error {
+                    message: "Network timeout".into(),
+                    release: None,
+                    can_install: false,
+                },
+            ),
+            (
+                "available",
+                Phase::Available {
+                    release,
+                    can_install: true,
+                },
+            ),
+        ] {
+            rt.update(|s, tx| {
+                s.updater.phase = next_phase;
+                tx.animated();
+            });
+            for step in [0.0, 0.05, 0.10, 0.16, 0.25] {
+                rt.frame(step);
+                let r = rect(&rt, "update-banner");
+                assert_corner(r, w - 16., h - 16., &format!("{name} @ {step}"));
+            }
+        }
+
+        // Quick feedback and error notices also anchor to the bottom-right and stack cleanly above update-banner.
+        let banner_top = rect(&rt, "update-banner")[1];
+        rt.update(|s, tx| {
+            feedback::copied(s, "Text copied", tx);
+        });
+        rt.frame(0.25);
+        let fb = rect(&rt, "quick-feedback");
+        assert_corner(fb, w - 16., banner_top - 8., "quick-feedback");
+
+        rt.update(|s, tx| {
+            s.message = "Could not open file".into();
+            tx.animated();
+        });
+        rt.frame(0.25);
+        let note = rect(&rt, "notice");
+        assert_corner(note, w - 16., banner_top - 8., "notice");
+
+        // When no update banner is visible on home, notice clears the version badge on the right.
+        rt.update(|s, tx| {
+            s.updater.phase = Phase::Idle;
+            tx.animated();
+        });
+        rt.frame(0.25);
+        let note_home = rect(&rt, "notice");
+        assert_corner(note_home, w - 16., h - 50., "notice-home");
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

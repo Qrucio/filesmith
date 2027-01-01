@@ -89,27 +89,47 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     false
 }
 
-pub(super) fn view(s: &State, t: &Theme, h: f32) -> Option<El> {
+pub(super) fn view(s: &State, t: &Theme, w: f32, bottom: f32) -> Option<El> {
     let note = s.feedback.as_ref()?;
     if !s.message.is_empty() || s.pending_close.is_some() {
         return None;
     }
-    let mut row = ui::floating(row())
+    let pr = if note.kind == FeedbackKind::Reopen {
+        5.
+    } else {
+        12.
+    };
+    let text_style = if note.kind == FeedbackKind::Zoom {
+        ui::sans(13., 500.).features("'tnum' 1")
+    } else {
+        ui::sans(13., 500.)
+    };
+    let mut est_w = 12. + pr + ui::measure_text(&note.label, text_style).ceil() + 2.;
+    if note.kind == FeedbackKind::Confirmation {
+        est_w += 15. + 8.;
+    }
+    if note.kind == FeedbackKind::Reopen {
+        est_w += 8. + ui::measure_text("Reopen", ui::sans(13., 600.)).ceil() + 18. + 2.;
+    }
+    let card_w = est_w.min((w - 32.).max(80.));
+    let mut row = row()
         .key("quick-feedback")
-        .absolute(16., h - 54.)
-        .h(38.)
+        .absolute((w - card_w - 16.).max(16.), bottom - 38.)
+        .size(card_w, 38.)
         .pl(12.)
-        .pr(if note.kind == FeedbackKind::Reopen {
-            5.
-        } else {
-            12.
-        })
+        .pr(pr)
         .gap(8.)
         .center_y()
         .radius(10.)
+        .clip_rounded(10.)
         .fill(t.stage)
         .border(1., t.edge)
-        .shadow(6., 20., t.paper_shadow);
+        .shadow(6., 20., t.paper_shadow)
+        .origin(1., 1.)
+        .transition(rune::Transition::opacity())
+        .transition_motion(ui::ease(0.14), ui::ease(0.12))
+        .animated_changes()
+        .frame_motion(ui::ease(0.18));
     if note.kind == FeedbackKind::Confirmation {
         row = row.child(t.icon(&s.icons.check, 15., t.good));
     }

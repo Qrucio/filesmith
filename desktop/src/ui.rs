@@ -22,6 +22,10 @@ pub fn ease(seconds: f32) -> Curve {
     Curve::tween(seconds, Easing::cubic(0.23, 1., 0.32, 1.))
 }
 
+pub fn measure_text(value: &str, style: TextStyle) -> f32 {
+    rune::text::measure(value, &[], style, None).0
+}
+
 // Keep compositing local to the controls. Raster pages and video frames
 // are never scaled or faded with the chrome.
 pub fn floating(panel: El) -> El {

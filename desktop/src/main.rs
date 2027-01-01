@@ -1771,24 +1771,52 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         home_view(s, &t, w, height)
     };
     root = root.child(content).child(tabs::window_title(s));
+    let bottom = h - if s
+        .doc()
+        .is_some_and(|d| d.kind() == Kind::Video && d.error.is_none())
+    {
+        132.
+    } else {
+        16.
+    };
+    let update = updater::view(s, &t, w, bottom);
+    let update_h = updater::banner_height(s);
+    let notice_bottom = if update_h > 0. {
+        bottom - update_h - 8.
+    } else if s.doc().is_none() {
+        // Keep home-page notices clear of the bottom-right version badge.
+        bottom - 34.
+    } else {
+        bottom
+    };
     if !s.message.is_empty() {
+        let max_w = (w - 32.).max(120.);
+        let msg_w = ui::measure_text(&s.message, ui::sans(13., 500.)).ceil();
+        let card_w = (12. + msg_w + 8. + 26. + 6. + 2.).min(max_w);
         root = root.child(
-            ui::floating(row())
+            row()
                 .key("notice")
-                .absolute(16., h - 54.)
-                .h(38.)
+                .absolute((w - card_w - 16.).max(16.), notice_bottom - 38.)
+                .size(card_w, 38.)
                 .pl(12.)
                 .pr(6.)
                 .center_y()
                 .gap(8.)
                 .radius(10.)
+                .clip_rounded(10.)
                 .fill(t.stage)
                 .border(1., t.edge)
                 .shadow(6., 20., t.paper_shadow)
+                .origin(1., 1.)
+                .transition(rune::Transition::opacity())
+                .transition_motion(ui::ease(0.14), ui::ease(0.12))
+                .animated_changes()
+                .frame_motion(ui::ease(0.18))
                 .child(
                     t.label(&s.message, 13., 500., t.ink)
-                        .max_w(w - 100.)
-                        .truncate_middle(),
+                        .max_w((max_w - 54.).max(60.))
+                        .truncate_middle()
+                        .grow(1.),
                 )
                 .child(
                     t.icon_btn("dismiss", "Dismiss", &s.icons.x, false)
@@ -1797,10 +1825,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
-    if let Some(notice) = feedback::view(s, &t, h) {
+    if let Some(notice) = feedback::view(s, &t, w, notice_bottom) {
         root = root.child(notice);
     }
-    if let Some(update) = updater::view(s, &t, w, h) {
+    if let Some(update) = update {
         root = root.child(update);
     }
     if let Some(menu) = tabs::menu::overlay(s, &t, w, h) {

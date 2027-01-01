@@ -31,11 +31,13 @@ const EXIT_SPRING_DEF: Spring = Spring::new(0.24, 0.0);
 const MOVE_SPRING: Curve = Curve::Spring(MOVE_SPRING_DEF);
 const EXIT_SPRING: Curve = Curve::Spring(EXIT_SPRING_DEF);
 const FLIP_SETTLE_SECS: f64 = 0.44;
-const THUMB_STRIDE: f32 = 180.;
+const THUMB_STRIDE: f32 = 204.;
 const THUMB_GAP: f32 = 14.;
+const THUMB_MAX_W: f32 = 140.;
+const THUMB_MAX_H: f32 = 168.;
 const STACK_PAD_Y: f32 = PAGE_GAP;
 pub(super) const STACK_PAD_X: f32 = PAGE_GAP;
-pub(super) const SIDEBAR_W: f32 = 168.0;
+pub(super) const SIDEBAR_W: f32 = 236.0;
 
 #[derive(Clone, Copy, Debug)]
 struct GridBack {
@@ -465,7 +467,6 @@ pub(super) fn grid_key(s: &mut State, key: &rune::Key, mods: rune::Mods, tx: &mu
         _ => false,
     }
 }
-const SIDEBAR_WIDE_W: f32 = 236.0;
 const SIDEBAR_CHUNK: usize = 8;
 const SIDEBAR_OVERSCAN: usize = 8;
 const MAX_FIND_CACHE_ENTRIES: usize = 8;
@@ -473,11 +474,8 @@ const MAX_FIND_STATE_DOCS: usize = 16;
 const MAX_RUN_WIDTH_CACHE_PAGES: usize = 64;
 const MAX_VISIBLE_HITS: usize = 200;
 
-fn sidebar_width(tab: PdfSideTab) -> f32 {
-    match tab {
-        PdfSideTab::Pages => SIDEBAR_W,
-        PdfSideTab::Outline | PdfSideTab::Info => SIDEBAR_WIDE_W,
-    }
+fn sidebar_width(_tab: PdfSideTab) -> f32 {
+    SIDEBAR_W
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2681,13 +2679,7 @@ fn grid_selection_bar(
     let total = d.data.pages.len();
     let can_delete = sel_count > 0 && sel_count < total;
     let can_undo = !ops.undo.is_empty();
-    let bar_w = if ops.confirm_delete {
-        296.0
-    } else if sel_count == 1 && d.pdf_pages_dirty {
-        344.0
-    } else {
-        316.0
-    };
+    let bar_w = 344.0_f32.min((avail_w - 24.0).max(220.0));
     let left = sidebar_w + (avail_w - bar_w).max(0.0) * 0.5;
     let top = (total_h - 58.0).max(TOOLBAR_H + 12.0);
     let page_word = if sel_count == 1 { "page" } else { "pages" };
@@ -2880,11 +2872,17 @@ fn pdf_sidebar(d: &Doc, t: &Theme, ic: &crate::icons::Icons, avail_w: f32, avail
                 let selected = idx == d.page;
                 let thumb = d.thumbs.get(&(orig_n, rot));
                 let (dw, dh) = if d.pdf_scan.is_some() {
-                    fit_size(page_ratio(d, orig_n, rot) * 384., 384., 112., 144., 0.)
+                    fit_size(
+                        page_ratio(d, orig_n, rot) * 384.,
+                        384.,
+                        THUMB_MAX_W,
+                        THUMB_MAX_H,
+                        0.,
+                    )
                 } else if let Some((_, tw, th)) = thumb {
-                    fit_size(*tw, *th, 112.0, 144.0, 0.0)
+                    fit_size(*tw, *th, THUMB_MAX_W, THUMB_MAX_H, 0.0)
                 } else {
-                    (110.0, 142.0)
+                    (130.0, THUMB_MAX_H)
                 };
                 let mut frame = el()
                     .size(dw, dh)
