@@ -304,6 +304,19 @@ impl State {
         tx.instant();
     }
 
+    fn sync_audio_gain(&self) {
+        let gain = self.player.gain();
+        if gain == 0. {
+            // Mute the OS audio sink immediately (not only software volume) so
+            // pre-buffered audio never bursts out when resuming from pause.
+            self.command("set mute yes");
+            self.command("set volume 0");
+        } else {
+            self.command(&format!("set volume {}", 100. * gain));
+            self.command("set mute no");
+        }
+    }
+
     fn adjust_volume(&mut self, level: Option<f32>) {
         if let Some(v) = level {
             self.player.volume = v.clamp(0., 1.);
@@ -315,7 +328,7 @@ impl State {
             self.player.muted = !self.player.muted;
         }
 
-        self.command(&format!("set volume {}", 100. * self.player.gain()));
+        self.sync_audio_gain();
     }
     pub(super) fn viewer_key(&mut self, key: &Key, tx: &mut Tx) -> bool {
         let Some(d) = self
@@ -460,6 +473,7 @@ impl State {
                 }
                 "m" | "M" => {
                     self.adjust_volume(None);
+                    tx.instant();
                     Readout::Volume
                 }
                 "," | "." => {
@@ -666,7 +680,10 @@ fn volume_controls(s: &State, d: &Doc, t: &Theme) -> El {
             )
             .size(30., 28.)
             .radius(7.)
-            .on_press(|s: &mut State| s.adjust_volume(None))
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.adjust_volume(None);
+                tx.instant();
+            })
             .child(t.icon(
                 if gain == 0. { &ic.volume_x } else { &ic.volume },
                 18.,
@@ -685,7 +702,10 @@ fn volume_controls(s: &State, d: &Doc, t: &Theme) -> El {
             .label("Playback volume")
             .role("slider")
             .range_value((gain * 100.) as f64, 0., 100.)
-            .on_set_value(|s: &mut State, v, _| s.adjust_volume(Some(v as f32 / 100.)))
+            .on_set_value(|s: &mut State, v, tx| {
+                s.adjust_volume(Some(v as f32 / 100.));
+                tx.instant();
+            })
             .help(format!("{:.0}%", gain * 100.))
             .help_delay(0.25)
             .on_drag(|s: &mut State, drag: &mut Drag, tx| {
@@ -697,7 +717,7 @@ fn volume_controls(s: &State, d: &Doc, t: &Theme) -> El {
                 if drag.cancelled() {
                     s.player.muted = drag.data_xy[0] != 0.;
                     s.player.volume = drag.data;
-                    s.command(&format!("set volume {}", 100. * s.player.gain()));
+                    s.sync_audio_gain();
                 } else {
                     s.adjust_volume(Some(seek_fraction(drag.x, drag.w, RAIL_INSET)));
                 }

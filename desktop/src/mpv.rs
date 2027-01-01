@@ -125,6 +125,7 @@ struct Start {
     time: f64,
     rate: f32,
     volume: f32,
+    muted: bool,
     repeat: bool,
     tracks: [String; 2],
     external_sub: Option<PathBuf>,
@@ -219,6 +220,7 @@ impl Client {
             }
         }
         option("volume", &(100. * start.volume).to_string())?;
+        option("mute", if start.muted { "yes" } else { "no" })?;
         option("speed", &start.rate.to_string())?;
         if start.time > 0. {
             option("start", &start.time.to_string())?;
@@ -520,6 +522,7 @@ pub fn start(s: &mut State, autoplay: bool) {
         rate: d.playback_rate,
         repeat: d.data.loop_play,
         volume: s.player.gain(),
+        muted: s.player.gain() == 0.,
         tracks: d.tracks.clone(),
         external_sub: d.external_sub.clone(),
     };
@@ -900,6 +903,7 @@ fn silent_start(path: PathBuf, video: bool) -> Start {
         time: 0.,
         rate: 1.,
         volume: 0.,
+        muted: true,
         repeat: false,
         tracks: Default::default(),
         external_sub: None,
@@ -929,6 +933,41 @@ mod tests {
     use super::*;
     fn sample(name: &str, video: bool) -> Start {
         silent_start(engine::resolve_sample(name).unwrap(), video)
+    }
+
+    #[test]
+    fn mute_while_paused_sets_native_mpv_mute_before_resume() {
+        let mut start = sample("ridge-clip.mp4", true);
+        start.volume = 0.8;
+        start.muted = false;
+        let client = Client::new(&start).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            client.events().unwrap();
+            if client.frame(320, 180).is_some() {
+                break;
+            }
+            thread::park_timeout(Duration::from_millis(10));
+        }
+        assert_eq!(client.get("pause"), "yes");
+        assert_eq!(client.get("mute"), "no");
+
+        // Mirror sync_audio_gain() followed by resume while paused.
+        client.command("set mute yes");
+        client.command("set volume 0");
+        client.command("set pause no");
+
+        let sync_deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < sync_deadline {
+            client.events().unwrap();
+            if client.get("pause") == "no" {
+                break;
+            }
+            thread::park_timeout(Duration::from_millis(10));
+        }
+        assert_eq!(client.get("pause"), "no");
+        assert_eq!(client.get("mute"), "yes");
+        assert_eq!(client.get("volume").parse::<f32>().unwrap_or(-1.), 0.);
     }
 
     #[test]
