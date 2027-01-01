@@ -4,8 +4,8 @@ version = "0.1.4"
 edition = "2024"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "8b1db34ee43094988d03a20e34f57d1d111fa3d0", features = ["native-file-dialog"] }
-rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "8b1db34ee43094988d03a20e34f57d1d111fa3d0", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "d8ab05e70be64bb069c77ec28c38dbbcb8ad25b1", features = ["native-file-dialog"] }
+rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "d8ab05e70be64bb069c77ec28c38dbbcb8ad25b1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg","png","webp","bmp","ico","tiff","pnm","tga","qoi","ff","hdr"] }
 tempfile = "3"
 lopdf = { version = "0.38", default-features = false }
