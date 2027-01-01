@@ -38,7 +38,7 @@ pub fn init() -> Result<()> {
 }
 
 fn unpack(exe: fs::File, root: &Path, digest: &str) -> Result<PathBuf> {
-    let mut zip = zip::ZipArchive::new(BufReader::new(exe))?;
+    let zip = zip::ZipArchive::new(BufReader::new(exe))?;
     let dir = root.join(digest);
     fs::DirBuilder::new()
         .recursive(true)
@@ -49,22 +49,22 @@ fn unpack(exe: fs::File, root: &Path, digest: &str) -> Result<PathBuf> {
     }
     // Crash recovery and concurrent launches: only publish complete files, and
     // never truncate a shared library another process might already have mapped.
+    // A compact index in the ZIP comment avoids seeking to each file's header.
+    let index: Vec<(u64, bool)> = serde_json::from_slice(zip.comment())?;
+    if index.len() != zip.len() || index.is_empty() {
+        return Err("Incomplete runtime index".into());
+    }
     let mut missing = Vec::new();
-    for i in 0..zip.len() {
-        let entry = zip.by_index_raw(i)?;
-        let name = entry.name();
-        if !entry.is_file() || name.is_empty() || name.contains('/') || matches!(name, "." | "..") {
+    for (i, (name, (size, executable))) in zip.file_names().zip(index).enumerate() {
+        if name.is_empty() || name.contains('/') || matches!(name, "." | "..") {
             return Err("Unexpected runtime archive entry".into());
         }
         let path = dir.join(name);
-        let mode = if entry.unix_mode().unwrap_or(0) & 0o111 != 0 {
-            0o700
-        } else {
-            0o600
-        };
-        if !path.symlink_metadata().is_ok_and(|m| {
-            m.is_file() && m.len() == entry.size() && m.permissions().mode() & 0o777 == mode
-        }) {
+        let mode = if executable { 0o700 } else { 0o600 };
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == size && m.permissions().mode() & 0o777 == mode)
+        {
             missing.push((i, path, mode));
         }
     }
@@ -128,6 +128,7 @@ mod tests {
         let exe = tmp.path().join("app");
         let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+        writer.set_comment("[[8,true]]");
         writer.start_file("ffmpeg", options).unwrap();
         writer.write_all(b"contents").unwrap();
         let payload = writer.finish().unwrap().into_inner();

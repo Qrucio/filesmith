@@ -177,6 +177,14 @@ fn should_auto_check(persisted: &Persisted, now: u64) -> bool {
         || now.saturating_sub(persisted.last_check) >= CHECK_INTERVAL_SECS
 }
 
+fn next_check_delay(persisted: &Persisted, now: u64) -> u64 {
+    if should_auto_check(persisted, now) {
+        STARTUP_DELAY.as_secs()
+    } else {
+        (CHECK_INTERVAL_SECS - (now - persisted.last_check)).max(STARTUP_DELAY.as_secs())
+    }
+}
+
 fn auto_checks_enabled() -> bool {
     if rune::is_headless() {
         return false;
@@ -537,22 +545,23 @@ pub fn schedule_startup(s: &mut State, tx: &mut Tx) {
         return;
     }
     s.updater.auto_started = true;
-    let should = state_path()
-        .map(|p| should_auto_check(&load_persisted(&p), now_unix()))
-        .unwrap_or(true);
-    if !should {
-        return;
-    }
-    let when = tx.clock() + STARTUP_DELAY.as_secs_f64();
+    let persisted = state_path().map(|p| load_persisted(&p)).unwrap_or_default();
+    schedule(s, tx, next_check_delay(&persisted, now_unix()));
+}
+
+fn schedule(s: &mut State, tx: &mut Tx, delay: u64) {
+    let when = tx.clock() + delay as f64;
     s.updater.scheduled_at = Some(when);
     tx.wake_at_key(AUTO_CHECK_WAKE, when);
 }
 
-pub fn poll(s: &mut State, now: f64, _tx: &mut Tx) -> bool {
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.updater.scheduled_at.is_some_and(|when| now >= when) {
-        s.updater.scheduled_at = None;
-        start_check(s, false);
-        return true;
+        schedule(s, tx, CHECK_INTERVAL_SECS);
+        if matches!(s.updater.phase, Phase::Idle) && s.updater.installed.is_none() {
+            start_check(s, false);
+            return true;
+        }
     }
     false
 }
@@ -571,7 +580,6 @@ pub fn start_check(s: &mut State, manual: bool) {
         return;
     };
     s.updater.checking = true;
-    s.updater.scheduled_at = None;
     if manual {
         s.updater.phase = Phase::Checking;
     }
@@ -595,6 +603,9 @@ pub fn start_check(s: &mut State, manual: bool) {
             let can_install = can_replace_exe();
             handle.update(move |s: &mut State, tx: &mut Tx| {
                 s.updater.checking = false;
+                if s.updater.auto_started {
+                    schedule(s, tx, CHECK_INTERVAL_SECS);
+                }
                 match result {
                     Ok(Some(release)) => {
                         if !manual && skipped == release.version {
@@ -709,6 +720,9 @@ pub fn start_install(s: &mut State, release: Release) {
                     Ok(()) => {
                         s.updater.installed = Some((version.clone(), exe));
                         s.updater.phase = Phase::Ready { version };
+                        // The user chose Update & restart. Keep the manual Restart
+                        // action available if they cancel the unsaved-work prompt.
+                        restart(s, tx);
                     }
                     Err(message) => {
                         let can_install = can_replace_exe() && thread_release.asset.is_some();
@@ -765,21 +779,114 @@ fn restart(_: &mut State, tx: &mut Tx) {
     tx.request_relaunch_with_reason(rune::QuitReason::Update);
 }
 
-pub fn dismiss(s: &mut State, skip_version: Option<String>, tx: &mut Tx) {
-    if let Some(ver) = skip_version
-        && let Some(path) = state_path()
-    {
-        let mut data = load_persisted(&path);
-        data.skipped_version = Some(ver);
-        save_persisted(&path, &data);
-    }
+fn dismiss(s: &mut State, tx: &mut Tx) {
+    // Later snoozes this prompt, without opting out of the release.
     s.updater.phase = Phase::Idle;
     tx.animated();
 }
 
+fn offer(s: &State, t: &Theme, release: &Release, can_install: bool, w: f32, bottom: f32) -> El {
+    let version = &release.version;
+    let details = match &release.asset {
+        Some(asset) => format!("v{version}  ·  {:.0} MB", asset.size as f64 / 1_000_000.),
+        None => format!("v{version}"),
+    };
+    let url = release.notes_url.clone();
+    let update = release.clone();
+    let action = if can_install {
+        "Update & restart"
+    } else {
+        "Get update"
+    };
+    let width = 392_f32.min(w - 32.);
+    ui::floating(row())
+        .key("update-banner")
+        .absolute(w - width - 16., bottom - 62.)
+        .size(width, 62.)
+        .pl(14.)
+        .pr(10.)
+        .gap(9.)
+        .center_y()
+        .radius(12.)
+        .fill(t.stage)
+        .border(1., t.edge)
+        .shadow(6., 20., t.paper_shadow)
+        .child(t.icon(&s.icons.rotate_cw, 17., t.accent))
+        .child(
+            col()
+                .key("update-notes")
+                .role("button")
+                .label(format!("Release notes for FileSmith v{version}"))
+                .help("View release notes")
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .grow(1.)
+                .gap(3.)
+                .child(t.label("Update available", 13., 600., t.ink))
+                .child(t.label(details, 12., 400., t.muted).truncate_middle())
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Err(err) = tx.open_url(&url) {
+                        s.message = format!("Could not open link: {err}");
+                    }
+                }),
+        )
+        .child(
+            row()
+                .key("update-later")
+                .role("button")
+                .label("Remind me later")
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .px(8.)
+                .h(30.)
+                .center()
+                .radius(7.)
+                .hover(t.hover)
+                .child(t.label("Later", 12.5, 500., t.muted))
+                .on_press(dismiss),
+        )
+        .child(
+            row()
+                .key("update-install")
+                .role("button")
+                .label(action)
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .px(11.)
+                .h(32.)
+                .center()
+                .radius(7.)
+                .fill(t.action_bg)
+                .hover(t.action_hover)
+                .child(t.label(action, 12.5, 600., t.action_ink))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if can_install {
+                        start_install(s, update.clone());
+                    } else if let Err(err) = tx.open_url(&update.notes_url) {
+                        s.message = format!("Could not open link: {err}");
+                    }
+                }),
+        )
+}
+
 pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
-    if matches!(s.updater.phase, Phase::Idle) {
+    if matches!(s.updater.phase, Phase::Idle) || s.pending_close.is_some() {
         return None;
+    }
+    let bottom = h - if s
+        .doc()
+        .is_some_and(|d| d.kind() == Kind::Video && d.error.is_none())
+    {
+        132.
+    } else {
+        16.
+    };
+    if let Phase::Available {
+        release,
+        can_install,
+    } = &s.updater.phase
+    {
+        return Some(offer(s, t, release, *can_install, w, bottom));
     }
     let max_w = (w - 32.).clamp(240., 460.);
     let mut card = ui::floating(row())
@@ -796,95 +903,12 @@ pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
         .shadow(6., 20., t.paper_shadow);
 
     match &s.updater.phase {
-        Phase::Idle => return None,
+        Phase::Idle | Phase::Available { .. } => return None,
         Phase::Checking => {
             card = card
                 .pr(12.)
                 .child(t.icon(&s.icons.history, 14., t.soft))
                 .child(t.label("Checking for updates…", 13., 500., t.muted));
-        }
-        Phase::Available {
-            release,
-            can_install,
-        } => {
-            let rel_for_install = release.clone();
-            let url = release.notes_url.clone();
-            let ver_skip = release.version.clone();
-            card = card
-                .child(el().size(7., 7.).radius(4.).fill(t.accent))
-                .child(
-                    t.label(format!("v{} available", release.version), 13., 500., t.ink)
-                        .truncate_middle(),
-                );
-            if *can_install {
-                card = card.child(
-                    row()
-                        .key("update-install")
-                        .role("button")
-                        .label(format!("Update to v{}", release.version))
-                        .focusable(true)
-                        .cursor(Cursor::Pointer)
-                        .px(10.)
-                        .h(28.)
-                        .center()
-                        .radius(6.)
-                        .fill(t.action_bg)
-                        .hover(t.action_hover)
-                        .child(t.label("Update", 12.5, 600., t.action_ink))
-                        .on_press(move |s: &mut State| {
-                            start_install(s, rel_for_install.clone());
-                        }),
-                );
-            } else {
-                let open_url = url.clone();
-                card = card.child(
-                    row()
-                        .key("update-download")
-                        .role("button")
-                        .label("Open release page")
-                        .focusable(true)
-                        .cursor(Cursor::Pointer)
-                        .px(10.)
-                        .h(28.)
-                        .center()
-                        .radius(6.)
-                        .fill(t.action_bg)
-                        .hover(t.action_hover)
-                        .child(t.label("Get update", 12.5, 600., t.action_ink))
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            if let Err(err) = tx.open_url(&open_url) {
-                                s.message = format!("Could not open link: {err}");
-                            }
-                        }),
-                );
-            }
-            card = card
-                .child(
-                    row()
-                        .key("update-notes")
-                        .role("button")
-                        .label("Release notes")
-                        .focusable(true)
-                        .cursor(Cursor::Pointer)
-                        .px(7.)
-                        .h(28.)
-                        .center()
-                        .radius(6.)
-                        .hover(t.hover)
-                        .child(t.label("Notes", 12.5, 500., t.muted))
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            if let Err(err) = tx.open_url(&url) {
-                                s.message = format!("Could not open link: {err}");
-                            }
-                        }),
-                )
-                .child(
-                    t.icon_btn("update-dismiss", "Skip this version", &s.icons.x, false)
-                        .size(26., 26.)
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            dismiss(s, Some(ver_skip.clone()), tx);
-                        }),
-                );
         }
         Phase::Downloading { version, percent } => {
             let pct = percent.unwrap_or(0);
@@ -928,7 +952,7 @@ pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
                 .child(
                     t.icon_btn("update-later", "Restart later", &s.icons.x, false)
                         .size(26., 26.)
-                        .on_press(|s: &mut State, tx: &mut Tx| dismiss(s, None, tx)),
+                        .on_press(dismiss),
                 );
         }
         Phase::Error {
@@ -961,22 +985,15 @@ pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
             card = card.child(
                 t.icon_btn("update-error-dismiss", "Dismiss", &s.icons.x, false)
                     .size(26., 26.)
-                    .on_press(|s: &mut State, tx: &mut Tx| dismiss(s, None, tx)),
+                    .on_press(dismiss),
             );
         }
     }
 
     // Anchor bottom-right so it never collides with bottom-left notices/toasts.
     let est_w = (match &s.updater.phase {
-        Phase::Idle => 0.0_f32,
+        Phase::Idle | Phase::Available { .. } => 0.0_f32,
         Phase::Checking => 196.,
-        Phase::Available { can_install, .. } => {
-            if *can_install {
-                294.
-            } else {
-                318.
-            }
-        }
         Phase::Downloading { .. } => 274.,
         Phase::Installing { .. } => 168.,
         Phase::Ready { .. } => 232.,
@@ -989,7 +1006,7 @@ pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
         }
     })
     .min(max_w);
-    Some(card.absolute((w - est_w - 16.).max(16.), h - 54.))
+    Some(card.absolute((w - est_w - 16.).max(16.), bottom - 40.))
 }
 
 #[cfg(test)]
@@ -1120,6 +1137,30 @@ mod tests {
             let mode = fs::metadata(&target_path).unwrap().permissions().mode();
             assert_eq!(mode & 0o111, 0o111);
         }
+    }
+
+    #[test]
+    fn later_keeps_the_next_check_and_does_not_skip_the_release() {
+        let mut s = State::empty();
+        let mut tx = Tx::default();
+        let persisted = Persisted {
+            last_check: 1000,
+            ..Default::default()
+        };
+        assert_eq!(next_check_delay(&persisted, 1060), CHECK_INTERVAL_SECS - 60);
+        assert_eq!(next_check_delay(&persisted, 999), STARTUP_DELAY.as_secs());
+        let release = eval_manifest(sample_manifest("0.2.0"), "0.1.1", platform_key())
+            .unwrap()
+            .unwrap();
+        s.updater.phase = Phase::Available {
+            release,
+            can_install: true,
+        };
+        schedule(&mut s, &mut tx, CHECK_INTERVAL_SECS);
+        let next = s.updater.scheduled_at.unwrap();
+        dismiss(&mut s, &mut tx);
+        assert_eq!(s.updater.phase, Phase::Idle);
+        assert_eq!(s.updater.scheduled_at, Some(next));
     }
 
     #[test]

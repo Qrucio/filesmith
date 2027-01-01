@@ -44,12 +44,12 @@ FileSmith $tag for Linux x86_64 (glibc 2.39+)
 Extract the ZIP and run sh install-linux.sh in the extracted folder.
 Open FileSmith from the applications menu. You can also run ./filesmith directly.
 
-FileSmith checks for updates on startup at most once every six hours.
-Choose Update and then Restart when a new version is available.
+FileSmith checks for updates every six hours while open.
+Choose Update & restart in the bottom-right notification or select Later.
 Use Check for updates in the Open menu to check manually.
 
-The executable includes the audio, video and PDF runtimes. First launch
-unpacks about 260 MiB into your user cache. No additional packages needed.
+The executable includes the audio, video and PDF runtimes. Installation or
+first launch unpacks about 260 MiB into your user cache. No additional packages needed.
 See THIRD-PARTY.txt for runtime notices and corresponding source links.
 EOF
 (cd "$stage/bundle" && zip -qr "$stage/$asset" .)
@@ -79,7 +79,7 @@ manifest = {
 Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 PY
   unzip -q "$asset" -d "$stage/check"
-  XDG_DATA_HOME="$stage/data" sh "$stage/check/install-linux.sh"
+  XDG_CACHE_HOME="$stage/cache" XDG_DATA_HOME="$stage/data" sh "$stage/check/install-linux.sh"
   test "$("$stage/data/filesmith/filesmith" --version)" = "filesmith $version"
 )
 scripts/check-linux-runtime.sh "$stage/data/filesmith/filesmith" "$stage/root"

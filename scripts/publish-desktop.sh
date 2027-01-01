@@ -19,9 +19,9 @@ gh release create "$tag" "$asset" latest.json SHA256SUMS.txt --verify-tag \
 
 Extract the ZIP, open a terminal in the extracted folder and run \`sh install-linux.sh\`. Open FileSmith from the applications menu. You can also run \`./filesmith\` directly.
 
-FileSmith checks for updates automatically on startup, at most once every six hours. Choose **Update** and then **Restart** to install a new version. You can also choose **Check for updates…** in the Open menu.
+Already using v0.1.1? Choose **Update** and then **Restart**. Future updates appear at the bottom right with **Update & restart** and **Later**. FileSmith checks automatically every six hours while open. You can also choose **Check for updates…** in the Open menu.
 
-**Audio, video and PDF support is included.** FileSmith unpacks its libraries and tools into your user cache on first launch (about 260 MiB). No separate mpv, FFmpeg, OpenH264, Poppler or OpenSSL installation is needed.
+**Audio, video and PDF support is included.** FileSmith unpacks its libraries and tools into your user cache during installation or first launch (about 260 MiB). No separate mpv, FFmpeg, OpenH264, Poppler or OpenSSL installation is needed.
 
 Requires a 64-bit Intel or AMD Linux desktop with glibc 2.39 or newer. Runtime notices and corresponding source links are in THIRD-PARTY.txt.
 EOF

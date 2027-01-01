@@ -1972,11 +1972,18 @@ fn main() {
     }
     #[cfg(target_os = "linux")]
     {
-        let check = std::env::args_os().nth(1).is_some_and(|a| a == "--check-runtime");
+        let arg = std::env::args_os().nth(1);
+        let prepare = arg.as_deref() == Some(std::ffi::OsStr::new("--prepare-runtime"));
         if let Err(err) = runtime::init() {
             eprintln!("Failed to prepare FileSmith runtime: {err}");
+            if prepare {
+                std::process::exit(1);
+            }
         }
-        if check {
+        if prepare {
+            return;
+        }
+        if arg.is_some_and(|a| a == "--check-runtime") {
             if let Err(err) = runtime::check() {
                 eprintln!("Runtime check failed: {err}");
                 std::process::exit(1);

@@ -24,7 +24,7 @@
   ```sh
   cargo test --release --locked --manifest-path desktop/Cargo.toml updater::tests::public_release_round_trip -- --ignored
   ```
-- **Updater behavior**. FileSmith checks on startup at most once every six hours. Manual checks use the home version label or Open menu. Update replaces the executable. Restart asks for consent to close unsaved documents and launches the saved install path on Linux. Set `FILESMITH_NO_UPDATE_CHECK=1` to disable automatic checks.
+- **Updater behavior**. FileSmith checks on startup and every six hours while open, respecting the previous check time. Manual checks use the home version label or Open menu. Update & restart replaces the executable, asks for consent to close unsaved documents and launches the saved install path on Linux. Set `FILESMITH_NO_UPDATE_CHECK=1` to disable automatic checks.
 - **Installing locally from a release:** Download `https://github.com/Qrucio/filesmith/releases/latest/download/filesmith-vX.Y.Z-linux-x86_64.zip` (or extract the built bundle), run `sh install-linux.sh` to install to `${XDG_DATA_HOME:-$HOME/.local/share}/filesmith/filesmith`, and verify with `"${XDG_DATA_HOME:-$HOME/.local/share}/filesmith/filesmith" --version`.
 - **Links to give the user:**
   - Always-latest page: `https://github.com/Qrucio/filesmith/releases/latest`

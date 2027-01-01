@@ -30,6 +30,10 @@ fi
 
 install -d "$app/samples" "$data/applications" "$data/icons/hicolor/scalable/apps" "$data/icons/hicolor/256x256/apps"
 install -m 755 "$bin" "$app/filesmith.new"
+# Warm the runtime cache during installation, before replacing a working app.
+if [ -f THIRD-PARTY.txt ]; then
+    "$app/filesmith.new" --prepare-runtime
+fi
 mv -f "$app/filesmith.new" "$app/filesmith"
 install -m 644 "$samples"/* "$app/samples/"
 install -m 644 "$ofl" MEDIA-LICENSES.txt "$app/"
