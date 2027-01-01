@@ -56,6 +56,7 @@ Icon=$id
 Terminal=false
 Categories=Office;Viewer;
 Keywords=PDF;image;video;audio;text;reader;player;
+StartupNotify=true
 StartupWMClass=$id
 ENTRY
 if command -v desktop-file-validate >/dev/null; then desktop-file-validate "$entry"; fi

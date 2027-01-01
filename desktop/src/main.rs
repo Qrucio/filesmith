@@ -584,6 +584,16 @@ impl State {
         }
     }
 
+    fn handle_launch(&mut self, paths: &[PathBuf], tx: &mut Tx) {
+        // Rune leaves activation to the launch handler. open() restores a
+        // minimized window and uses the launcher's forwarded token on Linux.
+        if let Some(handle) = &self.handle {
+            handle.open();
+        }
+        self.open_external(paths);
+        self.reveal(tx);
+    }
+
     fn open_external(&mut self, paths: &[PathBuf]) {
         if paths.is_empty() {
             return;
@@ -2093,13 +2103,9 @@ fn main() {
         .on_quit(session::shutdown)
         .on_open_args(|s, launch, tx| {
             let (paths, _) = launch_files(launch.args.into_iter(), &launch.cwd.unwrap_or_default());
-            s.open_external(&paths);
-            s.reveal(tx);
+            s.handle_launch(&paths, tx);
         })
-        .on_open_files(|s, files, tx| {
-            s.open_external(files);
-            s.reveal(tx);
-        })
+        .on_open_files(State::handle_launch)
         .run();
 }
 #[cfg(test)]
