@@ -64,10 +64,9 @@ with zipfile.ZipFile("runtime.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=6) 
         info = zipfile.ZipInfo(name)
         info.external_attr = (runtime / name).stat().st_mode << 16
         archive.writestr(info, (runtime / name).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
-    # Keep lengths and execute bits together at the end of the executable so
-    # repeat launches need no random reads across the 100 MiB compressed data.
-    archive.comment = json.dumps([
-        (item.file_size, bool(item.external_attr >> 16 & 0o111))
+    # Compile the index into the executable so warm launches skip ZIP parsing.
+    Path("runtime-index.json").write_text(json.dumps([
+        (item.filename, item.file_size, bool(item.external_attr >> 16 & 0o111))
         for item in archive.infolist()
-    ]).encode()
+    ]))
 print(f"Bundled {len(packed)} executables and libraries, {Path('runtime.zip').stat().st_size:,} compressed bytes")

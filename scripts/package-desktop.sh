@@ -19,7 +19,8 @@ cargo test --release --locked --manifest-path desktop/Cargo.toml
 scripts/linux-runtime.sh "$stage"
 python3 scripts/linux-runtime.py "$stage"
 runtime_sha=$(sha256sum "$stage/runtime.zip" | cut -d' ' -f1)
-FILESMITH_RUNTIME_SHA256="$runtime_sha" cargo rustc --release --locked \
+FILESMITH_RUNTIME_SHA256="$runtime_sha" FILESMITH_RUNTIME_INDEX="$(cat "$stage/runtime-index.json")" \
+  cargo rustc --release --locked \
   --manifest-path desktop/Cargo.toml --bin filesmith -- -L "native=$stage/link"
 install -s -m 755 "${CARGO_TARGET_DIR:-desktop/target}/release/filesmith" "$stage/bundle/filesmith"
 cat "$stage/runtime.zip" >> "$stage/bundle/filesmith"

@@ -28,7 +28,8 @@ pub fn init() -> Result<()> {
         .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".cache")))
         .ok_or("No cache directory available")?
         .join("filesmith/runtime");
-    let dir = unpack(fs::File::open("/proc/self/exe")?, &root, digest)?;
+    let index = option_env!("FILESMITH_RUNTIME_INDEX").ok_or("Missing runtime index")?;
+    let dir = unpack(Path::new("/proc/self/exe"), &root, digest, index)?;
     if env::var_os("FONTCONFIG_FILE").is_none() && !Path::new("/etc/fonts/fonts.conf").exists() {
         // SAFETY: main calls init before Rune and before any threads are started.
         unsafe { env::set_var("FONTCONFIG_FILE", dir.join("fonts.conf")) };
@@ -37,8 +38,7 @@ pub fn init() -> Result<()> {
     Ok(())
 }
 
-fn unpack(exe: fs::File, root: &Path, digest: &str) -> Result<PathBuf> {
-    let zip = zip::ZipArchive::new(BufReader::new(exe))?;
+fn unpack(exe: &Path, root: &Path, digest: &str, index: &str) -> Result<PathBuf> {
     let dir = root.join(digest);
     fs::DirBuilder::new()
         .recursive(true)
@@ -49,13 +49,12 @@ fn unpack(exe: fs::File, root: &Path, digest: &str) -> Result<PathBuf> {
     }
     // Crash recovery and concurrent launches: only publish complete files, and
     // never truncate a shared library another process might already have mapped.
-    // A compact index in the ZIP comment avoids seeking to each file's header.
-    let index: Vec<(u64, bool)> = serde_json::from_slice(zip.comment())?;
-    if index.len() != zip.len() || index.is_empty() {
+    let index: Vec<(&str, u64, bool)> = serde_json::from_str(index)?;
+    if index.is_empty() {
         return Err("Incomplete runtime index".into());
     }
     let mut missing = Vec::new();
-    for (i, (name, (size, executable))) in zip.file_names().zip(index).enumerate() {
+    for (name, size, executable) in index {
         if name.is_empty() || name.contains('/') || matches!(name, "." | "..") {
             return Err("Unexpected runtime archive entry".into());
         }
@@ -65,10 +64,11 @@ fn unpack(exe: fs::File, root: &Path, digest: &str) -> Result<PathBuf> {
             .symlink_metadata()
             .is_ok_and(|m| m.is_file() && m.len() == size && m.permissions().mode() & 0o777 == mode)
         {
-            missing.push((i, path, mode));
+            missing.push((name, path, mode));
         }
     }
     if !missing.is_empty() {
+        let zip = zip::ZipArchive::new(BufReader::new(fs::File::open(exe)?))?;
         let offset = zip.offset();
         let mut reader = zip.into_inner();
         reader.seek(SeekFrom::Start(offset))?;
@@ -78,8 +78,8 @@ fn unpack(exe: fs::File, root: &Path, digest: &str) -> Result<PathBuf> {
             return Err("Damaged FileSmith runtime archive".into());
         }
         let mut zip = zip::ZipArchive::new(reader)?;
-        for (index, path, mode) in missing {
-            let mut entry = zip.by_index(index)?;
+        for (name, path, mode) in missing {
+            let mut entry = zip.by_name(name)?;
             let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
             if io::copy(&mut entry, &mut tmp)? != entry.size() {
                 return Err("Incomplete runtime file".into());
@@ -128,17 +128,19 @@ mod tests {
         let exe = tmp.path().join("app");
         let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
-        writer.set_comment("[[8,true]]");
         writer.start_file("ffmpeg", options).unwrap();
         writer.write_all(b"contents").unwrap();
         let payload = writer.finish().unwrap().into_inner();
         let hash = format!("{:x}", Sha256::digest(&payload));
         fs::write(&exe, [b"ELF prefix".as_slice(), &payload].concat()).unwrap();
-        let load = |id| unpack(fs::File::open(&exe).unwrap(), tmp.path(), id);
+        let index = r#"[["ffmpeg",8,true]]"#;
+        let load = |id| unpack(&exe, tmp.path(), id, index);
         assert!(load("incorrect").is_err());
         let tool = load(&hash).unwrap().join("ffmpeg");
         fs::write(&tool, b"short").unwrap();
         load(&hash).unwrap();
+        // A complete cache must work without reading the archive at all.
+        unpack(Path::new("/not-a-file"), tmp.path(), &hash, index).unwrap();
         assert_eq!(fs::read(&tool).unwrap(), b"contents");
         assert_eq!(tool.metadata().unwrap().permissions().mode() & 0o777, 0o700);
     }
