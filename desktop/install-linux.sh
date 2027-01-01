@@ -29,12 +29,15 @@ else
 fi
 
 install -d "$app/samples" "$data/applications" "$data/icons/hicolor/scalable/apps" "$data/icons/hicolor/256x256/apps"
-install -m 755 "$bin" "$app/filesmith.new"
+staged=$(mktemp "$app/.filesmith-install-XXXXXXXXXXXX")
+trap 'rm -f "$staged"' EXIT
+trap 'exit 1' HUP INT TERM
+install -m 755 "$bin" "$staged"
 # Warm the runtime cache during installation, before replacing a working app.
 if [ -f THIRD-PARTY.txt ]; then
-    "$app/filesmith.new" --prepare-runtime
+    "$staged" --prepare-runtime
 fi
-mv -f "$app/filesmith.new" "$app/filesmith"
+mv -f "$staged" "$app/filesmith"
 install -m 644 "$samples"/* "$app/samples/"
 install -m 644 "$ofl" MEDIA-LICENSES.txt "$app/"
 if [ -f THIRD-PARTY.txt ]; then install -m 644 THIRD-PARTY.txt "$app/"; fi

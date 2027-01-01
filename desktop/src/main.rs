@@ -19,6 +19,7 @@ mod poster;
 #[cfg(target_os = "linux")]
 mod runtime;
 mod session;
+mod staging;
 mod syntax;
 mod text_view;
 mod ui;
@@ -2041,6 +2042,10 @@ fn main() {
             handle.update(|s: &mut State, tx| {
                 if s.starting {
                     s.starting = false;
+                    #[cfg(target_os = "linux")]
+                    let _ = std::thread::Builder::new()
+                        .name("update cleanup".into())
+                        .spawn(updater::cleanup);
                     updater::schedule_startup(s, tx);
                     if let Some(d) = s
                         .doc()

@@ -12,7 +12,7 @@ use std::{
     collections::BTreeMap,
     env,
     fs::{self, File},
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     path::{Component, Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -159,11 +159,24 @@ fn save_persisted(path: &Path, data: &Persisted) {
     if fs::create_dir_all(dir).is_err() {
         return;
     }
-    if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(dir)
+    if let Ok(mut tmp) = staging::create(dir)
         && serde_json::to_writer(&mut tmp, data).is_ok()
     {
         let _ = tmp.persist(path);
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn cleanup() {
+    for path in [env::current_exe().ok(), state_path()]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(dir) = path.parent() {
+            staging::cleanup(dir);
+        }
+    }
+    runtime::cleanup();
 }
 
 fn is_dev_binary(exe: &Path) -> bool {
@@ -306,7 +319,7 @@ fn eval_manifest(
 }
 
 fn is_dir_writable(dir: &Path) -> bool {
-    tempfile::NamedTempFile::new_in(dir).is_ok()
+    tempfile::tempfile_in(dir).is_ok()
 }
 
 fn can_replace_exe() -> bool {
@@ -403,12 +416,12 @@ async fn fetch_manifest() -> Result<Manifest, String> {
 }
 
 fn extract_entry_to_temp(
-    archive_path: &Path,
+    mut file: File,
     entry: &str,
     dest_dir: &Path,
 ) -> Result<tempfile::NamedTempFile, String> {
-    let file =
-        File::open(archive_path).map_err(|e| format!("Could not open update archive: {e}"))?;
+    file.rewind()
+        .map_err(|e| format!("Could not rewind update archive: {e}"))?;
     let mut zip =
         zip::ZipArchive::new(file).map_err(|e| format!("Could not read update archive: {e}"))?;
     let mut entry_file = zip
@@ -420,7 +433,7 @@ fn extract_entry_to_temp(
     if entry_file.size() == 0 || entry_file.size() > MAX_BINARY_BYTES {
         return Err("Update binary size is out of bounds".into());
     }
-    let mut tmp = tempfile::NamedTempFile::new_in(dest_dir)
+    let mut tmp = staging::create(dest_dir)
         .map_err(|e| format!("Could not create temp file in install folder: {e}"))?;
     let mut buf = [0u8; 64 * 1024];
     let mut written: u64 = 0;
@@ -485,7 +498,7 @@ async fn download_and_verify(
     asset: &PlatformAsset,
     dest_dir: &Path,
     mut on_progress: impl FnMut(Option<u8>),
-) -> Result<tempfile::NamedTempFile, String> {
+) -> Result<File, String> {
     let url = validate_release_url(&asset.url)?;
     let expected_sha = validate_sha256(&asset.sha256)?;
     let client = build_client(Duration::from_secs(300))?;
@@ -502,7 +515,8 @@ async fn download_and_verify(
     {
         return Err("Download size did not match update manifest".into());
     }
-    let mut archive = tempfile::NamedTempFile::new_in(dest_dir)
+    // An anonymous download is reclaimed by the OS even on a crash.
+    let mut archive = tempfile::tempfile_in(dest_dir)
         .map_err(|e| format!("Could not create download file: {e}"))?;
     let mut hasher = Sha256::new();
     let mut received: u64 = 0;
@@ -534,7 +548,6 @@ async fn download_and_verify(
         return Err("Update checksum mismatch — download discarded".into());
     }
     archive
-        .as_file()
         .sync_all()
         .map_err(|e| format!("Could not flush download: {e}"))?;
     Ok(archive)
@@ -710,8 +723,7 @@ pub fn start_install(s: &mut State, release: Release) {
                     s.updater.phase = Phase::Installing { version: v };
                     tx.animated();
                 });
-                let staged = extract_entry_to_temp(archive.path(), &asset.entry, &dir)?;
-                drop(archive);
+                let staged = extract_entry_to_temp(archive, &asset.entry, &dir)?;
                 replace_executable(staged, &exe)
             });
             handle.update(move |s: &mut State, tx: &mut Tx| {
@@ -1105,7 +1117,7 @@ mod tests {
     #[test]
     fn extracts_and_atomically_replaces_binary() {
         let dir = tempfile::tempdir().unwrap();
-        let archive_path = dir.path().join("update.zip");
+        let mut archive = tempfile::tempfile_in(dir.path()).unwrap();
         let target_path = dir.path().join("filesmith");
         fs::write(&target_path, b"old-binary").unwrap();
 
@@ -1119,8 +1131,7 @@ mod tests {
         let payload: &[u8] = b"new-binary-contents";
 
         {
-            let file = File::create(&archive_path).unwrap();
-            let mut writer = zip::ZipWriter::new(file);
+            let mut writer = zip::ZipWriter::new(&mut archive);
             writer
                 .start_file("filesmith", zip::write::SimpleFileOptions::default())
                 .unwrap();
@@ -1128,7 +1139,7 @@ mod tests {
             writer.finish().unwrap();
         }
 
-        let staged = extract_entry_to_temp(&archive_path, "filesmith", dir.path()).unwrap();
+        let staged = extract_entry_to_temp(archive, "filesmith", dir.path()).unwrap();
         replace_executable(staged, &target_path).unwrap();
         assert_eq!(fs::read(&target_path).unwrap(), payload);
         #[cfg(unix)]
@@ -1195,7 +1206,7 @@ mod tests {
         let archive = rt
             .block_on(download_and_verify(&asset, dir.path(), |_| {}))
             .unwrap();
-        let staged = extract_entry_to_temp(archive.path(), &asset.entry, dir.path()).unwrap();
+        let staged = extract_entry_to_temp(archive, &asset.entry, dir.path()).unwrap();
         let target = dir.path().join("filesmith");
         fs::write(&target, b"previous version").unwrap();
         replace_executable(staged, &target).unwrap();

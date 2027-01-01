@@ -1,21 +1,114 @@
 //! Linux releases carry a ZIP after the ELF so even binary-only OTA clients
 //! receive every library and helper. Development builds use system packages.
-use crate::engine::Result;
+use crate::{engine::Result, staging};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
-    io::{self, BufReader, Seek, SeekFrom},
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    io::{self, BufReader, Seek, SeekFrom, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::OnceLock,
 };
 
-static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+struct Cache {
+    path: PathBuf,
+    // Hold a shared lock until exit, including while libraries are loaded lazily.
+    _lease: fs::File,
+}
+
+static DIRECTORY: OnceLock<Cache> = OnceLock::new();
+const INDEX: &str = ".filesmith-index.json";
+// The first public bundled release predates cache indexes and locks.
+const V013_EXE_BYTES: u64 = 191_428_833;
+const V013: &str = "d11470aa382bdef718bb68474acccc0dc3b55b510c0fdaa6e2bae4cc2bf01288";
+
+fn open_dir(path: &Path) -> io::Result<fs::File> {
+    fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+}
+
+pub fn cleanup() {
+    if let Some(cache) = DIRECTORY.get() {
+        staging::cleanup(&cache.path);
+        prune(&cache.path);
+    }
+}
+
+fn prune(current: &Path) {
+    let Some(root) = current.parent() else { return };
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(hash) = name.to_str() else { continue };
+        if path == current
+            || hash.len() != 64
+            || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            continue;
+        }
+        let Ok(lease) = open_dir(&path) else { continue };
+        if lease.try_lock().is_err() || !staging::same_file(&lease, &path) {
+            continue;
+        }
+        // Never recursively delete a cache. Remove only files from its own
+        // inventory, leaving unexpected entries and symlinks untouched.
+        let _ = remove_obsolete(&path, hash);
+    }
+}
+
+fn remove_obsolete(dir: &Path, hash: &str) -> Result<()> {
+    let marker = dir.join(INDEX);
+    let inventory = if hash == V013 {
+        // v0.1.3 took no lease. Defer if any running executable matches
+        // that published binary's size, even if it was renamed or replaced.
+        if fs::read_dir("/proc")?.flatten().any(|entry| {
+            entry
+                .file_name()
+                .as_encoded_bytes()
+                .iter()
+                .all(u8::is_ascii_digit)
+                && fs::metadata(entry.path().join("exe")).is_ok_and(|m| m.len() == V013_EXE_BYTES)
+        }) {
+            return Ok(());
+        }
+        include_str!("../runtime-v0.1.3.json").to_owned()
+    } else {
+        let meta = marker.symlink_metadata()?;
+        if !meta.is_file() || meta.len() > 1024 * 1024 {
+            return Ok(());
+        }
+        fs::read_to_string(&marker)?
+    };
+    let files: Vec<(&str, u64, bool)> = serde_json::from_str(&inventory)?;
+    staging::cleanup(dir);
+    for (name, size, _) in files {
+        if name.is_empty() || name.contains('/') || matches!(name, "." | "..") {
+            continue;
+        }
+        let file = dir.join(name);
+        if file
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == size)
+        {
+            fs::remove_file(file)?;
+        }
+    }
+    if marker.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        fs::remove_file(marker)?;
+    }
+    fs::remove_dir(dir)?;
+    Ok(())
+}
 
 pub fn file(name: &str) -> PathBuf {
     DIRECTORY
         .get()
-        .map_or_else(|| name.into(), |dir| dir.join(name))
+        .map_or_else(|| name.into(), |cache| cache.path.join(name))
 }
 
 pub fn init() -> Result<()> {
@@ -32,20 +125,39 @@ pub fn init() -> Result<()> {
     let dir = unpack(Path::new("/proc/self/exe"), &root, digest, index)?;
     if env::var_os("FONTCONFIG_FILE").is_none() && !Path::new("/etc/fonts/fonts.conf").exists() {
         // SAFETY: main calls init before Rune and before any threads are started.
-        unsafe { env::set_var("FONTCONFIG_FILE", dir.join("fonts.conf")) };
+        unsafe { env::set_var("FONTCONFIG_FILE", dir.path.join("fonts.conf")) };
     }
-    DIRECTORY.set(dir).unwrap();
+    let _ = DIRECTORY.set(dir);
     Ok(())
 }
 
-fn unpack(exe: &Path, root: &Path, digest: &str, index: &str) -> Result<PathBuf> {
+fn unpack(exe: &Path, root: &Path, digest: &str, index: &str) -> Result<Cache> {
     let dir = root.join(digest);
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
-    if !dir.symlink_metadata()?.is_dir() {
-        return Err("Invalid runtime directory".into());
+    let mut attempts = 0;
+    let lease = loop {
+        attempts += 1;
+        if attempts > 3 {
+            return Err("Runtime directory changed during preparation".into());
+        }
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        let lease = match open_dir(&dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        lease.lock_shared()?;
+        // A cleaner might have removed the directory before we got the lock.
+        if staging::same_file(&lease, &dir) {
+            break lease;
+        }
+    };
+    let marker = dir.join(INDEX);
+    if !marker.try_exists()? {
+        let mut tmp = staging::create(&dir)?;
+        tmp.write_all(index.as_bytes())?;
+        tmp.persist(marker)?;
     }
     // Crash recovery and concurrent launches: only publish complete files, and
     // never truncate a shared library another process might already have mapped.
@@ -80,7 +192,7 @@ fn unpack(exe: &Path, root: &Path, digest: &str, index: &str) -> Result<PathBuf>
         let mut zip = zip::ZipArchive::new(reader)?;
         for (name, path, mode) in missing {
             let mut entry = zip.by_name(name)?;
-            let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+            let mut tmp = staging::create(&dir)?;
             if io::copy(&mut entry, &mut tmp)? != entry.size() {
                 return Err("Incomplete runtime file".into());
             }
@@ -89,7 +201,10 @@ fn unpack(exe: &Path, root: &Path, digest: &str, index: &str) -> Result<PathBuf>
             tmp.persist(path)?;
         }
     }
-    Ok(dir)
+    Ok(Cache {
+        path: dir,
+        _lease: lease,
+    })
 }
 
 pub fn check() -> Result<()> {
@@ -112,7 +227,7 @@ pub fn check() -> Result<()> {
     crate::pdf::render(&pdf, (1, 0), 306)?;
     println!(
         "Video, audio, OpenH264, FFmpeg and PDF checks passed in {}",
-        dir.display()
+        dir.path.display()
     );
     Ok(())
 }
@@ -121,6 +236,64 @@ pub fn check() -> Result<()> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn only_prunes_unused_managed_caches() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = |id: &str| {
+            let path = root.path().join(id.repeat(64));
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join(INDEX), r#"[["ffmpeg",4,true]]"#).unwrap();
+            fs::write(path.join("ffmpeg"), b"data").unwrap();
+            path
+        };
+        let current = cache("a");
+        let obsolete = cache("b");
+        let busy = cache("c");
+        let unknown = cache("d");
+        fs::remove_file(unknown.join(INDEX)).unwrap();
+        let locked = open_dir(&busy).unwrap();
+        locked.lock_shared().unwrap();
+        let other = cache("z");
+        let link = root.path().join("e".repeat(64));
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        let mixed = cache("f");
+        fs::write(mixed.join("notes.txt"), "keep").unwrap();
+        let outside = root.path().join("outside");
+        fs::write(&outside, b"keep").unwrap();
+        fs::write(
+            mixed.join(INDEX),
+            r#"[["ffmpeg",4,true],["../outside",4,false],["link",4,false]]"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, mixed.join("link")).unwrap();
+        prune(&current);
+        assert!(!obsolete.exists());
+        assert!(link.is_symlink());
+        for path in [&busy, &current, &unknown, &other] {
+            assert!(path.join("ffmpeg").exists());
+        }
+        assert!(!mixed.join("ffmpeg").exists());
+        assert!(mixed.join("link").is_symlink());
+        assert!(mixed.join("notes.txt").exists());
+        assert!(outside.exists());
+        drop(locked);
+        prune(&current);
+        assert!(!busy.exists());
+    }
+
+    #[test]
+    fn recognizes_the_original_unmarked_release_only_by_its_exact_digest() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join(V013);
+        fs::create_dir(&legacy).unwrap();
+        fs::File::create(legacy.join("ffmpeg"))
+            .unwrap()
+            .set_len(361761)
+            .unwrap();
+        prune(&root.path().join("a".repeat(64)));
+        assert!(!legacy.exists());
+    }
 
     #[test]
     fn appended_runtime_repairs_partial_extraction_and_checks_digest() {
@@ -136,7 +309,7 @@ mod tests {
         let index = r#"[["ffmpeg",8,true]]"#;
         let load = |id| unpack(&exe, tmp.path(), id, index);
         assert!(load("incorrect").is_err());
-        let tool = load(&hash).unwrap().join("ffmpeg");
+        let tool = load(&hash).unwrap().path.join("ffmpeg");
         fs::write(&tool, b"short").unwrap();
         load(&hash).unwrap();
         // A complete cache must work without reading the archive at all.
