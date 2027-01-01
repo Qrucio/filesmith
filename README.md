@@ -6,7 +6,7 @@ Filesmith edits and converts text, images, PDFs, audio and video in your browser
 
 FileSmith desktop is a viewer and text editor. Media compression and conversion are available in the browser app.
 
-Drop files or press **Ctrl+O** to select several at once. The **+** menu in the upper right opens files and streams, creates Markdown notes and reopens the last closed tab. The first file opens immediately. A tab strip appears with the second file. Press **?** or **F1** for shortcuts, **F11** for fullscreen and **Esc** to leave.
+Drop files or press **Ctrl+O** to select several at once. The **+** menu in the upper right opens files and streams, creates Markdown notes and reopens the last closed tab. The tab bar stays visible outside fullscreen, even with one file open. Use the upper-left menu to find files, print, view shortcuts or check for updates. Press **?** or **F1** for shortcuts, **F11** for fullscreen and **Esc** to leave.
 
 - **Find a file** with **Ctrl+K**. Type words from the filename or folder, use **↑ / ↓** to select a result and press **Enter** to open it. The search includes open tabs and up to 12 recently closed files from this session. The welcome screen shows the last four.
 - **Switch tabs** with **Ctrl+Tab** or **Ctrl+Shift+Tab**. **Ctrl+1** through **Ctrl+8** select a tab and **Ctrl+9** jumps to the last. Drag a tab or press **Ctrl+Shift+Page Up / Down** to move it.
@@ -31,7 +31,7 @@ Use `npm run desktop:build` to build in `desktop/target/release` and `cargo test
 
 ### Downloads & Auto-Updates
 
-Grab the latest Linux `x86_64` build from [GitHub Releases](https://github.com/Qrucio/filesmith/releases/latest), extract it, and run `sh install-linux.sh` (or run `./filesmith` directly). The release includes the playback and PDF libraries and tools. Installation or first launch extracts about 260 MiB into the user cache. A Linux desktop with glibc 2.39 or newer is required. FileSmith checks for updates every six hours while open. The bottom-right notification offers **Update & restart** and **Later**. Set `FILESMITH_NO_UPDATE_CHECK=1` to disable automatic background checks.
+Grab the latest Linux `x86_64` build from [GitHub Releases](https://github.com/Qrucio/filesmith/releases/latest), extract it, and run `sh install-linux.sh` (or run `./filesmith` directly). The release includes the playback and PDF libraries and tools. Installation or first launch extracts about 260 MiB into the user cache. A Linux desktop with glibc 2.39 or newer is required. FileSmith checks for updates on startup and every six hours while open, respecting the last check time. If it can replace the executable, it downloads, verifies and installs the update in the background. Choose **Restart to update** when ready, or dismiss the notification and use the new version on your next launch. FileSmith asks before closing unsaved work. Choose **Check for updates** in the upper-left menu to see progress or bring back the restart prompt. Set `FILESMITH_NO_UPDATE_CHECK=1` to disable automatic checks and downloads.
 
 ### Measuring PDF startup
 

@@ -1,8 +1,8 @@
 //! Background OTA updater backed by GitHub Releases.
 //!
 //! Checks `latest.json` over HTTPS, verifies SHA-256 and executable headers,
-//! atomically swaps the binary in place, and requests restart through
-//! `on_quit_request` so unsaved documents are never lost.
+//! atomically swaps the binary in place, and waits for an explicit restart.
+//! Restart goes through `on_quit_request` to protect unsaved documents.
 use super::*;
 use reqwest::redirect;
 use semver::Version;
@@ -71,8 +71,7 @@ pub struct Updater {
     pub phase: Phase,
     scheduled_at: Option<f64>,
     auto_started: bool,
-    checking: bool,
-    installing: bool,
+    background: bool,
     installed: Option<(String, PathBuf)>,
 }
 
@@ -100,6 +99,24 @@ pub enum Phase {
         release: Option<Release>,
         can_install: bool,
     },
+}
+
+impl Updater {
+    fn busy(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Checking | Phase::Downloading { .. } | Phase::Installing { .. }
+        )
+    }
+
+    pub fn banner_visible(&self) -> bool {
+        !matches!(self.phase, Phase::Idle) && !(self.background && self.busy())
+    }
+
+    fn ready(&mut self, version: String, exe: PathBuf) {
+        self.installed = Some((version.clone(), exe));
+        self.phase = Phase::Ready { version };
+    }
 }
 
 pub fn platform_key() -> Option<&'static str> {
@@ -185,7 +202,7 @@ pub fn cleanup() {
 
 fn is_dev_binary(exe: &Path) -> bool {
     let text = exe.to_string_lossy().replace('\\', "/");
-    text.contains("/target/debug/")
+    text.contains("/target/debug/") || text.contains("/target/release/")
 }
 
 fn record_check(data: &mut Persisted, success: bool, now: u64) {
@@ -682,16 +699,19 @@ pub fn start_check(s: &mut State, manual: bool) {
         };
         return;
     }
-    if s.updater.checking || s.updater.installing {
+    if s.updater.busy() {
+        // A manual check can reveal a running task without starting a second one.
+        if manual {
+            s.updater.background = false;
+        }
         return;
     }
     let Some(handle) = s.handle.clone() else {
         return;
     };
-    s.updater.checking = true;
-    if manual {
-        s.updater.phase = Phase::Checking;
-    }
+    s.updater.background = !manual;
+    s.updater.phase = Phase::Checking;
+    let auto_install = s.updater.auto_started;
     let spawned = std::thread::Builder::new()
         .name("update check".into())
         .spawn(move || {
@@ -704,33 +724,37 @@ pub fn start_check(s: &mut State, manual: bool) {
             let path = state_path();
             let mut data = path.as_deref().map(load_persisted).unwrap_or_default();
             let now = now_unix();
-            record_check(&mut data, result.is_ok(), now);
+            let can_install = matches!(&result, Ok(Some(r)) if r.asset.is_some()) && can_replace_exe();
+            let skipped = !manual && matches!(&result, Ok(Some(r)) if data.skipped_version.as_ref() == Some(&r.version));
+            let download = auto_install && can_install && !skipped;
+            // Until replacement succeeds, an interrupted download should use
+            // the short retry interval, even if the app exits mid-transfer.
+            record_check(&mut data, result.is_ok() && !download, now);
             if let Some(path) = path {
                 save_persisted(&path, &data);
             }
             let delay = next_check_delay(&data, now);
-            let skipped = data.skipped_version.unwrap_or_default();
-            let can_install = can_replace_exe();
             handle.update(move |s: &mut State, tx: &mut Tx| {
-                s.updater.checking = false;
                 if s.updater.auto_started {
                     schedule(s, tx, delay);
                 }
+                let manual = !s.updater.background;
+                s.updater.phase = Phase::Idle;
                 match result {
                     Ok(Some(release)) => {
-                        if !manual && skipped == release.version {
-                            s.updater.phase = Phase::Idle;
+                        if skipped && !manual {
                             return;
                         }
-                        let installable = can_install && release.asset.is_some();
-                        s.updater.phase = Phase::Available {
-                            release,
-                            can_install: installable,
-                        };
-                        tx.animated();
+                        if download {
+                            start_install(s, release, tx);
+                        } else {
+                            // Read-only installs, unsupported platforms and manual
+                            // checks with automatic updates disabled retain the offer.
+                            s.updater.phase = Phase::Available { release, can_install };
+                            tx.animated();
+                        }
                     }
                     Ok(None) => {
-                        s.updater.phase = Phase::Idle;
                         if manual {
                             feedback::copied(s, &format!("Up to date (v{CURRENT_VERSION})"), tx);
                         }
@@ -743,15 +767,13 @@ pub fn start_check(s: &mut State, manual: bool) {
                                 can_install: false,
                             };
                             tx.animated();
-                        } else {
-                            s.updater.phase = Phase::Idle;
                         }
                     }
                 }
             });
         });
     if spawned.is_err() {
-        s.updater.checking = false;
+        s.updater.phase = Phase::Idle;
         if manual {
             s.updater.phase = Phase::Error {
                 message: "Could not start update check".into(),
@@ -762,8 +784,22 @@ pub fn start_check(s: &mut State, manual: bool) {
     }
 }
 
-pub fn start_install(s: &mut State, release: Release) {
-    if s.updater.installing || s.updater.installed.is_some() {
+fn install_failed(s: &mut State, tx: &mut Tx, release: Release, message: String) {
+    if s.updater.background {
+        s.updater.phase = Phase::Idle;
+        schedule(s, tx, RETRY_INTERVAL_SECS);
+    } else {
+        s.updater.phase = Phase::Error {
+            message,
+            release: Some(release),
+            can_install: true,
+        };
+        tx.animated();
+    }
+}
+
+fn start_install(s: &mut State, release: Release, tx: &mut Tx) {
+    if s.updater.busy() || s.updater.installed.is_some() {
         return;
     }
     let Some(asset) = release.asset.clone() else {
@@ -774,25 +810,20 @@ pub fn start_install(s: &mut State, release: Release) {
         return;
     };
     let Ok(exe) = env::current_exe().and_then(fs::canonicalize) else {
-        s.updater.phase = Phase::Error {
-            message: "Could not locate current executable".into(),
-            release: Some(release),
-            can_install: false,
-        };
+        install_failed(s, tx, release, "Could not locate current executable".into());
         return;
     };
     let Some(dir) = exe.parent().map(Path::to_path_buf) else {
+        install_failed(s, tx, release, "Could not locate install directory".into());
         return;
     };
     let Some(handle) = s.handle.clone() else {
         return;
     };
-    s.updater.installing = true;
     s.updater.phase = Phase::Downloading {
         version: release.version.clone(),
         percent: Some(0),
     };
-    let version = release.version.clone();
     let thread_release = release.clone();
     let spawned = std::thread::Builder::new()
         .name("update download".into())
@@ -802,57 +833,53 @@ pub fn start_install(s: &mut State, release: Release) {
                 .build()
                 .map_err(|e| format!("Could not start downloader: {e}"));
             let archive = rt.and_then(|rt| {
-                let progress_handle = handle.clone();
-                let progress_ver = version.clone();
                 rt.block_on(download_and_verify(&asset, &dir, |pct| {
-                    let v = progress_ver.clone();
-                    progress_handle.update(move |s: &mut State, _tx: &mut Tx| {
-                        s.updater.phase = Phase::Downloading {
-                            version: v,
-                            percent: pct,
-                        };
+                    handle.update(move |s: &mut State, tx: &mut Tx| {
+                        if let Phase::Downloading { percent, .. } = &mut s.updater.phase {
+                            *percent = pct;
+                        }
+                        if s.updater.background {
+                            tx.live_only();
+                        }
                     });
                 }))
             });
             let result = archive.and_then(|archive| {
-                let h = handle.clone();
-                let v = version.clone();
-                h.update(move |s: &mut State, tx: &mut Tx| {
-                    s.updater.phase = Phase::Installing { version: v };
-                    tx.animated();
+                let version = thread_release.version.clone();
+                handle.update(move |s: &mut State, tx: &mut Tx| {
+                    s.updater.phase = Phase::Installing { version };
+                    if s.updater.background {
+                        tx.live_only();
+                    } else {
+                        tx.animated();
+                    }
                 });
                 let staged = extract_entry_to_temp(archive, &asset.entry, &dir)?;
+                // An external installer may have replaced the app during the download.
+                #[cfg(target_os = "linux")]
+                if !File::open("/proc/self/exe")
+                    .is_ok_and(|running| staging::same_file(&running, &exe))
+                {
+                    return Err("FileSmith changed on disk. Restart and check again.".into());
+                }
                 replace_executable(staged, &exe)
             });
-            handle.update(move |s: &mut State, tx: &mut Tx| {
-                s.updater.installing = false;
-                match result {
-                    Ok(()) => {
-                        s.updater.installed = Some((version.clone(), exe));
-                        s.updater.phase = Phase::Ready { version };
-                        // The user chose Update & restart. Keep the manual Restart
-                        // action available if they cancel the unsaved-work prompt.
-                        restart(s, tx);
-                    }
-                    Err(message) => {
-                        let can_install = can_replace_exe() && thread_release.asset.is_some();
-                        s.updater.phase = Phase::Error {
-                            message,
-                            release: Some(thread_release),
-                            can_install,
-                        };
-                    }
+            if let Some(path) = state_path() {
+                let mut data = load_persisted(&path);
+                record_check(&mut data, result.is_ok(), now_unix());
+                save_persisted(&path, &data);
+            }
+            handle.update(move |s: &mut State, tx: &mut Tx| match result {
+                Ok(()) => {
+                    // Only the Restart button may request a quit.
+                    s.updater.ready(thread_release.version, exe);
+                    tx.animated();
                 }
-                tx.animated();
+                Err(message) => install_failed(s, tx, thread_release, message),
             });
         });
     if spawned.is_err() {
-        s.updater.installing = false;
-        s.updater.phase = Phase::Error {
-            message: "Could not start update download".into(),
-            release: Some(release),
-            can_install: false,
-        };
+        install_failed(s, tx, release, "Could not start update download".into());
     }
 }
 
@@ -904,7 +931,7 @@ fn offer(s: &State, t: &Theme, release: &Release, can_install: bool, w: f32, bot
     let url = release.notes_url.clone();
     let update = release.clone();
     let action = if can_install {
-        "Update & restart"
+        "Download update"
     } else {
         "Get update"
     };
@@ -971,7 +998,8 @@ fn offer(s: &State, t: &Theme, release: &Release, can_install: bool, w: f32, bot
                 .child(t.label(action, 12.5, 600., t.action_ink))
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     if can_install {
-                        start_install(s, update.clone());
+                        s.updater.background = false;
+                        start_install(s, update.clone(), tx);
                     } else if let Err(err) = tx.open_url(&update.notes_url) {
                         s.message = format!("Could not open link: {err}");
                     }
@@ -980,7 +1008,7 @@ fn offer(s: &State, t: &Theme, release: &Release, can_install: bool, w: f32, bot
 }
 
 pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
-    if matches!(s.updater.phase, Phase::Idle) || s.pending_close.is_some() {
+    if !s.updater.banner_visible() || s.pending_close.is_some() {
         return None;
     }
     let bottom = h - if s
@@ -1056,7 +1084,7 @@ pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
                         .radius(6.)
                         .fill(t.action_bg)
                         .hover(t.action_hover)
-                        .child(t.label("Restart", 12.5, 600., t.action_ink))
+                        .child(t.label("Restart to update", 12.5, 600., t.action_ink))
                         .on_press(restart),
                 )
                 .child(
@@ -1090,8 +1118,8 @@ pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
                         .radius(6.)
                         .hover(t.hover)
                         .child(t.label("Retry", 12.5, 600., t.ink))
-                        .on_press(move |s: &mut State| match &retry {
-                            Some(rel) => start_install(s, rel.clone()),
+                        .on_press(move |s: &mut State, tx: &mut Tx| match &retry {
+                            Some(rel) => start_install(s, rel.clone(), tx),
                             None => start_check(s, true),
                         }),
                 );
@@ -1110,7 +1138,7 @@ pub fn view(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
         Phase::Checking => 196.,
         Phase::Downloading { .. } => 274.,
         Phase::Installing { .. } => 168.,
-        Phase::Ready { .. } => 232.,
+        Phase::Ready { .. } => 284.,
         Phase::Error { .. } => 360.,
     })
     .min(max_w);
@@ -1330,9 +1358,61 @@ mod tests {
     }
 
     #[test]
+    fn background_update_is_quiet_and_failures_retry_without_a_prompt() {
+        let mut s = State::empty();
+        let mut tx = Tx::default();
+        s.updater.background = true;
+        let release = eval_manifest(sample_manifest("0.2.0"), "0.1.1", platform_key())
+            .unwrap()
+            .unwrap();
+        for phase in [
+            Phase::Checking,
+            Phase::Downloading {
+                version: release.version.clone(),
+                percent: Some(56),
+            },
+            Phase::Installing {
+                version: release.version.clone(),
+            },
+        ] {
+            s.updater.phase = phase;
+            assert!(s.updater.busy());
+            assert!(!s.updater.banner_visible());
+        }
+        install_failed(&mut s, &mut tx, release, "Interrupted".into());
+        assert_eq!(
+            s.updater.scheduled_at,
+            Some(tx.clock() + RETRY_INTERVAL_SECS as f64)
+        );
+        assert_eq!(s.updater.phase, Phase::Idle);
+        assert!(s.updater.installed.is_none());
+    }
+
+    #[cfg(not(feature = "dev"))]
+    #[test]
+    fn manual_check_reveals_the_existing_download() {
+        let mut s = State::empty();
+        s.updater.background = true;
+        let phase = Phase::Downloading {
+            version: "0.2.0".into(),
+            percent: Some(56),
+        };
+        s.updater.phase = phase.clone();
+        start_check(&mut s, true);
+        assert_eq!(s.updater.phase, phase);
+        assert!(s.updater.banner_visible());
+    }
+
+    #[cfg(not(feature = "dev"))]
+    #[test]
     fn installed_update_survives_dismissing_the_restart_prompt() {
         let mut s = State::empty();
-        s.updater.installed = Some(("0.2.0".into(), PathBuf::from("/app/filesmith")));
+        s.updater.background = true;
+        s.updater
+            .ready("0.2.0".into(), PathBuf::from("/app/filesmith"));
+        assert!(s.updater.banner_visible());
+        dismiss(&mut s, &mut Tx::default());
+        assert!(!s.updater.banner_visible());
         start_check(&mut s, true);
         assert_eq!(
             s.updater.phase,
@@ -1340,7 +1420,7 @@ mod tests {
                 version: "0.2.0".into()
             }
         );
-        assert!(!s.updater.checking);
+        assert!(!s.updater.busy());
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

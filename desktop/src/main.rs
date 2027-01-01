@@ -1340,20 +1340,6 @@ fn choose_subtitle(s: &mut State, tx: &mut Tx) {
     });
 }
 
-// A single entry point in every toolbar. Direct shortcuts bypass the menu.
-fn open_button(s: &State, t: &Theme) -> El {
-    t.icon_btn(
-        "open-files",
-        "Open files, streams or a new note",
-        &s.icons.plus,
-        s.tab_menu
-            .as_ref()
-            .is_some_and(|menu| menu.target().is_none()),
-    )
-    .size(32., 32.)
-    .on_press(tabs::menu::show_open)
-}
-
 fn new_note(s: &mut State, tx: &mut Tx) {
     let mut options =
         rune::FileDialogOptions::new().filter("Markdown", &["md", "markdown", "mkd", "mdown"]);
@@ -1619,7 +1605,7 @@ fn home_view(s: &State, t: &Theme, width: f32, height: f32) -> El {
                 .absolute((width - badge_w - 12.).max(12.), height - 38.)
                 .child(t.mono(version_label, 11.5, 500., color("#34d399"))),
         );
-    } else if matches!(s.updater.phase, updater::Phase::Idle) {
+    } else if !s.updater.banner_visible() {
         let version_label = format!("v{}", updater::CURRENT_VERSION);
         let style = rune::TextStyle::new(11.5, 400.)
             .family(rune::Family::Named("IBM Plex Mono"));
@@ -1691,7 +1677,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.bg)
         .hover_motion_within(ui::ease(0.11), ui::ease(0.16));
     let mut height = h;
-    if s.docs.len() > 1 && !full {
+    if !full {
         root = root.child(tabs::bar(s, &t, w));
         height -= tabs::HEIGHT;
     }

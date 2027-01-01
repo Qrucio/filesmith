@@ -14,6 +14,12 @@ import time
 from PIL import Image, ImageChops, ImageGrab
 
 
+# Keep the original 840px reader viewport below the persistent tab strip.
+TAB_HEIGHT = 40
+WINDOW_HEIGHT = 840 + TAB_HEIGHT
+TOOLBAR_Y = str(TAB_HEIGHT + 22)
+
+
 def make_pdf(path, annotated):
     # Unbroken colored rails should only disappear in the narrow inter-page gap.
     # The dashed column supplies a separate positive check for actual movement.
@@ -49,7 +55,7 @@ def exercise(app, zoom, scale, annotated):
     def grab():
         if app.poll() is not None:
             raise RuntimeError("FileSmith exited during scroll test")
-        bounds = (0, 0, round(1340 * scale), round(840 * scale))
+        bounds = (0, round(TAB_HEIGHT * scale), round(1340 * scale), round(WINDOW_HEIGHT * scale))
         return ImageGrab.grab(bbox=bounds, xdisplay=os.environ["DISPLAY"]).resize(
             (1340, 840), Image.Resampling.NEAREST)
 
@@ -65,6 +71,11 @@ def exercise(app, zoom, scale, annotated):
         return (coverage(round(670 - 140*zoom), 1), coverage(round(670 + 150*zoom), 2),
                 coverage(670, 0) if annotated else 780)
 
+    window = subprocess.check_output(
+        ["xdotool", "search", "--sync", "--onlyvisible", "--pid", str(app.pid)], text=True,
+        timeout=15).splitlines()[-1]
+    subprocess.run(["xdotool", "windowsize", window, str(round(1340 * scale)),
+                    str(round(WINDOW_HEIGHT * scale))], check=True)
     deadline = time.monotonic() + 15
     while min(rails(grab())) < 700:
         if time.monotonic() >= deadline:
@@ -113,7 +124,7 @@ def exercise_grid(annotated):
                                str(button)]) as wheel:
             end = time.monotonic() + 1.9
             while time.monotonic() < end:
-                im = ImageGrab.grab(bbox=(0, 0, 1800, 840), xdisplay=os.environ["DISPLAY"])
+                im = ImageGrab.grab(bbox=(0, TAB_HEIGHT, 1800, WINDOW_HEIGHT), xdisplay=os.environ["DISPLAY"])
                 samples += 1
                 coverage = []
                 for center in (230, 677, 1124, 1571):
@@ -146,7 +157,7 @@ def exercise_zoom(app, annotated):
         time.sleep(0.6)  # Let the grid animation settle before counting rails.
         deadline = time.monotonic() + 4
         while True:
-            im = ImageGrab.grab(bbox=(0, 0, 1800, 840), xdisplay=os.environ["DISPLAY"])
+            im = ImageGrab.grab(bbox=(0, TAB_HEIGHT, 1800, WINDOW_HEIGHT), xdisplay=os.environ["DISPLAY"])
             # Each sheet has one green rail. Probe several rows to skip page gaps.
             rows = []
             for y in (230, 420, 570):
@@ -163,21 +174,21 @@ def exercise_zoom(app, annotated):
                 raise AssertionError(f"{label}: expected {columns} columns, saw {rows}")
             time.sleep(0.1)
 
-    check("resize at 108%", 1, "windowsize", window, "1800", "840",
+    check("resize at 108%", 1, "windowsize", window, "1800", str(WINDOW_HEIGHT),
           "windowfocus", window, "mousemove", "900", "400", "key", "Home")
-    fit = check("fit page button", 1, "mousemove", "935", "22", "click", "1")
+    fit = check("fit page button", 1, "mousemove", "935", TOOLBAR_Y, "click", "1")
     bigger = check("zoom in from fit", 1, "key", "equal")
     assert bigger > fit + 4, (fit, bigger)
     back = check("stop at fit", 1, "key", "minus")
     assert abs(back - fit) <= 2, (fit, back)
     two = check("zoom past fit", 2, "key", "minus")
     assert two < fit - 3, (fit, two)
-    check("zoom out button", 4, "mousemove", "798", "22", "click", "1")
-    check("zoom in button", 2, "mousemove", "882", "22", "click", "1")
+    check("zoom out button", 4, "mousemove", "798", TOOLBAR_Y, "click", "1")
+    check("zoom in button", 2, "mousemove", "882", TOOLBAR_Y, "click", "1")
     back = check("wheel to fit", 1, "mousemove", "480", "400", "keydown", "Control_L",
                  "click", "4", "keyup", "Control_L")
     assert abs(back - fit) <= 2, (fit, back)
-    check("grid button", 4, "mousemove", "1003", "22", "click", "1")
+    check("grid button", 4, "mousemove", "1003", TOOLBAR_Y, "click", "1")
     back = check("restore from grid", 1, "click", "1")
     assert abs(back - fit) <= 2, (fit, back)
     check("reopen grid", 4, "click", "1")

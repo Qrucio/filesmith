@@ -337,9 +337,6 @@ fn toolbar(s: &State, d: &Doc, doc: &LargeDoc, t: &Theme, width: f32) -> El {
                     }
                 }),
         );
-    if s.docs.len() == 1 {
-        bar = bar.child(open_button(s, t));
-    }
     bar
 }
 

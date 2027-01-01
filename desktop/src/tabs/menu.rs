@@ -1,4 +1,4 @@
-//! Chrome-style right-click context menu for tabs and empty tab strip space.
+//! Main menu, quick-open menu and tab context actions share one keyboard model.
 use super::*;
 
 const MENU_W: f32 = 242.;
@@ -36,19 +36,73 @@ const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TabMenu {
-    target: Option<u64>,
+    source: Source,
     at: (f32, f32),
     cursor: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    Main,
+    Open,
+    Context(Option<u64>),
+}
+
 impl TabMenu {
-    pub(crate) fn target(&self) -> Option<u64> {
-        self.target
+    pub(super) fn target(&self) -> Option<u64> {
+        match self.source {
+            Source::Context(id) => id,
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_main(&self) -> bool {
+        self.source == Source::Main
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.source == Source::Open
+    }
+
+    fn items(&self, s: &State) -> Vec<Entry> {
+        let mut list = entries(s, self.target());
+        if self.is_main() {
+            list.push(Entry::Separator);
+            list.push(item(
+                Action::Find,
+                "Find file…",
+                if cfg!(target_os = "macos") {
+                    "⌘K"
+                } else {
+                    "Ctrl+K"
+                },
+                !s.docs.is_empty() || !s.closed.is_empty(),
+            ));
+            if let Some(d) = s.doc() {
+                list.push(item(
+                    Action::Print(d.id),
+                    "Print…",
+                    PRINT_KEY,
+                    print::can_print(d),
+                ));
+            }
+            list.extend([
+                Entry::Separator,
+                item(Action::Shortcuts, "Keyboard shortcuts", "F1", true),
+            ]);
+            if !cfg!(feature = "dev") {
+                list.push(item(Action::Update, "Check for updates", "", true));
+            }
+        }
+        list
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
+    Find,
+    Shortcuts,
+    Update,
     OpenFiles,
     Stream,
     Note,
@@ -156,38 +210,26 @@ fn entries(s: &State, target: Option<u64>) -> Vec<Entry> {
     ]
 }
 
-pub(crate) fn show_open(s: &mut State, tx: &mut Tx) {
-    s.player.tracks_open = false;
-    s.player.episodes_open = false;
-    s.tab_menu = Some(TabMenu {
-        target: None,
-        // Resolve the right edge at draw time so resizing keeps it anchored.
-        at: (
-            f32::INFINITY,
-            if s.docs.len() > 1 {
-                HEIGHT + 2.
-            } else if s
-                .doc()
-                .is_some_and(|d| matches!(d.kind(), Kind::Audio | Kind::Video | Kind::Image))
-            {
-                52.
-            } else {
-                46.
-            },
-        ),
-        cursor: None,
-    });
-    tx.focus("tab-context-menu", false);
-    tx.animated();
+pub(super) fn show_main(s: &mut State, tx: &mut Tx) {
+    show(s, Source::Main, (INSET, HEIGHT + 2.), tx);
+}
+
+pub(super) fn show_open(s: &mut State, tx: &mut Tx) {
+    // Resolve the right edge at draw time so resizing keeps it anchored.
+    show(s, Source::Open, (f32::INFINITY, HEIGHT + 2.), tx);
 }
 
 pub(super) fn open(s: &mut State, target: Option<u64>, press: rune::PointerPress, tx: &mut Tx) {
+    show(s, Source::Context(target), (press.x, press.y), tx);
+}
+
+fn show(s: &mut State, source: Source, at: (f32, f32), tx: &mut Tx) {
     s.tab_drop = None;
     s.player.tracks_open = false;
     s.player.episodes_open = false;
     s.tab_menu = Some(TabMenu {
-        target,
-        at: (press.x, press.y),
+        source,
+        at,
         cursor: None,
     });
     tx.focus("tab-context-menu", false);
@@ -207,6 +249,15 @@ fn close_tx(s: &mut State, tx: &mut Tx) {
 fn run(s: &mut State, action: Action, tx: &mut Tx) {
     s.tab_menu = None;
     match action {
+        Action::Find => switcher::show(s, tx),
+        Action::Shortcuts => {
+            s.shortcuts = true;
+            tx.animated();
+        }
+        Action::Update => {
+            s.focus_document(tx);
+            updater::start_check(s, true);
+        }
         Action::OpenFiles => choose_files(s, tx),
         Action::Stream => cinema::show(s, tx),
         Action::Note => new_note(s, tx),
@@ -297,18 +348,23 @@ fn step_cursor(list: &[Entry], current: Option<usize>, forward: bool) -> Option<
 }
 
 pub(crate) fn on_key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
-    let Some(target) = s.tab_menu.as_ref().map(|m| m.target) else {
+    let Some(menu) = s.tab_menu.as_ref() else {
         return false;
     };
-    let list = entries(s, target);
+    let list = menu.items(s);
     match key {
         Key::Escape => close_tx(s, tx),
+        Key::Command('k') => run(s, Action::Find, tx),
+        Key::Function(1) => run(s, Action::Shortcuts, tx),
+        Key::Command('p') if !mods.shift => {
+            if let Some(id) = menu.target().or_else(|| s.doc().map(|d| d.id)) {
+                run(s, Action::Print(id), tx);
+            }
+        }
         Key::Command('o') => run(s, Action::OpenFiles, tx),
         Key::Command('u') => run(s, Action::Stream, tx),
         Key::Command('n') => run(s, Action::Note, tx),
-        Key::Command('t') if mods.shift && !s.closed.is_empty() => {
-            run(s, Action::ReopenClosed, tx)
-        }
+        Key::Command('t') if mods.shift && !s.closed.is_empty() => run(s, Action::ReopenClosed, tx),
         Key::Down => {
             if let Some(m) = s.tab_menu.as_mut() {
                 m.cursor = step_cursor(&list, m.cursor, true);
@@ -358,18 +414,22 @@ pub(crate) fn on_key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) ->
 
 pub(crate) fn overlay(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
     let menu = s.tab_menu.as_ref()?;
-    let list = entries(s, menu.target);
+    let list = menu.items(s);
     if list.is_empty() {
         return None;
     }
-    let item_height = if menu.target.is_none() { 36. } else { ITEM_H };
+    let item_height = if menu.target().is_none() { 36. } else { ITEM_H };
     let menu_h = list.iter().fold(PAD * 2. + 2., |acc, e| {
         acc + match e {
             Entry::Item { .. } => item_height,
             Entry::Separator => SEP_H,
         }
     });
-    let width = if menu.target.is_none() { 282. } else { MENU_W };
+    let width = if menu.target().is_none() {
+        282.
+    } else {
+        MENU_W
+    };
     let left = menu.at.0.clamp(8., (w - width - 8.).max(8.));
     let anchor_y = if menu.at.1 < HEIGHT {
         HEIGHT + 2.
@@ -381,7 +441,9 @@ pub(crate) fn overlay(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
     let mut panel = ui::floating(col())
         .key("tab-context-menu")
         .role("menu")
-        .label(if menu.target.is_some() {
+        .label(if menu.is_main() {
+            "Main menu"
+        } else if menu.target().is_some() {
             "Tab actions"
         } else {
             "Open"
@@ -440,8 +502,12 @@ pub(crate) fn overlay(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
                     } else {
                         Color::TRANSPARENT
                     });
-                if menu.target.is_none() {
+                if menu.target().is_none() {
                     let icon = match action {
+                        Action::Find => &s.icons.search,
+                        Action::Print(_) => &s.icons.printer,
+                        Action::Shortcuts => &s.icons.keyboard,
+                        Action::Update => &s.icons.rotate_cw,
                         Action::OpenFiles => &s.icons.folder,
                         Action::Stream => &s.icons.link,
                         Action::Note => &s.icons.file_text,
@@ -451,7 +517,7 @@ pub(crate) fn overlay(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
                 }
                 item = item.child(t.label(
                     label,
-                    if menu.target.is_none() { 14. } else { 13. },
+                    if menu.target().is_none() { 14. } else { 13. },
                     400.,
                     if enabled { t.ink } else { disabled_ink },
                 ));
@@ -524,6 +590,35 @@ mod tests {
         entries(s, target)
             .into_iter()
             .any(|e| matches!(e, Entry::Item { label: l, .. } if l == label))
+    }
+
+    #[test]
+    fn main_menu_targets_the_active_document_and_keeps_quick_open_separate() {
+        let (_dir, mut s) = sample_state(&["a.jpg"]);
+        s.docs[0].loading = false;
+        let mut tx = Tx::default();
+        show_main(&mut s, &mut tx);
+        let menu = s.tab_menu.as_ref().unwrap();
+        assert!(menu.is_main());
+        assert_eq!(menu.at, (INSET, HEIGHT + 2.));
+        let list = menu.items(&s);
+        let has = |wanted| {
+            list.iter().any(
+                |e| matches!(e, Entry::Item { action, enabled: true, .. } if *action == wanted),
+            )
+        };
+        assert!(has(Action::Print(s.docs[0].id)));
+        assert!(has(Action::Find));
+        assert!(has(Action::Shortcuts));
+        assert_eq!(has(Action::Update), !cfg!(feature = "dev"));
+        on_key(&mut s, &Key::Command('k'), rune::Mods::default(), &mut tx);
+        assert!(s.tab_menu.is_none() && s.switcher.is_some());
+        switcher::dismiss(&mut s, &mut tx);
+        show_open(&mut s, &mut tx);
+        let menu = s.tab_menu.as_ref().unwrap();
+        assert!(menu.is_open());
+        assert_eq!(menu.at, (f32::INFINITY, HEIGHT + 2.));
+        assert_eq!(menu.items(&s), entries(&s, None));
     }
 
     #[test]

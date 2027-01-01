@@ -45,9 +45,11 @@ FileSmith $tag for Linux x86_64 (glibc 2.39+)
 Extract the ZIP and run sh install-linux.sh in the extracted folder.
 Open FileSmith from the applications menu. You can also run ./filesmith directly.
 
-FileSmith checks for updates every six hours while open.
-Choose Update & restart in the bottom-right notification or select Later.
-Use Check for updates in the Open menu to check manually.
+FileSmith checks for updates every six hours while open and installs them in
+the background when the application folder is writable. Choose Restart to update
+or dismiss the notification to use the update on your next launch.
+Use Check for updates in the upper-left menu to check manually.
+Set FILESMITH_NO_UPDATE_CHECK=1 to disable automatic checks and downloads.
 
 The executable includes the audio, video and PDF runtimes. Installation or
 first launch unpacks about 260 MiB into your user cache. No additional packages needed.

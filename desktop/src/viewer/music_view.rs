@@ -716,7 +716,7 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
         );
     }
     tools = tools.child(focus_button(s, t, fullscreen).size(30., 28.).radius(7.));
-    let mut top = row()
+    let top = row()
         .key("music-tools")
         .absolute(16., 11.)
         .w(w - 32.)
@@ -725,12 +725,6 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
         .child(volume_controls(s, d, t))
         .child(el().grow(1.))
         .child(tools);
-    if show_open(s, fullscreen) {
-        top = top
-            .child(t.vdivider(16.).fill(color("#ffffff21")))
-            .child(el().w(2.))
-            .child(open_button(s, t));
-    }
 
     let title = d.song_title();
     let detail = d.song_credit();

@@ -1535,8 +1535,7 @@ pub(super) fn stage(
     fullscreen: bool,
     device_scale: f32,
 ) -> El {
-    let show = s.player.controls_visible(d)
-        || (show_open(s, fullscreen) && s.tab_menu.as_ref().is_some_and(|m| m.target().is_none()));
+    let show = s.player.controls_visible(d);
     let dark = Theme::new(false, width);
     let mut canvas = match d.kind() {
         Kind::Audio => music_view::player(s, d, &dark, width, h, fullscreen),
@@ -1559,18 +1558,6 @@ pub(super) fn stage(
                     tx.animated();
                 }
             });
-        if show && show_open(s, fullscreen) {
-            canvas = canvas.child(
-                hold_controls(row().key("media-open"))
-                    .size(32., 32.)
-                    .absolute(width - 48., 14.)
-                    .radius(9.)
-                    .fill(color("#111216bb"))
-                    .transition(rune::Transition::opacity())
-                    .transition_motion(ease(0.12), ease(0.12))
-                    .child(open_button(s, &dark)),
-            );
-        }
     }
     if d.kind() == Kind::Video && !d.video.resume_dismissed && valid_resume_time(d).is_some() {
         canvas = canvas.child(resume_prompt(d, &dark, &s.icons, h, show));
@@ -1585,10 +1572,6 @@ pub(super) fn stage(
         canvas = canvas.child(tracks(&s.icons, d, &dark, width, h));
     }
     canvas
-}
-
-fn show_open(s: &State, fullscreen: bool) -> bool {
-    !fullscreen && s.docs.len() == 1
 }
 
 mod shortcuts;
@@ -1819,19 +1802,6 @@ mod tests {
             [Queue, Track, Off]
         );
         assert_eq!([Off, Track].map(|m| m.next(false)), [Track, Off]);
-    }
-
-    #[test]
-    fn open_button_does_not_compete_with_tabs_or_fullscreen() {
-        let mut s = State::new();
-        s.docs
-            .push(State::make_doc(1, None, "one".into(), Kind::Audio));
-        assert!(show_open(&s, false));
-        assert!(!show_open(&s, true));
-        s.docs
-            .push(State::make_doc(2, None, "two".into(), Kind::Video));
-        assert!(!show_open(&s, false));
-        assert!(!show_open(&s, true));
     }
 
     #[test]

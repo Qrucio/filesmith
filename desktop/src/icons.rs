@@ -13,6 +13,7 @@ fn raster(paths: &str) -> Pixels {
 }
 
 pub struct Icons {
+    pub menu: Pixels,
     pub link: Pixels,
     pub unwrap: Pixels,
     pub keyboard: Pixels,
@@ -70,6 +71,7 @@ pub struct Icons {
 impl Icons {
     pub fn empty() -> Self {
         Self {
+            menu: Pixels::new(),
             link: Pixels::new(),
             unwrap: Pixels::new(),
             keyboard: Pixels::new(),
@@ -127,6 +129,7 @@ impl Icons {
 
     pub fn load() -> Self {
         Self {
+            menu: raster(r#"<path d="M3 5.5h18M3 12h18M3 18.5h18"/>"#),
             link: raster(
                 r#"<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>"#,
             ),

@@ -8,7 +8,7 @@ pub(crate) mod switcher;
 pub const HEIGHT: f32 = 40.;
 const GAP: f32 = 4.;
 const INSET: f32 = 8.;
-const ADD: f32 = 32.;
+const BUTTON: f32 = 32.;
 
 #[derive(Clone, Copy)]
 struct TabDrag(u64);
@@ -52,7 +52,52 @@ fn tab_widths(natural: &mut [f32], available: f32) {
 }
 
 pub fn bar(s: &State, t: &Theme, w: f32) -> El {
-    let available = w - 2. * INSET - 2. * GAP - ADD;
+    let mut strip = row()
+        .key("tabs")
+        .size(w, HEIGHT)
+        .px(INSET)
+        .center_y()
+        .gap(GAP)
+        .fill(t.bg)
+        .border_sides([0., 0., 1., 0.], t.line)
+        .on_secondary_press(|s: &mut State, press, tx| {
+            menu::open(s, None, press, tx);
+        })
+        .child(
+            t.icon_btn(
+                "main-menu",
+                "Main menu",
+                &s.icons.menu,
+                s.tab_menu.as_ref().is_some_and(menu::TabMenu::is_main),
+            )
+            .size(BUTTON, BUTTON)
+            .on_press(menu::show_main),
+        );
+    if !s.docs.is_empty() {
+        let available = w - 2. * INSET - 3. * GAP - 2. * BUTTON;
+        let (tabs, overflow) = file_tabs(s, t, available);
+        strip = strip.child(tabs);
+        if overflow {
+            strip = strip.child(
+                t.icon_btn("switch-files", "Find tab (Ctrl+K)", &s.icons.search, false)
+                    .size(BUTTON, BUTTON)
+                    .on_press(switcher::show),
+            );
+        }
+    }
+    strip.child(el().grow(1.)).child(
+        t.icon_btn(
+            "open-files",
+            "Open files, streams or a new note",
+            &s.icons.plus,
+            s.tab_menu.as_ref().is_some_and(menu::TabMenu::is_open),
+        )
+        .size(BUTTON, BUTTON)
+        .on_press(menu::show_open),
+    )
+}
+
+fn file_tabs(s: &State, t: &Theme, available: f32) -> (El, bool) {
     let mut widths: Vec<_> = s
         .docs
         .iter()
@@ -81,7 +126,7 @@ pub fn bar(s: &State, t: &Theme, w: f32) -> El {
     let total = widths.iter().sum::<f32>() + gaps;
     let overflow = total > available;
     let available = if overflow {
-        available - ADD - GAP
+        available - BUTTON - GAP
     } else {
         available
     };
@@ -255,27 +300,9 @@ pub fn bar(s: &State, t: &Theme, w: f32) -> El {
         }
         tabs = tabs.child(tab);
     }
-    let mut strip = row()
-        .key("tabs")
-        .size(w, HEIGHT)
-        .px(INSET)
-        .center_y()
-        .gap(GAP)
-        .fill(t.bg)
-        .border_sides([0., 0., 1., 0.], t.line)
-        .on_secondary_press(|s: &mut State, press, tx| {
-            menu::open(s, None, press, tx);
-        })
-        .child(tabs);
-    if overflow {
-        strip = strip.child(
-            t.icon_btn("switch-files", "Find tab (Ctrl+K)", &s.icons.search, false)
-                .size(ADD, ADD)
-                .on_press(switcher::show),
-        );
-    }
-    strip.child(el().grow(1.)).child(open_button(s, t))
+    (tabs, overflow)
 }
+
 impl State {
     // Only rearrange the existing documents. Selection by identity keeps the
     // current decoder, PDF worker and viewport alive across a reorder.
@@ -522,6 +549,47 @@ pub(super) fn window_title(s: &State) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windowed_bar_keeps_one_pair_of_controls_at_every_tab_count() {
+        for count in [0, 1, 2, 12] {
+            let mut s = State::empty();
+            for id in 1..=count {
+                s.docs.push(State::make_doc(
+                    id,
+                    None,
+                    format!("image-{id}.jpg"),
+                    Kind::Image,
+                ));
+            }
+            s.active = (count > 0).then_some(0);
+            let mut rt = rune::Runtime::new(s, view, (680., 460.), rune::Env::default());
+            rt.frame(0.);
+            let elements = rt.elements();
+            let rects = |key: &str| {
+                elements
+                    .iter()
+                    .filter(|el| el.key.as_deref() == Some(key))
+                    .map(|el| el.rect)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(rects("tabs"), [[0., 0., 680., HEIGHT]]);
+            assert_eq!(rects("main-menu").len(), 1);
+            assert_eq!(rects("main-menu")[0][0], INSET);
+            assert_eq!(rects("open-files").len(), 1);
+            assert_eq!(rects("open-files")[0][0], 680. - INSET - BUTTON);
+            assert_eq!(rects("tab-1").len(), usize::from(count > 0));
+            assert_eq!(rects("switch-files").len(), usize::from(count == 12));
+            rt.set_full_screen(true);
+            rt.frame(1. / 60.);
+            // Rune retains exiting elements until their transitions finish.
+            assert!(
+                !rt.elements()
+                    .iter()
+                    .any(|el| !el.exiting && el.key.as_deref() == Some("tabs"))
+            );
+        }
+    }
+
     #[test]
     fn moving_tabs_preserves_selection_and_decoder_generation() {
         let temp = tempfile::tempdir().unwrap();

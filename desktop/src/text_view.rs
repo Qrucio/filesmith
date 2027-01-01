@@ -1393,9 +1393,6 @@ fn toolbar(s: &State, d: &Doc, te: &TextEdit, meta: &TextMeta, t: &Theme, width:
             previewing,
             !meta.dirty && !previewing && s.save_confirmation.is_some_and(|(doc, _)| doc == id),
         ));
-    if s.docs.len() == 1 {
-        bar = bar.child(open_button(s, t));
-    }
     bar
 }
 

@@ -2332,9 +2332,6 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
                 t.icon_btn("pdf-full", "Fullscreen (F)", &ic.maximize, false)
                     .on_press(toggle_fullscreen),
             );
-        if s.docs.len() == 1 {
-            right_group = right_group.child(crate::open_button(s, t));
-        }
     }
     if reading {
         let page = d.page;
