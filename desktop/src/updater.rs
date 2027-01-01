@@ -1158,7 +1158,7 @@ mod tests {
         let target = dir.path().join("filesmith");
         fs::write(&target, b"previous version").unwrap();
         replace_executable(staged, &target).unwrap();
-        let output = std::process::Command::new(target)
+        let output = std::process::Command::new(&target)
             .arg("--version")
             .output()
             .unwrap();
@@ -1166,6 +1166,14 @@ mod tests {
         assert_eq!(
             String::from_utf8(output.stdout).unwrap().trim(),
             format!("filesmith {CURRENT_VERSION}")
+        );
+        assert!(
+            std::process::Command::new(target)
+                .env("XDG_CACHE_HOME", dir.path().join("cache"))
+                .arg("--check-runtime")
+                .status()
+                .unwrap()
+                .success()
         );
     }
 

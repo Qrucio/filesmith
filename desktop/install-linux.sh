@@ -33,6 +33,7 @@ install -m 755 "$bin" "$app/filesmith.new"
 mv -f "$app/filesmith.new" "$app/filesmith"
 install -m 644 "$samples"/* "$app/samples/"
 install -m 644 "$ofl" MEDIA-LICENSES.txt "$app/"
+if [ -f THIRD-PARTY.txt ]; then install -m 644 THIRD-PARTY.txt "$app/"; fi
 install -m 644 art/app-icon.svg "$data/icons/hicolor/scalable/apps/$id.svg"
 install -m 644 art/app-icon.png "$data/icons/hicolor/256x256/apps/$id.png"
 entry="$data/applications/$id.desktop"

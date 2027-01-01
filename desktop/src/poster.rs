@@ -74,8 +74,10 @@ fn decode(path: &Path) -> Option<image::RgbaImage> {
         packet.extend_from_slice(data.get(..len)?);
         data = &data[len..];
     }
-    // Use the system OpenH264 2.6 ABI only. Missing codec falls through to mpv.
-    let api = unsafe { OpenH264API::from_blob_path_unchecked("libopenh264.so.8") }.ok()?;
+    // Use the OpenH264 2.6 ABI only. Missing codec falls through to mpv.
+    let api =
+        unsafe { OpenH264API::from_blob_path_unchecked(crate::runtime::file("libopenh264.so.8")) }
+            .ok()?;
     let mut decoder = Decoder::with_api_config(api, DecoderConfig::new()).ok()?;
     let frame = decoder.decode(&packet).ok()??;
     let (w, h) = frame.dimensions();

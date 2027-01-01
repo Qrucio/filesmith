@@ -31,7 +31,7 @@ Use `npm run desktop:build` to build in `desktop/target/release` and `cargo test
 
 ### Downloads & Auto-Updates
 
-Grab the latest Linux `x86_64` build from [GitHub Releases](https://github.com/Qrucio/filesmith/releases/latest), extract it, and run `sh install-linux.sh` (or run `./filesmith` directly). Installed copies automatically check for updates and can be updated in place from the app. Set `FILESMITH_NO_UPDATE_CHECK=1` to disable automatic background checks.
+Grab the latest Linux `x86_64` build from [GitHub Releases](https://github.com/Qrucio/filesmith/releases/latest), extract it, and run `sh install-linux.sh` (or run `./filesmith` directly). The release includes the playback and PDF libraries and tools. The first launch extracts about 260 MiB into the user cache. A Linux desktop with glibc 2.39 or newer is required. Installed copies automatically check for updates and can be updated in place from the app. Set `FILESMITH_NO_UPDATE_CHECK=1` to disable automatic background checks.
 
 ### Measuring PDF startup
 

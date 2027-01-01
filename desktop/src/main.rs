@@ -16,6 +16,8 @@ mod pdf_scan;
 mod pdf_view;
 #[cfg(target_os = "linux")]
 mod poster;
+#[cfg(target_os = "linux")]
+mod runtime;
 mod session;
 mod syntax;
 mod text_view;
@@ -1967,6 +1969,20 @@ fn main() {
     {
         println!("filesmith {}", updater::CURRENT_VERSION);
         return;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let check = std::env::args_os().nth(1).is_some_and(|a| a == "--check-runtime");
+        if let Err(err) = runtime::init() {
+            eprintln!("Failed to prepare FileSmith runtime: {err}");
+        }
+        if check {
+            if let Err(err) = runtime::check() {
+                eprintln!("Runtime check failed: {err}");
+                std::process::exit(1);
+            }
+            return;
+        }
     }
     #[cfg(windows)]
     updater::cleanup_old_binary();

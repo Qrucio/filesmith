@@ -21,6 +21,8 @@ Extract the ZIP, open a terminal in the extracted folder and run \`sh install-li
 
 FileSmith checks for updates automatically on startup, at most once every six hours. Choose **Update** and then **Restart** to install a new version. You can also choose **Check for updates…** in the Open menu.
 
-Requires a 64-bit Intel or AMD Linux system with glibc 2.39 or newer and OpenSSL 3. For media playback, install libmpv.so.2. PDF features use Poppler GLib and poppler-utils. FFmpeg provides audio waveforms and fallback decoding.
+**Audio, video and PDF support is included.** FileSmith unpacks its libraries and tools into your user cache on first launch (about 260 MiB). No separate mpv, FFmpeg, OpenH264, Poppler or OpenSSL installation is needed.
+
+Requires a 64-bit Intel or AMD Linux desktop with glibc 2.39 or newer. Runtime notices and corresponding source links are in THIRD-PARTY.txt.
 EOF
 echo "$url"

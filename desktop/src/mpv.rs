@@ -36,11 +36,14 @@ macro_rules! mpv_api {
         impl Api {
             #[cfg(target_os = "linux")]
             fn load() -> Result<Self, String> {
-                let unavailable = |err| format!("Audio and video require libmpv.so.2 ({err})");
+                let unavailable = |err: libloading::Error| {
+                    let cause = std::error::Error::source(&err).unwrap_or(&err);
+                    format!("Could not load the media player: {cause}")
+                };
                 // Resolve the complete ABI before creating the first client.
                 // The library lives at least as long as all function pointers.
                 unsafe {
-                    let library = libloading::Library::new("libmpv.so.2").map_err(unavailable)?;
+                    let library = libloading::Library::new(crate::runtime::file("libmpv.so.2")).map_err(unavailable)?;
                     Ok(Self {
                         $($name: *library.get(stringify!($name).as_bytes()).map_err(unavailable)?,)*
                         _library: library,
@@ -421,7 +424,7 @@ impl Client {
             }
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "linux"))]
     fn frame(&self, w: u32, h: u32) -> Option<Vec<u8>> {
         let output = VideoOutput {
             rc: self.rc,
@@ -883,26 +886,49 @@ fn control(
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
+fn silent_start(path: PathBuf, video: bool) -> Start {
+    Start {
+        subtitle_position: 100,
+        remote: false,
+        languages: Default::default(),
+        delay: 0,
+        path,
+        video,
+        silent: true,
+        paused: true,
+        time: 0.,
+        rate: 1.,
+        volume: 0.,
+        repeat: false,
+        tracks: Default::default(),
+        external_sub: None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn check_playback(path: PathBuf, video: bool) -> Result<(), String> {
+    let mut start = silent_start(path, video);
+    start.paused = false;
+    let client = Client::new(&start)?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        client.events()?;
+        if (!video || client.frame(320, 180).is_some())
+            && client.get("time-pos").parse::<f64>().unwrap_or_default() > 0.15
+        {
+            return Ok(());
+        }
+        thread::park_timeout(Duration::from_millis(10));
+    }
+    Err(format!("Playback timed out for {}", start.path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn sample(name: &str, video: bool) -> Start {
-        Start {
-            subtitle_position: 100,
-            remote: false,
-            languages: Default::default(),
-            delay: 0,
-            path: engine::resolve_sample(name).unwrap(),
-            video,
-            silent: true,
-            paused: true,
-            time: 0.,
-            rate: 1.,
-            volume: 0.,
-            repeat: false,
-            tracks: Default::default(),
-            external_sub: None,
-        }
+        silent_start(engine::resolve_sample(name).unwrap(), video)
     }
 
     #[test]

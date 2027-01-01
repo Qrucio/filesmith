@@ -13,11 +13,12 @@
 ## Desktop Releases & OTA Updates
 
 - **Rust toolchain PATH:** Prepend `$HOME/.cargo/bin` to `PATH` before running `cargo` (`export PATH="$HOME/.cargo/bin:$PATH"`). The distro `/usr/bin/cargo` (1.93) is too old for the pinned `rune` crate; rustup's toolchain (1.99+) is in `$HOME/.cargo/bin`.
-- **Release from Linux x86_64** on a clean branch containing the desktop updater and these scripts. Use the rustup PATH above. Install zip, unzip, Python 3, Node, gh, libmpv2, libpoppler-glib8, poppler-utils and ffmpeg. On t3os, set `TMPDIR=/data/tmp` and reuse a compatible Cargo target with `CARGO_TARGET_DIR` if disk space is low.
+- **Release from Linux x86_64** on a clean branch containing the desktop updater and these scripts. Use the rustup PATH above. Use an Ubuntu builder with the Ubuntu archive keyring. Install zip, unzip, Python 3, Node, gh, curl, patchelf, bubblewrap, libmpv2, libpoppler-glib8, poppler-utils and ffmpeg. On t3os, set `TMPDIR=/data/tmp` and reuse a compatible Cargo target with `CARGO_TARGET_DIR` if disk space is low.
   ```sh
   scripts/release-desktop.sh patch   # or minor | major | X.Y.Z
   ```
   This bumps the package, lockfile and plist. By default it tests, builds, checks the installer, pushes the branch and tag atomically and publishes the ZIP, checksums and manifest through gh. No workflow token is needed. For a local rehearsal, `--no-push --build-local` still creates a local commit and tag. To resume after a failed upload, check out the exact tag, confirm no release exists and run `scripts/package-desktop.sh && scripts/publish-desktop.sh vX.Y.Z`. Never overwrite published assets.
+- **Linux runtime**. Release only the packaged executable. The v0.1.1 updater extracts just `filesmith`, so the embedded runtime must survive a binary-only update. Packaging resolves Ubuntu packages in a private apt directory and tests the executable in an offline bubblewrap environment without system media or PDF packages. Preserve the 200 MiB ZIP and 250 MiB executable limits. Run `filesmith --check-runtime` to test the bundled video, audio and PDF samples without a GUI.
 - **Optional GitHub Actions**. With workflow permission, move `scripts/desktop-release.yml` to `.github/workflows/desktop-release.yml` and commit before cutting the next tag. The release command then delegates packaging and publishing to Actions. Keep the same scripts for local releases and CI.
 - **After every stable release**, run the live updater test from the released commit. It fetches the public manifest and ZIP, validates the size and SHA-256, replaces a temporary executable and checks its version.
   ```sh

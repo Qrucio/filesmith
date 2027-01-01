@@ -2,7 +2,6 @@
 // together so installations with only poppler-utils can still use pdftoppm.
 #include <dlfcn.h>
 #include <math.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -23,12 +22,11 @@ static int (*cairo_status)(void *);
 static void (*cairo_destroy)(void *);
 static void (*cairo_surface_destroy)(void *);
 
-static pthread_once_t init = PTHREAD_ONCE_INIT;
-static int available;
-static void load_api(void) {
-    void *lib = dlopen("libpoppler-glib.so.8", RTLD_LOCAL | RTLD_LAZY);
-    if (!lib) return;
-#define LOAD(name) if (!(name = dlsym(lib, #name))) { dlclose(lib); return; }
+// Called exactly once through Rust's OnceLock, before any document opens.
+int fs_pdf_init(const char *library_path) {
+    void *lib = dlopen(library_path, RTLD_LOCAL | RTLD_LAZY);
+    if (!lib) return 0;
+#define LOAD(name) if (!(name = dlsym(lib, #name))) { dlclose(lib); return 0; }
     LOAD(g_filename_to_uri)
     LOAD(g_free)
     LOAD(g_object_unref)
@@ -46,12 +44,10 @@ static void load_api(void) {
     LOAD(cairo_destroy)
     LOAD(cairo_surface_destroy)
 #undef LOAD
-    available = 1;
+    return 1;
 }
 
 void *fs_pdf_open(const char *path) {
-    pthread_once(&init, load_api);
-    if (!available) return NULL;
     char *uri = g_filename_to_uri(path, NULL, NULL);
     if (!uri) return NULL;
     void *doc = poppler_document_new_from_file(uri, NULL, NULL);

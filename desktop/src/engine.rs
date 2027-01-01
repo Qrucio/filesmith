@@ -168,6 +168,8 @@ pub fn load(
     })
 }
 pub fn command(name: &str) -> Command {
+    #[cfg(target_os = "linux")]
+    let name = crate::runtime::file(name);
     let mut c = Command::new(name);
     #[cfg(target_os = "linux")]
     {

@@ -75,6 +75,7 @@ mod native {
     };
 
     unsafe extern "C" {
+        fn fs_pdf_init(library: *const c_char) -> i32;
         fn fs_pdf_open(path: *const c_char) -> *mut c_void;
         fn fs_pdf_count(doc: *mut c_void) -> i32;
         fn fs_pdf_size(doc: *mut c_void, index: i32, w: *mut f64, h: *mut f64) -> i32;
@@ -104,6 +105,14 @@ mod native {
     impl Document {
         pub fn open(path: &Path) -> Option<Self> {
             let path = CString::new(std::path::absolute(path).ok()?.as_os_str().as_bytes()).ok()?;
+            static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if !AVAILABLE.get_or_init(|| {
+                let library = crate::runtime::file("libpoppler-glib.so.8");
+                CString::new(library.as_os_str().as_bytes())
+                    .is_ok_and(|name| unsafe { fs_pdf_init(name.as_ptr()) != 0 })
+            }) {
+                return None;
+            }
             NonNull::new(unsafe { fs_pdf_open(path.as_ptr()) }).map(Self)
         }
 

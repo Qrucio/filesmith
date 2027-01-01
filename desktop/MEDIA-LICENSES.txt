@@ -1,19 +1,10 @@
-FileSmith uses the system libmpv shared library for audio and video playback.
-Source code and license information: https://github.com/mpv-player/mpv
-The distribution's mpv build determines which optional components it includes.
-
-Linux may use the system OpenH264 library to show the first frame of a video.
-https://github.com/cisco/openh264
-
-Linux PDF rendering uses the system Poppler GLib and Cairo libraries when available.
-https://poppler.freedesktop.org/
-https://www.cairographics.org/
-
-FileSmith also invokes the system's pdftotext, pdftoppm and ffmpeg executables.
-https://ffmpeg.org/
-
-These libraries and executables are not bundled with FileSmith.
-
+FileSmith Linux releases include libmpv, FFmpeg, OpenH264, Poppler GLib,
+Poppler utilities, Cairo, OpenSSL and their runtime dependencies. Development
+builds can use the system libraries. The executable unpacks its own runtime
+under ${XDG_CACHE_HOME:-$HOME/.cache}/filesmith/runtime/<digest>/ on launch.
+THIRD-PARTY.txt there and in the distribution archive contains package versions,
+source links and copyright and license notices. The release packaging scripts
+are in the scripts directory at https://github.com/Qrucio/filesmith.
 
 FileSmith includes librqbit for BitTorrent playback under the Apache License 2.0.
 https://github.com/ikatson/rqbit

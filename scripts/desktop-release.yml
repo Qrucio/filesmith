@@ -20,7 +20,7 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake pkg-config libssl-dev zip unzip libmpv2 libpoppler-glib8 poppler-utils ffmpeg
+          sudo apt-get install -y build-essential cmake pkg-config libssl-dev zip unzip bubblewrap patchelf curl libmpv2 libpoppler-glib8 poppler-utils ffmpeg
       - run: scripts/package-desktop.sh
       - name: Publish release
         env:
