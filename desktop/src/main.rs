@@ -1,4 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod archive;
+mod archive_view;
 mod cinema;
 mod close_guard;
 mod engine;
@@ -21,6 +23,7 @@ mod print;
 mod runtime;
 mod session;
 mod staging;
+mod svg_preview;
 mod syntax;
 mod text_view;
 mod ui;
@@ -199,6 +202,7 @@ struct Doc {
     text_meta: Option<text_view::TextMeta>,
     goto_input: Option<TextEdit>,
     large_doc: Option<large_text::LargeDoc>,
+    archive: Option<archive_view::ArchiveState>,
     explorer: Option<explorer::Explorer>,
     explorer_open: Option<bool>,
     find_input: TextEdit,
@@ -426,6 +430,7 @@ struct State {
     pending_close: Option<close_guard::Request>,
     print_dialog: Option<print::DialogState>,
     stream_form: Option<cinema::Form>,
+    archive_create: Option<archive_view::CreateDialog>,
     restoring: bool,
     starting: bool,
     playback: Option<mpv::Playback>,
@@ -472,6 +477,7 @@ impl State {
             pending_close: None,
             print_dialog: None,
             stream_form: None,
+            archive_create: None,
             restoring: false,
             starting: false,
             playback: None,
@@ -605,6 +611,7 @@ impl State {
             text_meta: None,
             goto_input: None,
             large_doc: None,
+            archive: None,
             explorer: None,
             explorer_open: None,
             find_input: TextEdit::new(""),
@@ -984,10 +991,20 @@ impl State {
                         d.error = None;
                         if let Some(text_doc) = res.text_doc {
                             d.body = Some(text_view::build_edit(&text_doc));
-                            d.text_meta = Some(text_view::TextMeta::from_loaded(&text_doc));
+                            let mut meta = text_view::TextMeta::from_loaded(&text_doc);
+                            if d.path
+                                .as_deref()
+                                .is_some_and(|p| engine::extension(p) == "svg")
+                            {
+                                meta.enable_svg(&text_doc.content);
+                            }
+                            d.text_meta = Some(meta);
                         }
                         if let Some(large_doc) = res.large_doc {
                             d.large_doc = Some(large_doc);
+                        }
+                        if let Some(archive_idx) = res.archive {
+                            d.archive = Some(archive_view::ArchiveState::new(archive_idx));
                         }
                         if let Some(ex) = res.explorer
                             && d.explorer.is_none()
@@ -1775,6 +1792,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
                 Kind::Pdf => pdf_view::reader(s, d, &t, w, height, full),
                 Kind::Text => text_view::reader(s, d, &t, w, height),
+                Kind::Archive => archive_view::reader(s, d, &t, w, height),
             }
         }
     } else {
@@ -1786,6 +1804,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .is_some_and(|d| d.kind() == Kind::Video && d.error.is_none())
     {
         132.
+    } else if s
+        .doc()
+        .is_some_and(|d| d.kind() == Kind::Archive && d.error.is_none())
+    {
+        42.
     } else {
         16.
     };
@@ -1853,6 +1876,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.stream_form.is_some() {
         root = root.child(cinema::dialog(s, &t, w, h));
     }
+    if s.archive_create.is_some() {
+        root = root.child(archive_view::create_dialog(s, &t, w, h));
+    }
     if s.drop_hover {
         root = root.child(
             el().key("file-drop-target")
@@ -1886,6 +1912,15 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
     }
     if s.print_dialog.is_some() {
         return print::key(s, key, mods, tx);
+    }
+    if s.archive_create.is_some() {
+        return archive_view::create_dialog_key(s, key, tx);
+    }
+    if s.doc()
+        .and_then(|d| d.archive.as_ref())
+        .is_some_and(|ar| ar.has_blocking_overlay())
+    {
+        return archive_view::key(s, key, mods, tx);
     }
     if s.tab_menu.is_some() {
         return tabs::menu::on_key(s, key, mods, tx);
@@ -1949,6 +1984,11 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
     }
     match key {
         Key::Command('q') => tx.request_quit(),
+        Key::Command('n')
+            if mods.shift && s.doc().is_some_and(|d| d.kind() == Kind::Archive && !d.loading) =>
+        {
+            archive_view::open_new_folder(s, tx)
+        }
         Key::Command('n') => new_note(s, tx),
         Key::Command('p')
             if mods.shift
@@ -1958,7 +1998,7 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
                         .is_some_and(|m| m.format == writing::TextFormat::Markdown)
                 }) =>
         {
-            text_view::toggle_markdown(s, tx)
+            text_view::toggle_preview_mode(s, tx)
         }
         Key::Command('p') if !mods.shift => print::open(s, tx),
         Key::Command('u')
@@ -1985,20 +2025,6 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
         {
             text_view::open_goto(s, tx)
         }
-        Key::Text(c)
-            if mods.alt
-                && !mods.ctrl
-                && !mods.cmd
-                && c.eq_ignore_ascii_case("z")
-                && s.doc().is_some_and(|d| {
-                    d.kind() == Kind::Text
-                        && !d.loading
-                        && d.large_doc.is_none()
-                        && d.text_meta.as_ref().is_some_and(|m| m.format.lang().is_some())
-                }) =>
-        {
-            text_view::toggle_wrap(s, tx)
-        }
         Key::Command('s')
             if s.doc()
                 .is_some_and(|d| d.kind() == Kind::Text && !d.loading && d.large_doc.is_none()) =>
@@ -2018,9 +2044,9 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
         }
         Key::Command('f') | Key::Function(3)
             if s.doc()
-                .is_some_and(|d| matches!(d.kind(), Kind::Text | Kind::Pdf) && !d.loading) =>
+                .is_some_and(|d| matches!(d.kind(), Kind::Text | Kind::Pdf | Kind::Archive) && !d.loading) =>
         {
-            if matches!(key, Key::Function(3)) {
+            if matches!(key, Key::Function(3)) && s.doc().is_some_and(|d| d.kind() != Kind::Archive) {
                 repeat_find(s, if mods.shift { -1 } else { 1 }, tx);
             } else {
                 open_find(s, tx);
@@ -2031,6 +2057,8 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
                 s.doc_mut().unwrap().pdf_jump_edit = false;
             } else if s.doc().is_some_and(|d| d.kind() == Kind::Text) {
                 text_view::close_search(s, tx);
+            } else if s.doc().is_some_and(|d| d.kind() == Kind::Archive) {
+                archive_view::close_search(s, tx);
             } else {
                 s.doc_mut().unwrap().find_open = false;
             }
@@ -2060,13 +2088,35 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
         {
             pdf_annot::ui::key(s, key, mods, tx);
         }
+        Key::Escape
+            if s.doc().is_some_and(|d| {
+                d.archive.as_ref().is_some_and(|ar| ar.address_editing)
+            }) =>
+        {
+            archive_view::close_address(s, tx);
+        }
         Key::Escape => tx.set_full_screen(false),
         Key::Function(11) => s.toggle_focus(tx),
         Key::Command('/') | Key::Function(1) => s.shortcuts = true,
+        Key::Text(c)
+            if mods.alt
+                && !mods.ctrl
+                && !mods.cmd
+                && c.eq_ignore_ascii_case("d")
+                && s.doc().is_some_and(|d| d.kind() == Kind::Archive && !d.loading) =>
+        {
+            archive_view::open_address(s, tx);
+        }
+        Key::Up | Key::Down | Key::Home | Key::End
+            if s.doc().is_some_and(|d| d.kind() == Kind::Archive && d.find_open) =>
+        {
+            archive_view::key(s, key, mods, tx);
+        }
         _ if s.doc().is_some_and(|d| {
             d.pdf_jump_edit
                 || d.find_open
                 || d.goto_input.is_some()
+                || d.archive.as_ref().is_some_and(|ar| ar.address_editing)
         }) =>
         {
             return false;
@@ -2082,6 +2132,7 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
                 && pdf_view::grid_columns(d) < 2
         }) && pdf_annot::ui::key(s, key, mods, tx) => {}
         _ if pdf_view::key(s, key, mods, tx) => {}
+        _ if archive_view::key(s, key, mods, tx) => {}
         _ => return s.viewer_key(key, tx),
     }
     true

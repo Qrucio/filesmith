@@ -175,6 +175,7 @@ fn file_icon<'a>(icons: &'a Icons, path: &Path) -> &'a Pixels {
             Ok(Kind::Image) => &icons.image,
             Ok(Kind::Audio) => &icons.audio_lines,
             Ok(Kind::Video) => &icons.film,
+            Ok(Kind::Archive) => &icons.archive,
             _ => &icons.file_text,
         }
     }

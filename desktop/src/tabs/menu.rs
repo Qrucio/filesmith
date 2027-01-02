@@ -106,6 +106,7 @@ enum Action {
     OpenFiles,
     Stream,
     Note,
+    NewArchive,
     Duplicate(u64),
     Print(u64),
     Reveal(u64),
@@ -171,6 +172,7 @@ fn entries(s: &State, target: Option<u64>) -> Vec<Entry> {
                 },
                 true,
             ),
+            item(Action::NewArchive, "New ZIP archive…", "", true),
         ];
         if !s.closed.is_empty() {
             items.extend([Entry::Separator, reopen]);
@@ -261,6 +263,7 @@ fn run(s: &mut State, action: Action, tx: &mut Tx) {
         Action::OpenFiles => choose_files(s, tx),
         Action::Stream => cinema::show(s, tx),
         Action::Note => new_note(s, tx),
+        Action::NewArchive => archive_view::create_new(s, tx),
         Action::Duplicate(id) => {
             s.duplicate_tab(id);
             s.reveal(tx);

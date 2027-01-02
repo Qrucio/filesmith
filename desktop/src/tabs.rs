@@ -19,6 +19,7 @@ fn file_icon(icons: &Icons, kind: Kind) -> &Pixels {
         Kind::Video => &icons.film,
         Kind::Audio => &icons.audio_lines,
         Kind::Image => &icons.image,
+        Kind::Archive => &icons.archive,
     }
 }
 

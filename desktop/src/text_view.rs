@@ -86,6 +86,7 @@ pub(crate) struct TextMeta {
     pub format: TextFormat,
     pub dirty: bool,
     markdown: markdown::Markdown,
+    pub svg: Option<crate::svg_preview::SvgState>,
     positions: [[f32; 2]; 2],
     match_idx: usize,
     matches: std::cell::OnceCell<Vec<std::ops::Range<usize>>>,
@@ -97,8 +98,6 @@ pub(crate) struct TextMeta {
     pub history_preview: Option<HistoryPreview>,
     pub tokens: Vec<Token>,
     pub gutter_lines: usize,
-    pub gutter_text: String,
-    pub code_wrap: bool,
 }
 
 fn compute_tokens(format: TextFormat, text: &str) -> Vec<Token> {
@@ -111,33 +110,16 @@ fn compute_tokens(format: TextFormat, text: &str) -> Vec<Token> {
     }
 }
 
-fn build_gutter(lines: usize) -> String {
-    let digits = lines.to_string().len().max(2);
-    let mut out = String::with_capacity(lines * (digits + 1));
-    for i in 1..=lines {
-        if i > 1 {
-            out.push('\n');
-        }
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{i:>digits$}");
-    }
-    out
-}
-
 impl TextMeta {
     pub(crate) fn from_loaded(loaded: &writing::LoadedText) -> Self {
         let lines = line_count(&loaded.content);
-        let gutter_text = if loaded.format.lang().is_some() {
-            build_gutter(lines)
-        } else {
-            String::new()
-        };
         let mut markdown = markdown::Markdown::default();
         if loaded.format == TextFormat::Markdown {
             markdown.update(&loaded.content);
         }
         Self {
             markdown,
+            svg: None,
             positions: [[0.; 2]; 2],
             match_idx: 0,
             matches: Default::default(),
@@ -152,9 +134,11 @@ impl TextMeta {
             history_preview: None,
             tokens: compute_tokens(loaded.format, &loaded.content),
             gutter_lines: lines,
-            gutter_text,
-            code_wrap: false,
         }
+    }
+
+    pub(crate) fn enable_svg(&mut self, source: &str) {
+        self.svg = Some(crate::svg_preview::SvgState::new(source));
     }
 
     pub(crate) fn refresh_code(&mut self, text: &str) {
@@ -167,6 +151,9 @@ impl TextMeta {
         if self.format == TextFormat::Markdown {
             self.markdown.update(text);
         }
+        if let Some(svg) = self.svg.as_mut() {
+            svg.refresh(text);
+        }
         if self.format.lang().is_none() {
             return;
         }
@@ -174,7 +161,6 @@ impl TextMeta {
         let lines = line_count(text);
         if lines != self.gutter_lines {
             self.gutter_lines = lines;
-            self.gutter_text = build_gutter(lines);
         }
     }
 }
@@ -299,18 +285,6 @@ pub(crate) fn close_search(s: &mut State, tx: &mut Tx) {
     if let Some(d) = s.doc_mut() {
         d.find_open = false;
         s.focus_document(tx);
-    }
-}
-
-pub(crate) fn toggle_wrap(s: &mut State, tx: &mut Tx) {
-    if let Some(d) = s.doc_mut().filter(|d| d.kind() == Kind::Text && !d.loading)
-        && let Some(meta) = d.text_meta.as_mut()
-        && meta.format.lang().is_some()
-    {
-        meta.code_wrap = !meta.code_wrap;
-        let id = d.id;
-        tx.focus(format!("doc-body-{id}"), false);
-        tx.instant();
     }
 }
 
@@ -843,7 +817,6 @@ pub(crate) fn save_to_path(
                     meta.markdown.update(&te.text);
                 }
                 meta.tokens.clear();
-                meta.gutter_text.clear();
                 meta.gutter_lines = 0;
             }
         }
@@ -1028,7 +1001,57 @@ fn save_button(
     btn
 }
 
-fn toolbar(s: &State, d: &Doc, te: &TextEdit, meta: &TextMeta, t: &Theme, width: f32) -> El {
+pub(crate) fn toggle_preview_mode(s: &mut State, tx: &mut Tx) {
+    toggle_markdown(s, tx);
+}
+
+fn cycle_svg_backdrop(s: &mut State, id: u64, tx: &mut Tx) {
+    if let Some(d) = s.docs.iter_mut().find(|d| d.id == id)
+        && let Some(svg) = d.text_meta.as_mut().and_then(|m| m.svg.as_mut())
+    {
+        svg.backdrop = svg.backdrop.next();
+        tx.instant();
+    }
+}
+
+fn zoom_svg(
+    s: &mut State,
+    id: u64,
+    factor: f32,
+    reset: bool,
+    vp: Option<crate::svg_preview::SvgViewport>,
+    tx: &mut Tx,
+) {
+    if let Some(d) = s.docs.iter_mut().find(|d| d.id == id)
+        && let Some(te) = d.body.as_ref()
+        && let Some(svg) = d.text_meta.as_mut().and_then(|m| m.svg.as_mut())
+    {
+        if reset {
+            svg.reset_view();
+        } else if let Some(vp) = vp {
+            let target = svg.zoom * factor;
+            vp.zoom_at(&mut svg.zoom, &mut svg.pan, target, vp.w * 0.5, vp.h * 0.5);
+            svg.ensure_resolution(&te.text);
+        } else {
+            svg.zoom = (svg.zoom * factor).clamp(
+                crate::svg_preview::MIN_ZOOM,
+                crate::svg_preview::MAX_ZOOM,
+            );
+            svg.ensure_resolution(&te.text);
+        }
+        tx.instant();
+    }
+}
+
+fn toolbar(
+    s: &State,
+    d: &Doc,
+    te: &TextEdit,
+    meta: &TextMeta,
+    t: &Theme,
+    width: f32,
+    avail_h: f32,
+) -> El {
     let ic = &s.icons;
     let id = d.id;
     let rich = meta.format.is_rich();
@@ -1285,6 +1308,131 @@ fn toolbar(s: &State, d: &Doc, te: &TextEdit, meta: &TextMeta, t: &Theme, width:
                         }),
                     );
         }
+    } else if let Some(svg) = &meta.svg {
+        let dims = svg.dims.as_deref().unwrap_or("Vector");
+        let svg_vp = svg.px.as_ref().map(|(_, rw, rh)| {
+            let (canvas_w, canvas_h) = svg_canvas_dims(width, avail_h, width < 640.);
+            crate::svg_preview::SvgViewport {
+                w: canvas_w,
+                h: canvas_h,
+                rw: *rw,
+                rh: *rh,
+                pad: 28.,
+            }
+        });
+        bar = bar.child(t.label("SVG", 13., 600., t.ink).pl(4.));
+        if width >= 760. {
+            bar = bar
+                .child(el().w(6.))
+                .child(t.vdivider(14.))
+                .child(el().w(6.))
+                .child(t.number(dims, t.soft));
+        }
+        if width >= 440. {
+            let zoomed = (svg.zoom - 1.0).abs() > 0.01;
+            let pct_label = if zoomed {
+                format!("{:.0}%", svg.zoom * 100.)
+            } else {
+                "Fit".into()
+            };
+            bar = bar
+                .child(el().w(6.))
+                .child(t.vdivider(14.))
+                .child(el().w(6.));
+            if width >= 600. {
+                bar = bar
+                    .child(
+                        t.ghost_icon_label("svg-bg-toggle", svg.backdrop.label(), &ic.image, false)
+                            .h(26.)
+                            .help("Cycle preview backdrop (Grid / Dark / Light)")
+                            .help_delay(0.45)
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
+                                cycle_svg_backdrop(s, id, tx)
+                            }),
+                    )
+                    .child(el().w(4.));
+            }
+            bar = bar
+                .child(
+                    t.icon_btn("svg-zoom-out", "Zoom out preview (Scroll down)", &ic.minus, false)
+                        .size(26., 26.)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            zoom_svg(s, id, 1. / 1.25, false, svg_vp, tx)
+                        }),
+                )
+                .child(
+                    row()
+                        .key("svg-zoom-reset")
+                        .role("button")
+                        .cursor(Cursor::ResizeEw)
+                        .h(24.)
+                        .min_w(42.)
+                        .px(6.)
+                        .center()
+                        .radius(5.)
+                        .fill(if zoomed {
+                            t.active_bg
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .hover(if zoomed { t.active_bg } else { t.hover })
+                        .help("Click to fit · Drag to zoom · Scroll wheel & drag on preview")
+                        .click_slop(4.)
+                        .on_drag(move |s: &mut State, drag: &mut rune::Drag, tx: &mut Tx| {
+                            let Some(d) = s.docs.iter_mut().find(|d| d.id == id) else {
+                                return;
+                            };
+                            let (Some(te), Some(svg)) = (
+                                d.body.as_ref(),
+                                d.text_meta.as_mut().and_then(|m| m.svg.as_mut()),
+                            ) else {
+                                return;
+                            };
+                            if drag.phase == rune::Phase::Down {
+                                drag.data = svg.zoom;
+                                drag.data_xy = svg.pan;
+                            } else if drag.cancelled() {
+                                svg.zoom = drag.data;
+                                svg.pan = drag.data_xy;
+                            } else if drag.dx.abs() > 4. {
+                                svg.zoom = drag.data;
+                                svg.pan = drag.data_xy;
+                                let stops = (drag.dx - drag.dx.signum() * 4.) / 96.;
+                                let target = drag.data * stops.exp2();
+                                if let Some(vp) = svg_vp {
+                                    vp.zoom_at(
+                                        &mut svg.zoom,
+                                        &mut svg.pan,
+                                        target,
+                                        vp.w * 0.5,
+                                        vp.h * 0.5,
+                                    );
+                                } else {
+                                    svg.zoom = target.clamp(
+                                        crate::svg_preview::MIN_ZOOM,
+                                        crate::svg_preview::MAX_ZOOM,
+                                    );
+                                }
+                                svg.ensure_resolution(&te.text);
+                            }
+                            tx.instant();
+                        })
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            zoom_svg(s, id, 1.0, true, svg_vp, tx)
+                        })
+                        .child(t.number(
+                            pct_label,
+                            if zoomed { t.active_ink } else { t.muted },
+                        )),
+                )
+                .child(
+                    t.icon_btn("svg-zoom-in", "Zoom in preview (Scroll up)", &ic.plus, false)
+                        .size(26., 26.)
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            zoom_svg(s, id, 1.25, false, svg_vp, tx)
+                        }),
+                );
+        }
     } else {
         let kind_label = meta.format.lang().map_or("Plain text", Lang::label);
         let detail = if !te.selected().is_empty() {
@@ -1323,6 +1471,7 @@ fn toolbar(s: &State, d: &Doc, te: &TextEdit, meta: &TextMeta, t: &Theme, width:
             .child(el().w(8.));
     }
     if !rich
+        && (meta.svg.is_none() || width >= 600.)
         && (meta.format != TextFormat::Markdown
             || (width >= 1040. && meta.markdown.mode != markdown::Mode::Preview))
     {
@@ -1348,19 +1497,6 @@ fn toolbar(s: &State, d: &Doc, te: &TextEdit, meta: &TextMeta, t: &Theme, width:
                 }),
             )
             .child(el().w(4.));
-    }
-    if meta.format.lang().is_some() {
-        bar = bar.child(
-            icon_tool(
-                t,
-                "txt-wrap",
-                "Toggle word wrap (Alt+Z)",
-                &ic.unwrap,
-                meta.code_wrap,
-                true,
-            )
-            .on_press(toggle_wrap),
-        );
     }
     bar = bar
         .child(
@@ -1759,6 +1895,16 @@ fn sheet_inset(pane: f32, split: bool) -> f32 {
     ((pane - 780.) * 0.5).max(0.).floor() + padding
 }
 
+fn svg_canvas_dims(body_w: f32, avail_h: f32, stacked: bool) -> (f32, f32) {
+    if stacked {
+        let canvas_h = (avail_h * 0.45).round().max(140.);
+        (body_w, canvas_h)
+    } else {
+        let half = (body_w / 2.).floor();
+        (body_w - half, avail_h.max(120.))
+    }
+}
+
 fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El {
     let ic = &s.icons;
     let Some(live_te) = d.body.as_ref() else {
@@ -1874,7 +2020,15 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
         } else if let Some(input) = &d.goto_input {
             goto_bar(input, t, ic, body_w, line_count(&active_te.text))
         } else {
-            toolbar(s, d, active_te, meta, t, body_w)
+            toolbar(
+                s,
+                d,
+                active_te,
+                meta,
+                t,
+                body_w,
+                (height - TOOLBAR_H).max(120.),
+            )
         },
     );
 
@@ -1882,6 +2036,18 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
         top_chrome += 44.;
         main_col = main_col.child(preview_banner(id, &preview.label, t));
     }
+
+    let svg_split = meta.svg.is_some();
+    let svg_stacked = svg_split && body_w < 640.;
+    let avail_h = (height - top_chrome).max(120.);
+    let (code_pane_w, code_pane_h) = if svg_split && svg_stacked {
+        let (_, ch) = svg_canvas_dims(body_w, avail_h, true);
+        (body_w, (avail_h - ch).max(120.))
+    } else if svg_split {
+        ((body_w / 2.).floor(), avail_h)
+    } else {
+        (body_w, avail_h)
+    };
 
     let scale = s.font_scale;
     let body_style = if meta.format.is_rich() || rendered || visual {
@@ -1915,13 +2081,12 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
             color(if t.light { "#2452ff28" } else { "#6b93ff40" }),
         )
         .no_focus_ring()
-        .w_full()
-        .min_h((height - top_chrome).max(120.))
+        .min_h(code_pane_h)
         .text_highlights(highlights);
+    if code_lang.is_none() {
+        editor = editor.w_full();
+    }
     if let Some(lang) = code_lang {
-        if !meta.code_wrap {
-            editor = editor.no_wrap_range(0..active_te.text.len());
-        }
         if !previewing {
             editor = editor.on_input_key(move |s: &mut State, ev, _tx| {
                 if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt {
@@ -1987,49 +2152,18 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
         })
         .scroll_margin(24.);
     if let Some(_lang) = code_lang {
-        let lines = if previewing {
-            line_count(&active_te.text)
-        } else {
-            meta.gutter_lines.max(1)
-        };
-        let gutter = if previewing {
-            build_gutter(lines)
-        } else {
-            meta.gutter_text.clone()
-        };
-        let digits = lines.to_string().len().max(2);
-        let gutter_w = (digits as f32 * 8.2 * scale + 24.).round();
-        let code_row = if meta.code_wrap {
-            row().w(body_w)
-        } else {
-            row().min_w(body_w)
-        }
-        .key(format!("doc-sheet-{id}"))
-        .child(
-            col()
-                .w(gutter_w)
-                .min_h((height - top_chrome).max(120.))
-                .pt(18.)
-                .pb(120.)
-                .pl(12.)
-                .pr(12.)
-                .fill(t.paper_bg())
-                .border_sides([0., 1., 0., 0.], t.line)
-                .sticky_left(0.)
-                .child(
-                    rune::text(gutter)
-                        .font(
-                            rune::TextStyle::new(12.5 * scale, 400.)
-                                .family(rune::Family::Named("IBM Plex Mono"))
-                                .lh(CODE_LINE_H * scale),
-                        )
-                        .color(t.soft),
-                ),
-        )
-        .child(editor.pl(14.).pr(32.).pt(18.).pb(120.).grow(1.));
-        if !meta.code_wrap {
-            scroll = scroll.scroll_x();
-        }
+        // Code always soft-wraps to the available pane width.
+        let code_row = row()
+            .w(code_pane_w)
+            .key(format!("doc-sheet-{id}"))
+            .child(
+                editor
+                    .w(code_pane_w)
+                    .pl(18.)
+                    .pr(20.)
+                    .pt(18.)
+                    .pb(120.),
+            );
         scroll = scroll.child(code_row);
     } else {
         // The margins belong to the input. Rune hit-tests its padding against
@@ -2044,7 +2178,157 @@ fn editable_reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32) -> El
                 .child(editor.px(inset).pt(top).pb(120.)),
         );
     }
-    if split && let Some(preview) = &meta.markdown.rendered {
+    if let Some(svg) = &meta.svg {
+        let (canvas_w, canvas_h) = svg_canvas_dims(body_w, avail_h, svg_stacked);
+        let mut preview_pane = crate::svg_preview::preview_surface(
+            format!("svg-preview-split-{id}"),
+            svg.px.as_ref(),
+            svg.backdrop,
+            t,
+            canvas_w,
+            canvas_h,
+            svg.zoom,
+            svg.pan,
+            28.,
+        )
+        .border_sides(
+            if svg_stacked {
+                [0., 0., 1., 0.]
+            } else {
+                [0., 0., 0., 1.]
+            },
+            t.edge,
+        );
+        if let Some((_, rw, rh)) = svg.px.as_ref() {
+            let vp = crate::svg_preview::SvgViewport {
+                w: canvas_w,
+                h: canvas_h,
+                rw: *rw,
+                rh: *rh,
+                pad: 28.,
+            };
+            preview_pane = preview_pane
+                .on_drag(move |s: &mut State, drag: &mut rune::Drag, tx: &mut Tx| {
+                    if drag.phase == rune::Phase::Up || drag.cancelled() {
+                        tx.set_cursor(None);
+                    }
+                    let Some(d) = s.docs.iter_mut().find(|d| d.id == id) else {
+                        return;
+                    };
+                    let (Some(te), Some(svg)) = (
+                        d.body.as_ref(),
+                        d.text_meta.as_mut().and_then(|m| m.svg.as_mut()),
+                    ) else {
+                        return;
+                    };
+                    if drag.phase == rune::Phase::Down {
+                        if drag.clicks == 2 {
+                            vp.inspect_at(&mut svg.zoom, &mut svg.pan, drag.x, drag.y);
+                            svg.ensure_resolution(&te.text);
+                        }
+                        drag.data_xy = svg.pan;
+                        drag.data_rect = [0., 0., 0., 0.];
+                        if vp.can_pan(svg.zoom) {
+                            tx.set_cursor(Some(Cursor::Grabbing));
+                        }
+                    } else if drag.cancelled() {
+                        svg.pan = drag.data_xy;
+                    } else {
+                        let [prev_dx, prev_dy, ..] = drag.data_rect;
+                        let speed = if drag.press_mods().shift { 0.25 } else { 1. };
+                        vp.pan_by(
+                            svg.zoom,
+                            &mut svg.pan,
+                            (drag.dx - prev_dx) * speed,
+                            (drag.dy - prev_dy) * speed,
+                        );
+                        drag.data_rect = [drag.dx, drag.dy, 0., 0.];
+                    }
+                    tx.instant();
+                })
+                .on_smart_magnify(move |s: &mut State, x, y, tx| {
+                    if let Some(d) = s.docs.iter_mut().find(|d| d.id == id)
+                        && let (Some(te), Some(svg)) = (
+                            d.body.as_ref(),
+                            d.text_meta.as_mut().and_then(|m| m.svg.as_mut()),
+                        )
+                    {
+                        vp.inspect_at(&mut svg.zoom, &mut svg.pan, x, y);
+                        svg.ensure_resolution(&te.text);
+                    }
+                    tx.instant();
+                    true
+                })
+                .on_wheel(move |s: &mut State, e: rune::WheelEvent, tx| {
+                    if let Some(d) = s.docs.iter_mut().find(|d| d.id == id)
+                        && let (Some(te), Some(svg)) = (
+                            d.body.as_ref(),
+                            d.text_meta.as_mut().and_then(|m| m.svg.as_mut()),
+                        )
+                    {
+                        if (e.precise || e.touch) && !e.notch && !e.mods.cmd && !e.mods.ctrl {
+                            vp.pan_by(svg.zoom, &mut svg.pan, e.dx, e.dy);
+                        } else {
+                            let delta = e.ticks.map_or(e.dy / 220., |ticks| ticks * 1.25_f32.ln());
+                            let factor = delta.clamp(-0.7, 0.7).exp();
+                            let target = svg.zoom * factor;
+                            vp.zoom_at(&mut svg.zoom, &mut svg.pan, target, e.x, e.y);
+                            svg.ensure_resolution(&te.text);
+                        }
+                    }
+                    tx.instant();
+                    true
+                })
+                .on_magnify(move |s: &mut State, e: rune::MagnifyEvent, tx| {
+                    if let Some(d) = s.docs.iter_mut().find(|d| d.id == id)
+                        && let (Some(te), Some(svg)) = (
+                            d.body.as_ref(),
+                            d.text_meta.as_mut().and_then(|m| m.svg.as_mut()),
+                        )
+                    {
+                        let target = svg.zoom * (1. + e.delta);
+                        vp.zoom_at(&mut svg.zoom, &mut svg.pan, target, e.x, e.y);
+                        svg.ensure_resolution(&te.text);
+                    }
+                    tx.instant();
+                    true
+                });
+        }
+        if let Some(err) = &svg.error {
+            preview_pane = preview_pane.child(
+                row()
+                    .key(format!("svg-split-err-{id}"))
+                    .absolute(12., 12.)
+                    .px(10.)
+                    .py(6.)
+                    .radius(7.)
+                    .fill(t.stage)
+                    .border(1., t.bad)
+                    .child(
+                        t.label(format!("SVG error: {err}"), 12., 500., t.bad)
+                            .max_w((canvas_w - 48.).max(100.))
+                            .truncate_middle(),
+                    ),
+            );
+        }
+        if svg_stacked {
+            main_col = main_col.child(
+                col()
+                    .w_full()
+                    .grow(1.)
+                    .child(preview_pane)
+                    .child(col().w(code_pane_w).h(code_pane_h).child(scroll)),
+            );
+        } else {
+            main_col = main_col.child(
+                row()
+                    .w_full()
+                    .grow(1.)
+                    .child(col().w(code_pane_w).h_full().child(scroll))
+                    .child(preview_pane),
+            );
+        }
+    } else if split && let Some(preview) = &meta.markdown.rendered {
         let half = (body_w / 2.).floor();
         let preview = text_input(preview, ui::sans(16. * scale, 400.).lh(26. * scale))
             .key(format!("md-render-{id}"))

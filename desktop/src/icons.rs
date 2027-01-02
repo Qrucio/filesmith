@@ -66,6 +66,15 @@ pub struct Icons {
     pub trash: Pixels,
     pub grip: Pixels,
     pub printer: Pixels,
+    pub archive: Pixels,
+    pub download: Pixels,
+    pub shield_check: Pixels,
+    pub lock: Pixels,
+    pub arrow_up: Pixels,
+    pub chevron_down: Pixels,
+    pub chevron_up: Pixels,
+    pub copy: Pixels,
+    pub folder_plus: Pixels,
 }
 
 impl Icons {
@@ -124,6 +133,15 @@ impl Icons {
             trash: Pixels::new(),
             grip: Pixels::new(),
             printer: Pixels::new(),
+            archive: Pixels::new(),
+            download: Pixels::new(),
+            shield_check: Pixels::new(),
+            lock: Pixels::new(),
+            arrow_up: Pixels::new(),
+            chevron_down: Pixels::new(),
+            chevron_up: Pixels::new(),
+            copy: Pixels::new(),
+            folder_plus: Pixels::new(),
         }
     }
 
@@ -257,6 +275,33 @@ impl Icons {
             ),
             printer: raster(
                 r#"<path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8" rx="1"/>"#,
+            ),
+            archive: raster(
+                r#"<rect x="3" y="4" width="18" height="4.5" rx="1.2"/><path d="M5 8.5v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-10"/><path d="M10 13h4"/>"#,
+            ),
+            download: raster(
+                r#"<path d="M12 4v11"/><path d="m7.5 11 4.5 4.5 4.5-4.5"/><path d="M4 19h16"/>"#,
+            ),
+            shield_check: raster(
+                r#"<path d="M12 3 5 6v5.5c0 4.6 3 8.1 7 9.5 4-1.4 7-4.9 7-9.5V6l-7-3Z"/><path d="m9 12 2.2 2.2L15.5 10"/>"#,
+            ),
+            lock: raster(
+                r#"<rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>"#,
+            ),
+            arrow_up: raster(
+                r#"<path d="M12 19V5"/><path d="m6 11 6-6 6 6"/>"#,
+            ),
+            chevron_down: raster(
+                r#"<path d="m6 9 6 6 6-6"/>"#,
+            ),
+            chevron_up: raster(
+                r#"<path d="m6 15 6-6 6 6"/>"#,
+            ),
+            copy: raster(
+                r#"<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>"#,
+            ),
+            folder_plus: raster(
+                r#"<path d="M12 10v6M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#,
             ),
         }
     }

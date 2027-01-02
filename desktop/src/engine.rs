@@ -12,6 +12,7 @@ pub enum Kind {
     Pdf,
     Audio,
     Video,
+    Archive,
 }
 
 impl Kind {
@@ -19,6 +20,7 @@ impl Kind {
         let ext = extension(p);
         Ok(match ext.as_str() {
             "pdf" => Self::Pdf,
+            "zip" => Self::Archive,
             "md" | "markdown" | "mdown" | "mkd" | "txt" | "html" | "htm" | "docx" | "log"
             | "csv" | "tsv" => Self::Text,
             "flac" | "wav" | "oga" | "mka" | "weba" | "mp3" | "opus" | "ogg" | "m4a" | "aac"
@@ -97,6 +99,7 @@ pub struct Loaded {
     pub pdf_meta: Option<pdf::PdfMeta>,
     pub pdf_provisional: bool,
     pub pdf_ratios: Vec<f32>,
+    pub archive: Option<crate::archive::ArchiveIndex>,
 }
 pub fn load(
     path: &Path,
@@ -113,7 +116,8 @@ pub fn load(
         mut initial_preview,
         mut pdf_meta,
         mut pdf_ratios,
-    ) = (None, None, None, None, None, Vec::new());
+        mut archive,
+    ) = (None, None, None, None, None, Vec::new(), None);
     let mut pdf_provisional = false;
     match kind {
         Kind::Pdf => {
@@ -158,6 +162,9 @@ pub fn load(
             data.info.has_alpha = rgba.pixels().any(|p| p[3] < 255);
             initial_preview = Some((rgba, info));
         }
+        Kind::Archive => {
+            archive = Some(crate::archive::ArchiveIndex::read(path)?);
+        }
         Kind::Audio | Kind::Video => unreachable!(),
     }
     Ok(Loaded {
@@ -169,6 +176,7 @@ pub fn load(
         pdf_meta,
         pdf_provisional,
         pdf_ratios,
+        archive,
     })
 }
 pub fn command(name: &str) -> Command {

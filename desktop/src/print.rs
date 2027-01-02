@@ -236,7 +236,7 @@ pub(crate) fn can_print(d: &Doc) -> bool {
             Kind::Pdf => d.path.is_some() && !d.data.pages.is_empty(),
             Kind::Image => d.path.is_some() && !d.video.remote(),
             Kind::Text => d.body.is_some() || d.large_doc.is_some(),
-            Kind::Audio | Kind::Video => false,
+            Kind::Audio | Kind::Video | Kind::Archive => false,
         }
 }
 
@@ -258,7 +258,7 @@ pub(crate) fn open_doc(s: &mut State, doc_id: u64, tx: &mut Tx) {
     if d.error.is_some() {
         return;
     }
-    if matches!(d.kind(), Kind::Audio | Kind::Video) {
+    if matches!(d.kind(), Kind::Audio | Kind::Video | Kind::Archive) {
         s.message = "Audio and video can’t be printed.".into();
         return;
     }
@@ -290,7 +290,7 @@ pub(crate) fn open_doc(s: &mut State, doc_id: u64, tx: &mut Tx) {
         Kind::Pdf => Some(d.data.pages.len()),
         Kind::Image => Some(1),
         Kind::Text => None,
-        _ => None,
+        Kind::Audio | Kind::Video | Kind::Archive => return,
     };
     let current_page = if kind == Kind::Pdf {
         (d.page + 1).clamp(1, d.data.pages.len().max(1))
@@ -970,7 +970,7 @@ fn snapshot_job(s: &State, dlg: &DialogState, selected_pages: Option<Vec<usize>>
                 selected_pages,
             })
         }
-        Kind::Audio | Kind::Video => Err("Audio and video can’t be printed.".into()),
+        Kind::Audio | Kind::Video | Kind::Archive => Err("This file type can’t be printed.".into()),
     }
 }
 
