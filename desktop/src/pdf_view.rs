@@ -17,7 +17,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 pub(super) const TOOLBAR_H: f32 = 44.;
-const HIDE_TOOLBAR: rune::WakeKey = rune::WakeKey::new(73);
+const TOOLBAR_WAKE: rune::WakeKey = rune::WakeKey::new(73);
 const PAGE_GAP: f32 = 12.;
 const ARRANGE_COUNTS: [usize; 5] = [1, 2, 4, 8, 16];
 const GRID_GAP: f32 = 12.;
@@ -1109,12 +1109,8 @@ fn start_grid_flip(
 }
 
 pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let hide = s.pdf_toolbar.hide_at.is_some_and(|deadline| now >= deadline);
-    if hide {
-        s.pdf_toolbar.hide_at = None;
-        tx.animated();
-    }
-    poll_grid(s, now, tx) || hide
+    let toolbar_changed = s.pdf_toolbar.poll(now, tx);
+    poll_grid(s, now, tx) || toolbar_changed
 }
 
 /// Drives the 2-frame Darkline FLIP animation for PDF grid transitions (`1 <-> 2 <-> 4 <-> 8 <-> 16`).
@@ -1895,7 +1891,7 @@ pub fn key(s: &mut State, key: &rune::Key, mods: rune::Mods, tx: &mut Tx) -> boo
             } else {
                 "ref-plus"
             };
-            s.pdf_toolbar.reveal(tx);
+            s.pdf_toolbar.show_for(TOOLBAR_GRACE, tx);
             tx.focus(if mods.shift { "pdf-full" } else { first }, true);
         }
         Key::Text(c) if c == "f" => toggle_fullscreen(s, tx),
@@ -1958,7 +1954,7 @@ fn finish_toolbar_edit(s: &mut State, tx: &mut Tx, trigger: &'static str) {
         // Returning focus to the trigger would keep the auto-hide bar active.
         tx.blur();
         s.pdf_toolbar.keyboard = false;
-        s.pdf_toolbar.reveal(tx);
+        s.pdf_toolbar.show_for(TOOLBAR_GRACE, tx);
     } else {
         tx.focus(trigger, false);
     }
@@ -2206,57 +2202,133 @@ fn results_menu(
         .child(list)
 }
 
+const TOOLBAR_EXIT: f32 = 0.17;
+const TOOLBAR_GRACE: f64 = 0.38;
+
+#[derive(Default, Clone, Copy)]
+enum ToolbarPhase {
+    #[default]
+    Hidden,
+    Approaching(f64),
+    Hovered,
+    ShownUntil(f64),
+    Retracting(f64),
+}
+
 #[derive(Default)]
 pub(super) struct FullscreenToolbar {
-    hovered: bool,
+    phase: ToolbarPhase,
     keyboard: bool,
-    hide_at: Option<f64>,
 }
 
 impl FullscreenToolbar {
     fn visible(&self, d: &Doc) -> bool {
-        self.hovered || self.keyboard || self.hide_at.is_some() || d.find_open || d.pdf_jump_edit
+        matches!(self.phase, ToolbarPhase::Hovered | ToolbarPhase::ShownUntil(_))
+            || self.keyboard
+            || d.find_open
+            || d.pdf_jump_edit
     }
 
-    fn reveal(&mut self, tx: &mut Tx) {
-        let deadline = tx.clock() + 1.2;
-        self.hide_at = Some(deadline);
-        tx.wake_at_key(HIDE_TOOLBAR, deadline);
+    fn set(&mut self, phase: ToolbarPhase, tx: &mut Tx) {
+        self.phase = phase;
+        match phase {
+            ToolbarPhase::Approaching(at)
+            | ToolbarPhase::ShownUntil(at)
+            | ToolbarPhase::Retracting(at) => {
+                tx.wake_at_key(TOOLBAR_WAKE, at);
+            }
+            _ => tx.cancel_wake(TOOLBAR_WAKE),
+        }
         tx.animated();
+    }
+
+    fn show_for(&mut self, seconds: f64, tx: &mut Tx) {
+        if !matches!(self.phase, ToolbarPhase::Hovered) {
+            self.set(ToolbarPhase::ShownUntil(tx.clock() + seconds), tx);
+        }
+    }
+
+    fn hover(&mut self, over: bool, visible: bool, tx: &mut Tx) {
+        use ToolbarPhase::*;
+        match (over, self.phase) {
+            (true, Hidden) if !visible => self.set(Approaching(tx.clock() + 0.075), tx),
+            (true, _) => self.set(Hovered, tx),
+            (false, Approaching(_)) => self.set(Hidden, tx),
+            (false, Hovered) => self.set(ShownUntil(tx.clock() + TOOLBAR_GRACE), tx),
+            _ => {}
+        }
+    }
+
+    fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        use ToolbarPhase::*;
+        let next = match self.phase {
+            Approaching(at) if now >= at => Hovered,
+            ShownUntil(at) if now >= at => Retracting(now + f64::from(TOOLBAR_EXIT)),
+            Retracting(at) if now >= at => Hidden,
+            _ => return false,
+        };
+        self.set(next, tx);
+        true
     }
 }
 
-// Keep a narrow activation area at the edge when the controls are unmounted.
-// This avoids invisible tab stops and lets the document retain its full height.
-fn fullscreen_header(toolbar: El, width: f32, visible: bool) -> El {
+fn fullscreen_header(toolbar: El, width: f32, visible: bool, retracting: bool) -> El {
+    // Let a returning pointer catch the slide. The extra hover margin below the
+    // controls tolerates small overshoots without swallowing document clicks.
+    let height = if visible || retracting { TOOLBAR_H + 6. } else { PAGE_GAP };
     let edge = row()
         .key("pdf-toolbar-edge")
         .absolute(0., 0.)
-        .size(width, if visible { TOOLBAR_H } else { 6. })
+        .size(width, height)
         .keeps_text_selection()
         .wheel_passes_below()
-        .on_mount(|s: &mut State, tx| s.pdf_toolbar.reveal(tx))
-        .on_unmount(|s: &mut State, _| s.pdf_toolbar = FullscreenToolbar::default())
-        .on_press(|s: &mut State, tx: &mut Tx| s.pdf_toolbar.reveal(tx))
-        .on_hover_change(|s: &mut State, over, tx| {
-            s.pdf_toolbar.hovered = over;
-            s.pdf_toolbar.reveal(tx);
+        .on_mount(|s: &mut State, tx| s.pdf_toolbar.show_for(1.2, tx))
+        .on_unmount(|s: &mut State, tx| {
+            tx.cancel_wake(TOOLBAR_WAKE);
+            s.pdf_toolbar = FullscreenToolbar::default();
         })
+        .on_hover_change(move |s: &mut State, over, tx| s.pdf_toolbar.hover(over, visible, tx))
         .on_focus_within_change(|s: &mut State, focused, tx| {
             let keyboard = focused && tx.focus_visible();
             if keyboard != s.pdf_toolbar.keyboard {
                 s.pdf_toolbar.keyboard = keyboard;
-                s.pdf_toolbar.reveal(tx);
+                s.pdf_toolbar.show_for(TOOLBAR_GRACE, tx);
             }
         });
-    if visible {
+    if visible || retracting {
+        // Keep the same controls mounted during exit so a reversal retargets
+        // the current offset instead of replaying the entrance from offscreen.
+        let enter = Curve::tween(0.20, rune::Easing::cubic(0.18, 0.85, 0.28, 1.));
+        let exit = Curve::tween(TOOLBAR_EXIT, rune::Easing::cubic(0.42, 0., 0.65, 1.));
         edge.child(
             toolbar
-                .transition(rune::Transition::offset(0., -TOOLBAR_H))
-                .transition_motion(ease(0.16), ease(0.13)),
+                .keeps_text_selection()
+                .on_press(|s: &mut State, tx: &mut Tx| s.pdf_toolbar.show_for(TOOLBAR_GRACE, tx))
+                .wheel_passes_below()
+                .animated_changes()
+                .offset(0., if visible { 0. } else { -TOOLBAR_H })
+                .offset_motion(if visible { enter } else { exit })
+                .transition(rune::Transition::asymmetric(
+                    rune::Transition::offset(0., -TOOLBAR_H),
+                    rune::Transition::identity(),
+                ))
+                .transition_motion(enter, Curve::Instant),
         )
     } else {
-        edge
+        // Hitting the screen edge is deliberate. Only require a short dwell
+        // when skimming the wider strip, and cancel it on a quick pass.
+        edge.child(
+            el().key("pdf-toolbar-trigger")
+                .size(width, 3.)
+                .keeps_text_selection()
+                .wheel_passes_below()
+                .on_hover_change(|s: &mut State, over, tx| {
+                    if over {
+                        s.pdf_toolbar.set(ToolbarPhase::Hovered, tx);
+                    }
+                })
+                .on_press(|s: &mut State, tx: &mut Tx| s.pdf_toolbar.show_for(TOOLBAR_GRACE, tx)),
+        )
     }
 }
 
@@ -2658,7 +2730,8 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
     body_row = body_row.child(stage);
     let mut root = col().key("pdf-reader").grow(1.0).h_full().fill(t.bg);
     if fullscreen {
-        root = root.child(body_row).child(fullscreen_header(toolbar, width, show_toolbar));
+        let retracting = matches!(s.pdf_toolbar.phase, ToolbarPhase::Retracting(_));
+        root = root.child(body_row).child(fullscreen_header(toolbar, width, show_toolbar, retracting));
     } else {
         root = root.child(toolbar).child(body_row);
     }
@@ -4239,8 +4312,61 @@ mod fit_tests {
     fn expire_toolbar(rt: &mut rune::Runtime<State>) {
         rt.update(|s, tx| {
             poll(s, tx.clock() + 2., tx);
+            poll(s, tx.clock() + 2.2, tx);
         });
         settle(rt);
+    }
+
+    #[test]
+    fn fullscreen_toolbar_ignores_flybys_and_can_be_caught_mid_exit() {
+        let mut rt = reader_window((960., 640.));
+        rt.pointer_move(400., 300.);
+        rt.set_full_screen(true);
+        settle(&mut rt);
+        expire_toolbar(&mut rt);
+        rt.pointer_move(300., 10.);
+        rt.frame(0.);
+        assert!(matches!(rt.state.pdf_toolbar.phase, ToolbarPhase::Approaching(_)));
+        rt.pointer_move(300., 80.);
+        rt.frame(0.);
+        expire_toolbar(&mut rt);
+        assert!(rt.find("pdf-toolbar").is_none());
+
+        rt.pointer_move(300., 9.);
+        rt.frame(0.);
+        rt.update(|s, tx| assert!(poll(s, tx.clock() + 0.08, tx)));
+        settle(&mut rt);
+        assert!(rt.find("pdf-toolbar").is_some());
+        rt.pointer_move(300., TOOLBAR_H + 4.);
+        rt.frame(0.);
+        expire_toolbar(&mut rt);
+        assert!(rt.find("pdf-toolbar").is_some());
+
+        rt.pointer_move(300., 110.);
+        rt.frame(0.);
+        rt.update(|s, tx| assert!(!poll(s, tx.clock() + 0.2, tx)));
+        rt.pointer_move(300., 20.);
+        rt.frame(0.);
+        expire_toolbar(&mut rt);
+        assert!(rt.find("pdf-toolbar").is_some());
+        rt.pointer_move(300., 110.);
+        rt.frame(0.);
+        rt.update(|s, tx| assert!(poll(s, tx.clock() + 0.4, tx)));
+        rt.frame(0.);
+        rt.frame(0.06);
+        assert!(matches!(rt.state.pdf_toolbar.phase, ToolbarPhase::Retracting(_)));
+        let y = rt.presented("pdf-toolbar").unwrap().0[1];
+        assert!(y < 0. && y > -TOOLBAR_H, "partway through exit: {y}");
+        rt.pointer_move(300., 16.);
+        settle(&mut rt);
+        assert_eq!(rt.presented("pdf-toolbar").unwrap().0, [0., 0., 960., TOOLBAR_H]);
+        rt.pointer_move(300., 110.);
+        rt.frame(0.);
+        expire_toolbar(&mut rt);
+        assert!(rt.find("pdf-toolbar").is_none());
+        rt.pointer_move(300., 1.);
+        settle(&mut rt);
+        assert!(rt.find("pdf-toolbar").is_some());
     }
 
     #[test]
