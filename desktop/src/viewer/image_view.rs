@@ -17,12 +17,12 @@ impl ImagePreferences {
         Self {
             zoom: d.view_zoom,
             pan: d.view_pan,
-            rotation: d.view_rotation,
+            rotation: d.image_orientation(),
         }
     }
 
     pub(crate) fn apply(&self, d: &mut Doc) {
-        d.view_rotation = self.rotation % 4;
+        d.view_rotation = i32::from(self.rotation % 4);
         if self.zoom.is_finite() && self.zoom > 0. {
             d.view_zoom = self.zoom.min(MAX_ZOOM);
             d.view_pan = self.pan.map(|v| if v.is_finite() { v } else { 0. });
@@ -160,7 +160,7 @@ impl Viewport {
                 return;
             }
             Zoom::Rotate => {
-                d.view_rotation = (d.view_rotation + 1) % 4;
+                d.view_rotation += 1;
                 // Keep the same point in the middle. Clamp for display only:
                 // four turns should restore the exact crop even at an edge.
                 let [x, y] = d.view_pan;
@@ -168,7 +168,7 @@ impl Viewport {
                 return;
             }
             Zoom::RotateCCW => {
-                d.view_rotation = (d.view_rotation + 3) % 4;
+                d.view_rotation -= 1;
                 let [x, y] = d.view_pan;
                 d.view_pan = [y, -x];
                 return;
@@ -208,11 +208,11 @@ impl Viewport {
 }
 
 fn percent(scale: f32) -> String {
-    let value = scale * 100.;
-    if value < 100. && value.fract() != 0. {
-        format!("{value:.1}%")
+    let tenths = (scale * 1000.).round();
+    if tenths < 1000. && tenths % 10. != 0. {
+        format!("{:.1}%", tenths / 10.)
     } else {
-        format!("{value:.0}%")
+        format!("{:.0}%", (scale * 100.).round())
     }
 }
 
@@ -227,7 +227,7 @@ fn zoom(tx: &mut Tx, action: Zoom, animated: bool) {
         let Some(&(_, iw, ih, _)) = d.preview.as_ref() else {
             return;
         };
-        let viewport = Viewport { w, h, dpi, iw, ih }.oriented(d.view_rotation);
+        let viewport = Viewport { w, h, dpi, iw, ih }.oriented(d.image_orientation());
         viewport.change(d, action, w / 2., h / 2.);
         if animated {
             tx.animated();
@@ -265,7 +265,7 @@ impl Backdrop {
         }
     }
 
-    fn layer(self) -> El {
+    fn checker_pixels(self) -> Pixels {
         fn tile(a: [u8; 4], b: [u8; 4]) -> Pixels {
             let px = Pixels::new();
             px.set(2, 2, [a, b, b, a].concat());
@@ -275,16 +275,45 @@ impl Backdrop {
             static DARK: Pixels = tile([0x28,0x2a,0x31,255],[0x36,0x39,0x42,255]);
             static LIGHT: Pixels = tile([0xe4,0xe5,0xe8,255],[0xfa,0xfa,0xfa,255]);
         }
-        let layer = el().w_full().h_full().absolute(0., 0.);
-        let checker = match self {
+        match self {
             Self::Dark => DARK.with(Clone::clone),
             Self::Light => LIGHT.with(Clone::clone),
-            Self::White => return layer.fill(color("#ffffff")),
-            Self::Black => return layer.fill(color("#000000")),
-        };
-        layer
-            .pixels_wrap(&checker, [0., 0., 16., 16.], rune::PixelsWrap::Repeat)
-            .image_filter(rune::ImageFilter::Nearest)
+            Self::White | Self::Black => unreachable!("solid backdrop has no checker tile"),
+        }
+    }
+
+    fn layer(self) -> El {
+        let layer = el().w_full().h_full().absolute(0., 0.);
+        match self {
+            Self::Dark | Self::Light => layer
+                .pixels_wrap(
+                    &self.checker_pixels(),
+                    [0., 0., 16., 16.],
+                    rune::PixelsWrap::Repeat,
+                )
+                .image_filter(rune::ImageFilter::Nearest),
+            Self::White => layer.fill(color("#ffffff")),
+            Self::Black => layer.fill(color("#000000")),
+        }
+    }
+
+    fn swatch(self) -> El {
+        let box_el = el()
+            .size(16., 16.)
+            .radius(4.)
+            .clip_rounded(4.)
+            .border(1., color("#ffffff38"));
+        match self {
+            Self::Dark | Self::Light => box_el
+                .pixels_wrap(
+                    &self.checker_pixels(),
+                    [0., 0., 8., 8.],
+                    rune::PixelsWrap::Repeat,
+                )
+                .image_filter(rune::ImageFilter::Nearest),
+            Self::White => box_el.fill(color("#ffffff")),
+            Self::Black => box_el.fill(color("#000000")),
+        }
     }
 }
 
@@ -501,7 +530,7 @@ pub(super) fn view(
         iw: *iw,
         ih: *ih,
     }
-    .oriented(d.view_rotation);
+    .oriented(d.image_orientation());
     let scale = v.scale(d);
     let [dw, dh] = v.size(scale);
     let [x, y] = v.pan(d, scale);
@@ -550,7 +579,7 @@ pub(super) fn view(
             Cursor::ZoomIn
         })
         .on_drag(move |s: &mut State, drag: &mut Drag, tx| {
-            if drag.phase == Phase::Up {
+            if drag.phase == Phase::Up || drag.cancelled() {
                 tx.set_cursor(None);
             }
             let Some(d) = s.doc_mut() else { return };
@@ -614,7 +643,10 @@ pub(super) fn view(
     if show {
         let ic = &s.icons;
         let fit = d.view_zoom == 0.;
-        let actual = !fit && scale == 1.;
+        let actual = !fit && (scale - 1.).abs() < 1e-4;
+        let rotated = d.image_orientation() != 0;
+        let rotation_deg = u32::from(d.image_orientation()) * 90;
+        let has_alpha = d.data.info.has_alpha;
         let percent = percent(scale);
         let at_min = scale <= v.min_zoom();
         let at_max = scale >= MAX_ZOOM;
@@ -630,33 +662,50 @@ pub(super) fn view(
                 .child(el().size(1., 18.).fill(t.key_border))
         };
         let target = |el: El| el.size(HIT, HIT).radius(8.);
-        let button = |id, label| target(super::button(id, label));
-        let dims = if d.view_rotation % 2 == 1 {
+        let button = |id: &str, label: &str| target(super::button(id, label));
+        let dims = if d.image_orientation() % 2 == 1 {
             format!("{} × {} px", v.iw.round() as u32, v.ih.round() as u32)
         } else {
             dims.clone()
         };
         let sibling_pos = d.path.as_deref().and_then(sibling_position);
         let dims = metadata_label(&dims, d.data.info.file_size, sibling_pos);
-        let fixed_w = 2. * DIVIDER + 4. * HIT + READOUT + FIT + 2. * INSET;
+        let right_buttons = 2 + usize::from(has_alpha);
+        let controls_only_w = DIVIDER + (2 + right_buttons) as f32 * HIT + READOUT + FIT + 2. * INSET;
+        let show_meta = w >= controls_only_w + DIVIDER + 110.;
+        let fixed_w = controls_only_w + if show_meta { DIVIDER } else { 0. };
         let max_dims_w = (w - fixed_w - 24.).max(84.).min(320.);
         let dims_w = (dims.chars().count() as f32 * 6.8 + 18.)
             .round()
             .clamp(84., max_dims_w);
-        let line = row()
-            .center_y()
-            .px(INSET)
-            .child(
-                row().w(dims_w).center().child(
-                    rune::text(dims)
-                        .font(ui::sans(12., 400.).features("'tnum' 1"))
-                        .color(t.muted),
-                ),
-            )
-            .child(separator())
+        let mut line = row().center_y().px(INSET);
+        if show_meta {
+            line = line
+                .child(
+                    row()
+                        .w(dims_w)
+                        .center()
+                        .help(dims.clone())
+                        .help_delay(0.5)
+                        .child(
+                            rune::text(dims)
+                                .font(ui::sans(12., 400.).features("'tnum' 1"))
+                                .color(t.muted)
+                                .max_w((dims_w - 14.).max(0.))
+                                .truncate_fade(),
+                        ),
+                )
+                .child(separator());
+        }
+        line = line
             .child(
                 button("viewer-minus", "Zoom out (−)")
                     .disabled(at_min)
+                    .cursor(if at_min {
+                        Cursor::Default
+                    } else {
+                        Cursor::Pointer
+                    })
                     .on_press(|_: &mut State, tx: &mut Tx| zoom(tx, Zoom::Out, true))
                     .child(t.icon(&ic.minus, 18., if at_min { t.soft } else { t.ink })),
             )
@@ -696,6 +745,11 @@ pub(super) fn view(
             .child(
                 button("viewer-plus", "Zoom in (+)")
                     .disabled(at_max)
+                    .cursor(if at_max {
+                        Cursor::Default
+                    } else {
+                        Cursor::Pointer
+                    })
                     .on_press(|_: &mut State, tx: &mut Tx| zoom(tx, Zoom::In, true))
                     .child(t.icon(&ic.plus, 18., if at_max { t.soft } else { t.ink })),
             )
@@ -707,26 +761,90 @@ pub(super) fn view(
                     .on_press(|_: &mut State, tx: &mut Tx| zoom(tx, Zoom::Fit, true))
                     .child(t.label("Fit", 13., 500., if fit { t.active_ink } else { t.muted })),
             )
-            .child(separator())
+            .child(separator());
+        if has_alpha {
+            let backdrop = s.player.backdrop;
+            line = line.child(
+                button(
+                    "viewer-backdrop",
+                    &format!("Backdrop: {} (B)", backdrop.label()),
+                )
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.player.backdrop = s.player.backdrop.next();
+                    s.player.flash(Readout::Backdrop, tx);
+                    s.player.show_controls(tx);
+                })
+                .child(backdrop.swatch()),
+            );
+        }
+        line = line
             .child(
                 button(
                     "viewer-rotate",
-                    "Rotate (R clockwise · Shift+R counter-clockwise)",
+                    &if rotated {
+                        format!(
+                            "Rotated {rotation_deg}° · Rotate (R clockwise · Shift+R counter-clockwise)"
+                        )
+                    } else {
+                        "Rotate (R clockwise · Shift+R counter-clockwise)".into()
+                    },
                 )
+                .checked(rotated)
+                .fill(if rotated {
+                    t.active_bg
+                } else {
+                    Color::TRANSPARENT
+                })
                 .on_press(|_: &mut State, tx: &mut Tx| zoom(tx, Zoom::Rotate, true))
                 .on_press_with(rune::Mods::SHIFT, |_: &mut State, tx: &mut Tx| {
                     zoom(tx, Zoom::RotateCCW, true)
                 })
-                .child(t.icon(&ic.rotate_cw, 17., t.ink)),
+                .child(t.icon(
+                    &ic.rotate_cw,
+                    17.,
+                    if rotated { t.active_ink } else { t.ink },
+                )),
             )
             .child(target(focus_button(s, t, fullscreen)));
-        let width = dims_w + fixed_w;
+        let width = if show_meta { dims_w } else { 0. } + fixed_w;
         canvas = canvas.child(
             overlay(width, HIT + 2. * INSET, w, h)
                 .cursor(Cursor::Default)
                 .enter_in_instant()
                 .child(line),
         );
+        if fit && sibling_pos.is_some() && w >= 420. && h >= 200. {
+            let nav_size = 38.;
+            let nav_y = ((h - nav_size) * 0.5).round();
+            let nav = |id: &'static str, label: &'static str, icon: &Pixels, delta: isize, x: f32| {
+                hold_controls(
+                    super::button(id, label)
+                        .size(nav_size, nav_size)
+                        .radius(nav_size * 0.5)
+                        .fill(color("#121319cc"))
+                        .border(1., color("#ffffff1a"))
+                        .shadow(4., 16., color("#00000044"))
+                        .hover(color("#1e202be6"))
+                        .press(color("#2b2e3cf0"))
+                        .on_press(move |s: &mut State, tx: &mut Tx| {
+                            step_sibling(s, delta, tx);
+                            s.player.show_controls(tx);
+                        })
+                        .child(t.icon(icon, 18., t.ink)),
+                )
+                .absolute(x, nav_y)
+                .enter_in_instant()
+            };
+            canvas = canvas
+                .child(nav("viewer-prev", "Previous image (PgUp)", &ic.chevron_left, -1, 16.))
+                .child(nav(
+                    "viewer-next",
+                    "Next image (PgDn)",
+                    &ic.chevron_right,
+                    1,
+                    (w - nav_size - 16.).round(),
+                ));
+        }
     }
     canvas
 }
@@ -783,7 +901,7 @@ mod tests {
             dpi: 2.,
             ..PHOTO
         }
-        .oriented(restored.view_rotation);
+        .oriented(restored.image_orientation());
         assert_eq!(v.scale(&restored), 1.);
         assert_eq!(v.size(1.), [1066.5, 1600.]);
         assert_eq!(v.pan(&restored, 1.), [72., 150.]);
@@ -794,7 +912,8 @@ mod tests {
                 .oriented(rotation)
                 .change(&mut restored, Zoom::Rotate, 0., 0.);
         }
-        assert_eq!(restored.view_rotation, 0);
+        assert_eq!(restored.view_rotation, 4);
+        assert_eq!(ImagePreferences::capture(&restored).rotation, 0);
         assert_eq!(restored.view_pan, [240., -164.]);
     }
 
@@ -810,7 +929,7 @@ mod tests {
         assert_eq!(d.view_rotation, 1);
         assert_eq!(d.view_pan, [0., 0.]);
         for dpi in [1., 2.] {
-            let v = Viewport { dpi, ..PHOTO }.oriented(d.view_rotation);
+            let v = Viewport { dpi, ..PHOTO }.oriented(d.image_orientation());
             assert_eq!(v.scale(&d), v.fit());
         }
         ImagePreferences { zoom: 200., ..pref }.apply(&mut d);
@@ -894,7 +1013,8 @@ mod tests {
         assert_eq!(d.view_rotation, 0);
         assert_eq!(d.view_pan, original_pan);
         PHOTO.change(&mut d, Zoom::RotateCCW, 0., 0.);
-        assert_eq!(d.view_rotation, 3);
+        assert_eq!(d.view_rotation, -1);
+        assert_eq!(ImagePreferences::capture(&d).rotation, 3);
     }
 
     #[test]
@@ -956,5 +1076,17 @@ mod tests {
         let hidden_pos = sibling_position(&hidden).unwrap();
         assert_eq!(hidden_pos.0, 1);
         assert_eq!(hidden_pos.1, listed.0.len() + 1);
+    }
+
+    #[test]
+    fn percent_rounds_float_noise_without_losing_fractional_fit_values() {
+        assert_eq!(percent(0.425), "42.5%");
+        assert_eq!(percent(0.14), "14%");
+        assert_eq!(percent(0.29), "29%");
+        assert_eq!(percent(0.57), "57%");
+        assert_eq!(percent(0.99999), "100%");
+        assert_eq!(percent(0.01), "1%");
+        assert_eq!(percent(1.25), "125%");
+        assert_eq!(percent(16.), "1600%");
     }
 }

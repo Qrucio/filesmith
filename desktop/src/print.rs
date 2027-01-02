@@ -530,7 +530,7 @@ fn request_preview(s: &mut State) {
                 (snap, None, None)
             }
             Kind::Image if cached_source.is_none() => {
-                let ij = d.and_then(|d| Some((d.path.clone()?, d.view_rotation % 4)));
+                let ij = d.and_then(|d| Some((d.path.clone()?, d.image_orientation())));
                 (None, ij, None)
             }
             Kind::Text => (None, None, dlg.text_snapshot.clone()),
@@ -954,7 +954,7 @@ fn snapshot_job(s: &State, dlg: &DialogState, selected_pages: Option<Vec<usize>>
                 .ok_or_else(|| "This image has no file path.".to_string())?;
             Ok(PreparedJob::Image {
                 src,
-                rotation: d.view_rotation % 4,
+                rotation: d.image_orientation(),
                 orientation: dlg.orientation,
                 scale: dlg.scale,
             })

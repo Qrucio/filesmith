@@ -119,7 +119,7 @@ fn track(
     } else {
         38.
     };
-    let measure = w - 2. * (pad + gap) - art_size - time_width;
+    let measure = (w - 2. * (pad + gap) - art_size - time_width).max(0.);
     let mut metadata = col().w(measure).gap(2.).child(
         t.label(title.clone(), 14., if active { 600. } else { 500. }, t.ink)
             .w(measure)
@@ -172,6 +172,7 @@ fn track(
                     .absolute(0., 0.)
                     .fill(color("#00000088"))
                     .group_opacity(1., 0.)
+                    .group_motion(ease(0.09), ease(0.14))
                     .child(t.icon(&s.icons.audio_lines, 18., t.ink)),
             );
         }
@@ -190,9 +191,10 @@ fn track(
                 } else {
                     n.to_string()
                 };
-                t.number(text, color("#ffffffaa"))
+                t.number(text, if active { t.ink } else { color("#ffffffaa") })
             })
-            .group_opacity(1., 0.),
+            .group_opacity(1., 0.)
+            .group_motion(ease(0.09), ease(0.14)),
         );
     }
     let action = if playing {
@@ -200,6 +202,7 @@ fn track(
     } else {
         &s.icons.play
     };
+    let action_size = if album && !multi_disc { 16. } else { 20. };
     art = art.child(
         row()
             .size(art_size, art_size)
@@ -211,7 +214,8 @@ fn track(
                 color("#00000070")
             })
             .group_opacity(0., 1.)
-            .child(t.icon(action, 22., color("#ffffff"))),
+            .group_motion(ease(0.09), ease(0.14))
+            .child(t.icon(action, action_size, color("#ffffff"))),
     );
     row()
         .size(w, track_height(album))
@@ -237,6 +241,7 @@ fn track(
         } else {
             color("#ffffff12")
         })
+        .hover_motion(ease(0.09), ease(0.14))
         .press(color("#ffffff30"))
         .press_scale(0.991)
         .press_motion(ease(0.09), ease(0.16))
@@ -301,7 +306,7 @@ fn queue(s: &State, t: &Theme, order: Arc<[usize]>, w: f32, h: f32) -> El {
         count.to_string()
     };
     let row_h = track_height(album);
-    let height = ((h - 44.) / row_h).floor().max(1.).min(count as f32) * row_h;
+    let height = (count as f32 * row_h).min((h - 44.).max(row_h));
     let keys = order.clone();
     let dark = Theme::new(false, w);
     let selected = s.queue_selected().map(|id| format!("song-{id}"));
@@ -413,8 +418,11 @@ fn timeline(s: &State, d: &Doc, t: &Theme, w: f32) -> El {
             .child(
                 el().size(2., 26.)
                     .radius(1.)
-                    .absolute(x - 1., 0.)
-                    .fill(t.ink),
+                    .absolute((x - 1.).clamp(0., (w - 2.).max(0.)), 0.)
+                    .fill(color("#fff5e9"))
+                    .shadow(0., 5., color("#00000060"))
+                    .group_scale(1.12)
+                    .group_motion(ease(0.09), ease(0.14)),
             );
     } else {
         let mut track = el()
@@ -473,7 +481,7 @@ fn timeline(s: &State, d: &Doc, t: &Theme, w: f32) -> El {
                         "Show remaining time"
                     },
                 )
-                .size(if span >= 3600. { 76. } else { 56. }, 22.)
+                .size(if span >= 3600. { 76. } else { 56. }, 24.)
                 .child(el().grow(1.))
                 .on_press(|s: &mut State| s.player.remaining = !s.player.remaining)
                 .child(t.number(
@@ -491,10 +499,12 @@ fn timeline(s: &State, d: &Doc, t: &Theme, w: f32) -> El {
 fn controls(s: &State, d: &Doc, t: &Theme, w: f32, multiple: bool) -> El {
     let repeat = s.repeat_mode(d);
     let ic = &s.icons;
+    let wing = if w < 276. { 44. } else { 50. };
+    let center_gap = if w < 276. { 4. } else { 10. };
     let skip = |forward: bool| {
         let (key, label, icon) = match (forward, multiple) {
-            (true, true) => ("viewer-forward", "Next track", &ic.forward),
-            (false, true) => ("viewer-back", "Previous track", &ic.rewind),
+            (true, true) => ("viewer-forward", "Next track (N)", &ic.forward),
+            (false, true) => ("viewer-back", "Previous track (P)", &ic.rewind),
             (true, false) => ("viewer-forward", "Forward 5 seconds (→)", &ic.forward),
             _ => ("viewer-back", "Back 5 seconds (←)", &ic.rewind),
         };
@@ -514,6 +524,47 @@ fn controls(s: &State, d: &Doc, t: &Theme, w: f32, multiple: bool) -> El {
             .child(t.icon(icon, 29., color("#fffffff2")))
     };
     let rate_active = d.playback_rate != 1.;
+    let repeat_active = repeat != Repeat::Off;
+    let mut repeat_btn = button("viewer-repeat", &format!("{} (L)", repeat.label()))
+        .size(32., 32.)
+        .radius(8.)
+        .checked(repeat_active)
+        .fill(if repeat_active {
+            color("#ffffff22")
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(
+            1.,
+            if repeat_active {
+                color("#ffffff28")
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .on_press(State::repeat)
+        .child(t.icon(
+            &ic.repeat,
+            17.,
+            if repeat_active {
+                color("#fff5e9")
+            } else {
+                color("#ffffffa6")
+            },
+        ));
+    if repeat == Repeat::Track {
+        repeat_btn = repeat_btn.child(
+            row()
+                .size(13., 13.)
+                .radius(6.5)
+                .absolute(18., 1.)
+                .center()
+                .fill(color("#fff5e9"))
+                .border(1., color("#121319"))
+                .inert()
+                .child(t.label("1", 9., 700., color("#121319"))),
+        );
+    }
     row()
         .w(w)
         .center_y()
@@ -522,7 +573,7 @@ fn controls(s: &State, d: &Doc, t: &Theme, w: f32, multiple: bool) -> El {
                 "viewer-rate",
                 "Playback speed ([ / ]) · Shift-click slower · Right-click to reset",
             )
-            .w(44.)
+            .w(wing)
             .h(30.)
             .radius(7.)
             .fill(if rate_active {
@@ -530,12 +581,20 @@ fn controls(s: &State, d: &Doc, t: &Theme, w: f32, multiple: bool) -> El {
             } else {
                 Color::TRANSPARENT
             })
+            .border(
+                1.,
+                if rate_active {
+                    color("#ffffff28")
+                } else {
+                    Color::TRANSPARENT
+                },
+            )
             .on_secondary_press(|s: &mut State, _, _| s.rate(1.))
             .on_press_with(rune::Mods::SHIFT, |s: &mut State| s.rate_step(false))
             .on_press(State::rate_next)
             .child(t.label(
                 format!("{}×", d.playback_rate),
-                14.,
+                13.5,
                 500.,
                 if rate_active {
                     color("#fff5e9")
@@ -548,53 +607,124 @@ fn controls(s: &State, d: &Doc, t: &Theme, w: f32, multiple: bool) -> El {
         .child(
             row()
                 .center_y()
-                .gap(10.)
+                .gap(center_gap)
                 .child(skip(false))
                 .child(play_button(s, t, true))
                 .child(skip(true)),
         )
         .child(el().grow(1.))
-        .child(
-            row().w(44.).center().child(
-                button("viewer-repeat", &format!("{} (L)", repeat.label()))
-                    .size(32., 32.)
-                    .radius(8.)
-                    .checked(repeat != Repeat::Off)
-                    .fill(if repeat != Repeat::Off {
-                        color("#ffffff22")
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .on_press(State::repeat)
-                    .child(t.icon(
-                        &ic.repeat,
-                        17.,
-                        if repeat != Repeat::Off {
-                            color("#fff5e9")
-                        } else {
-                            color("#ffffffa6")
-                        },
-                    )),
-            ),
+        .child(row().w(wing).center().child(repeat_btn))
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MusicLayout {
+    size: f32,
+    width: f32,
+    gap: f32,
+    queue_w: f32,
+    queue_h: f32,
+    top_reserve: f32,
+    bottom_margin: f32,
+    title_size: f32,
+    detail_size: f32,
+    art_gap: f32,
+    timeline_gap: f32,
+    controls_gap: f32,
+}
+
+fn compute_layout(w: f32, h: f32, show_queue: bool) -> MusicLayout {
+    // Interpolate vertical spacing around the sleeve so it grows smoothly as
+    // the window gets taller while staying clear of the 49px top bar.
+    let room = ((h - 420.) / 220.).clamp(0., 1.);
+    let spacing = |small: f32, large: f32| (small + (large - small) * room).round();
+    let title_size = spacing(19., 24.);
+    let detail_size = spacing(14., 15.);
+    let art_gap = spacing(12., 18.);
+    let timeline_gap = spacing(14., 18.);
+    let controls_gap = spacing(6., 10.);
+    // Top toolbar sits at y=11 with height=38 (bottom=49). Reserve clearance
+    // above and a modest bottom margin so the sleeve never overlaps it.
+    let top_reserve = spacing(60., 68.);
+    let bottom_margin = spacing(16., 24.);
+    let chrome_h = art_gap
+        + (title_size * 1.32).round()
+        + 3.
+        + (detail_size * 1.35).round()
+        + timeline_gap
+        + 52. // timeline: 26 slider + 2 gap + 24 readout
+        + controls_gap
+        + 54.; // play button height
+    let max_h_size = (h - top_reserve - bottom_margin - chrome_h).max(120.);
+    let side_pad = 24.;
+    let usable = (w - 2. * side_pad).max(0.);
+    let mut gap = (w * 0.068).round().clamp(28., 88.);
+    let (max_width, queue_w) = if show_queue {
+        gap = gap.min((usable * 0.09).round().max(16.));
+        let max_player = (w * 0.36).round().clamp(280., 392.);
+        let preferred_queue = (w * 0.42).round().min(440.);
+        let min_queue = 240_f32;
+        let player_cap = (usable - gap - min_queue).max(240.).min(max_player);
+        let queue_w = (usable - gap - player_cap)
+            .min(preferred_queue)
+            .max(min_queue.min((usable - gap - 240.).max(160.)));
+        (player_cap, queue_w.round())
+    } else {
+        (
+            (w * 0.42)
+                .round()
+                .clamp(312., 408.)
+                .min(usable.max(240.)),
+            0.,
         )
+    };
+    let size = max_h_size.min(max_width).round().max(120.);
+    let width = size.max(if show_queue {
+        280_f32.min(max_width)
+    } else {
+        280_f32.min(usable.max(240.))
+    });
+    let queue_h = (h - top_reserve - bottom_margin).max(120.);
+    MusicLayout {
+        size,
+        width,
+        gap,
+        queue_w,
+        queue_h,
+        top_reserve,
+        bottom_margin,
+        title_size,
+        detail_size,
+        art_gap,
+        timeline_gap,
+        controls_gap,
+    }
+}
+
+fn format_detail_help(detail: &str, codec: &str, sample_rate: u32, channels: u32) -> String {
+    let mut parts = vec![detail.to_owned()];
+    let codec = codec.trim();
+    if !codec.is_empty() {
+        parts.push(codec.to_uppercase());
+    }
+    if sample_rate > 0 {
+        parts.push(format!("{} kHz", sample_rate as f32 / 1000.));
+    }
+    match channels {
+        1 => parts.push("Mono".into()),
+        2 => parts.push("Stereo".into()),
+        n if n > 2 => parts.push(format!("{n} channels")),
+        _ => {}
+    }
+    parts.join("  ·  ")
 }
 
 pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: bool) -> El {
     let order = s.queue();
     let multiple = order.len() > 1;
     let show_queue = multiple && !s.player.queue_hidden;
-    // Interpolate the space around the sleeve so it keeps growing as the
-    // window gets taller, including across the old compact layout breakpoint.
-    let room = ((h - 420.) / 220.).clamp(0., 1.);
-    let spacing = |small: f32, large: f32| (small + (large - small) * room).round();
-    let gap = (w * 0.068).round().clamp(28., 88.);
-    let max_width = if show_queue {
-        (w * 0.36).round().clamp(280., 392.)
-    } else {
-        (w * 0.42).round().clamp(312., 408.)
-    };
-    let size = (h - spacing(224., 278.)).min(max_width).round().max(160.);
-    let width = size.max(280.);
+    let layout = compute_layout(w, h, show_queue);
+    let size = layout.size;
+    let width = layout.width;
     let mut stage = el()
         .key("audio-player")
         .size(w, h)
@@ -616,10 +746,19 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
         });
     let mut jacket = el()
         .size(size, size)
+        .center()
         .radius(14.)
         .fill(color("#131522"))
         .border(1., color("#ffffff18"))
-        .shadow(14., 40., color("#00000066"));
+        .shadow(14., 40., color("#00000066"))
+        .child(
+            t.icon(
+                &s.icons.audio_lines,
+                (size * 0.24).round().clamp(36., 76.),
+                color("#ffffff2c"),
+            )
+            .inert(),
+        );
     if let Some(bg) = d.song.as_ref().and_then(|song| song.backdrop.as_ref()) {
         stage = stage.child(
             el().key(format!("music-backdrop-{}", d.id))
@@ -651,6 +790,30 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
                     .pixels_fit(cover, SurfaceFit::Fill),
             );
     }
+    let jacket_badge = (size * 0.2).round().clamp(40., 56.);
+    jacket = jacket.hover_group().child(
+        row()
+            .size(jacket_badge, jacket_badge)
+            .radius(jacket_badge / 2.)
+            .absolute((size - jacket_badge) / 2., (size - jacket_badge) / 2.)
+            .center()
+            .fill(color("#121319b8"))
+            .border(1., color("#ffffff2e"))
+            .shadow(4., 14., color("#00000055"))
+            .group_opacity(0., 1.)
+            .group_scale(1.06)
+            .group_motion(ease(0.12), ease(0.16))
+            .inert()
+            .child(t.icon(
+                if s.playing {
+                    &s.icons.pause
+                } else {
+                    &s.icons.play
+                },
+                (jacket_badge * 0.56).round(),
+                color("#ffffff"),
+            )),
+    );
     let mut tools = row().center_y().h(38.).px(6.).gap(4.).child(
         button("show-waveform", "Waveform timeline (W)")
             .size(30., 28.)
@@ -661,6 +824,14 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
             } else {
                 Color::TRANSPARENT
             })
+            .border(
+                1.,
+                if s.player.waveform {
+                    color("#ffffff28")
+                } else {
+                    Color::TRANSPARENT
+                },
+            )
             .on_press(|s: &mut State| {
                 s.player.waveform = !s.player.waveform;
                 if s.player.waveform {
@@ -695,6 +866,14 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
             } else {
                 Color::TRANSPARENT
             })
+            .border(
+                1.,
+                if show_queue {
+                    color("#ffffff28")
+                } else {
+                    Color::TRANSPARENT
+                },
+            )
             .on_press(|s: &mut State, tx: &mut Tx| {
                 s.player.queue_hidden = !s.player.queue_hidden;
                 tx.animated();
@@ -719,7 +898,7 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
     let top = row()
         .key("music-tools")
         .absolute(16., 11.)
-        .w(w - 32.)
+        .w((w - 32.).max(0.))
         .center_y()
         .gap(4.)
         .child(volume_controls(s, d, t))
@@ -733,19 +912,13 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
         .song
         .as_ref()
         .is_some_and(|song| !song.artist.is_empty() || !song.album.is_empty());
-    let detail_help = if credited && info.sample_rate > 0 && info.channels > 0 {
-        format!(
-            "{}  ·  {}  ·  {} kHz  ·  {} channels",
-            detail,
-            info.audio_codec.to_uppercase(),
-            info.sample_rate as f32 / 1000.,
-            info.channels
-        )
+    let detail_help = if credited && (info.sample_rate > 0 || info.channels > 0) {
+        format_detail_help(&detail, &info.audio_codec, info.sample_rate, info.channels)
     } else {
         detail.clone()
     };
     let name = t
-        .label(title.clone(), spacing(19., 24.), 600., t.ink)
+        .label(title.clone(), layout.title_size, 600., t.ink)
         .w(width)
         .truncate_fade()
         .help(title);
@@ -764,31 +937,41 @@ pub(super) fn player(s: &State, d: &Doc, t: &Theme, w: f32, h: f32, fullscreen: 
                 .scale(if s.playing { 1. } else { 0.965 })
                 .scale_motion(ease(0.23)),
         )
-        .child(el().h(spacing(12., 18.)))
+        .child(el().h(layout.art_gap))
         .child(
             col().w_full().gap(3.).child(name).child(
-                t.label(detail.clone(), spacing(14., 15.), 400., color("#ffffffbf"))
-                    .w(width)
-                    .truncate_fade()
-                    .help(detail_help),
+                t.label(
+                    detail.clone(),
+                    layout.detail_size,
+                    400.,
+                    color("#ffffffbf"),
+                )
+                .w(width)
+                .truncate_fade()
+                .help(detail_help),
             ),
         )
-        .child(el().h(spacing(16., 18.)))
+        .child(el().h(layout.timeline_gap))
         .child(timeline(s, d, t, width))
-        .child(el().h(spacing(6., 10.)))
+        .child(el().h(layout.controls_gap))
         .child(controls(s, d, t, width, multiple));
-    let mut content = row().center_y().gap(gap).child(player);
+    let mut content = row().center_y().gap(layout.gap).child(player);
     if show_queue {
-        content = content.child(queue(s, t, order, (w * 0.42).round().min(440.), h - 88.));
+        content = content.child(queue(s, t, order, layout.queue_w, layout.queue_h));
     }
     stage
         .child(
             col()
                 .key("music-content")
                 .size(w, h)
-                .center()
-                .child(el().h(spacing(44., 28.)))
-                .child(content),
+                .child(el().h(layout.top_reserve))
+                .child(
+                    col()
+                        .w(w)
+                        .h((h - layout.top_reserve - layout.bottom_margin).max(0.))
+                        .center()
+                        .child(content),
+                ),
         )
         .child(top)
 }
@@ -833,5 +1016,53 @@ mod tests {
         assert_eq!(same_record(&s, &[0, 1]), (true, true));
         s.docs[1].song = None;
         assert_eq!(same_record(&s, &[0, 1]), (false, false));
+    }
+
+    #[test]
+    fn layout_clears_top_bar_and_fits_horizontally_across_window_sizes() {
+        for (w, h) in [(680., 460.), (540., 460.), (1280., 720.), (900., 1000.)] {
+            for show_queue in [false, true] {
+                let l = compute_layout(w, h, show_queue);
+                assert!(l.top_reserve >= 60., "top reserve too tight at {w}x{h}");
+                assert!(l.size >= 120., "sleeve collapsed at {w}x{h}");
+                let total_w = if show_queue {
+                    l.width + l.gap + l.queue_w
+                } else {
+                    l.width
+                };
+                assert!(
+                    total_w <= w,
+                    "overflow ({total_w} > {w}) at {w}x{h}, queue={show_queue}"
+                );
+                let chrome_h = l.art_gap
+                    + (l.title_size * 1.32).round()
+                    + 3.
+                    + (l.detail_size * 1.35).round()
+                    + l.timeline_gap
+                    + 52.
+                    + l.controls_gap
+                    + 54.;
+                assert!(
+                    l.top_reserve + l.size + chrome_h + l.bottom_margin <= h + 1.,
+                    "vertical overflow at {w}x{h}, queue={show_queue}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn detail_help_formats_channels_and_omits_empty_codec() {
+        assert_eq!(
+            format_detail_help("Artist — Album", "flac", 44100, 2),
+            "Artist — Album  ·  FLAC  ·  44.1 kHz  ·  Stereo"
+        );
+        assert_eq!(
+            format_detail_help("Artist — Album", "", 48000, 1),
+            "Artist — Album  ·  48 kHz  ·  Mono"
+        );
+        assert_eq!(
+            format_detail_help("Artist — Album", "aac", 0, 6),
+            "Artist — Album  ·  AAC  ·  6 channels"
+        );
     }
 }

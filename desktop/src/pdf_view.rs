@@ -17,6 +17,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 pub(super) const TOOLBAR_H: f32 = 44.;
+const HIDE_TOOLBAR: rune::WakeKey = rune::WakeKey::new(73);
 const PAGE_GAP: f32 = 12.;
 const ARRANGE_COUNTS: [usize; 5] = [1, 2, 4, 8, 16];
 const GRID_GAP: f32 = 12.;
@@ -1107,8 +1108,17 @@ fn start_grid_flip(
     tx.wake_at_key(GRID_FLIP_WAKE, tx.clock() + 0.001);
 }
 
-/// Drives the 2-frame Darkline FLIP animation for PDF grid transitions (`1 <-> 2 <-> 4 <-> 8 <-> 16`).
 pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let hide = s.pdf_toolbar.hide_at.is_some_and(|deadline| now >= deadline);
+    if hide {
+        s.pdf_toolbar.hide_at = None;
+        tx.animated();
+    }
+    poll_grid(s, now, tx) || hide
+}
+
+/// Drives the 2-frame Darkline FLIP animation for PDF grid transitions (`1 <-> 2 <-> 4 <-> 8 <-> 16`).
+fn poll_grid(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let active_id = s.doc().filter(|d| d.kind() == Kind::Pdf).map(|d| d.id);
     let action = GRID_FLIP.with(|slot| {
         let mut g = slot.borrow_mut();
@@ -1877,6 +1887,17 @@ pub fn key(s: &mut State, key: &rune::Key, mods: rune::Mods, tx: &mut Tx) -> boo
     let page = d.page;
     let id = d.id;
     match key {
+        Key::Tab if s.fullscreen.get() && !s.pdf_toolbar.visible(d) => {
+            let first = if d.pdf_mode == PdfViewMode::Read {
+                "pdf-sidebar-toggle"
+            } else if d.pdf_reflow_size > 11. {
+                "ref-minus"
+            } else {
+                "ref-plus"
+            };
+            s.pdf_toolbar.reveal(tx);
+            tx.focus(if mods.shift { "pdf-full" } else { first }, true);
+        }
         Key::Text(c) if c == "f" => toggle_fullscreen(s, tx),
         Key::Text(c) if c == "t" => reflow(s),
         Key::Home if d.pdf_mode == PdfViewMode::Reflow => {
@@ -1932,6 +1953,25 @@ fn page_step(button: El, target: Option<usize>) -> El {
     }
 }
 
+fn finish_toolbar_edit(s: &mut State, tx: &mut Tx, trigger: &'static str) {
+    if s.fullscreen.get() {
+        // Returning focus to the trigger would keep the auto-hide bar active.
+        tx.blur();
+        s.pdf_toolbar.keyboard = false;
+        s.pdf_toolbar.reveal(tx);
+    } else {
+        tx.focus(trigger, false);
+    }
+}
+
+fn close_find(s: &mut State, tx: &mut Tx) {
+    if let Some(d) = s.doc_mut() {
+        d.find_open = false;
+        set_results_open(d.id, false);
+    }
+    finish_toolbar_edit(s, tx, "pdf-search");
+}
+
 fn find_tools(
     d: &Doc,
     t: &Theme,
@@ -1955,6 +1995,7 @@ fn find_tools(
     // toolbar actions avoids rescaling or nudging the page while typing.
     let mut tools = row()
         .key("pdf-find-wrap")
+        .on_escape(close_find)
         .w(width)
         .center_y()
         .gap(2.)
@@ -2035,12 +2076,7 @@ fn find_tools(
         )
         .child(
             t.icon_btn("pdf-find-close", "Close search (Esc)", &ic.x, false)
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    if let Some(d) = s.doc_mut() {
-                        d.find_open = false;
-                    }
-                    tx.focus("pdf-search", false);
-                }),
+                .on_press(close_find),
         )
 }
 
@@ -2072,16 +2108,15 @@ fn results_menu(
     t: &Theme,
     hits: &[pdf::SearchHit],
     active: usize,
-    width: f32,
+    [left, top, menu_w]: [f32; 3],
     height: f32,
     w: f32,
     h: f32,
 ) -> El {
     let id = d.id;
     let query = d.find_input.text.trim().to_lowercase();
-    let menu_w = (width - 272.).min(428.);
     let (start, end) = hit_window(hits.len(), active, MAX_VISIBLE_HITS);
-    let visible_rows = ((height - TOOLBAR_H - 36.) / 36.).floor().clamp(3., 12.);
+    let visible_rows = ((height - top - 32.) / 36.).floor().clamp(3., 12.);
     let mut list = col()
         .w_full()
         .max_h(visible_rows * 36. + 8.)
@@ -2158,7 +2193,7 @@ fn results_menu(
     }
     crate::ui::floating(col())
         .key("pdf-search-hits")
-        .absolute(width - menu_w - 10., TOOLBAR_H + 4.)
+        .absolute(left, top)
         .w(menu_w)
         .padding(2.)
         .radius(10.)
@@ -2171,18 +2206,70 @@ fn results_menu(
         .child(list)
 }
 
+#[derive(Default)]
+pub(super) struct FullscreenToolbar {
+    hovered: bool,
+    keyboard: bool,
+    hide_at: Option<f64>,
+}
+
+impl FullscreenToolbar {
+    fn visible(&self, d: &Doc) -> bool {
+        self.hovered || self.keyboard || self.hide_at.is_some() || d.find_open || d.pdf_jump_edit
+    }
+
+    fn reveal(&mut self, tx: &mut Tx) {
+        let deadline = tx.clock() + 1.2;
+        self.hide_at = Some(deadline);
+        tx.wake_at_key(HIDE_TOOLBAR, deadline);
+        tx.animated();
+    }
+}
+
+// Keep a narrow activation area at the edge when the controls are unmounted.
+// This avoids invisible tab stops and lets the document retain its full height.
+fn fullscreen_header(toolbar: El, width: f32, visible: bool) -> El {
+    let edge = row()
+        .key("pdf-toolbar-edge")
+        .absolute(0., 0.)
+        .size(width, if visible { TOOLBAR_H } else { 6. })
+        .keeps_text_selection()
+        .wheel_passes_below()
+        .on_mount(|s: &mut State, tx| s.pdf_toolbar.reveal(tx))
+        .on_unmount(|s: &mut State, _| s.pdf_toolbar = FullscreenToolbar::default())
+        .on_press(|s: &mut State, tx: &mut Tx| s.pdf_toolbar.reveal(tx))
+        .on_hover_change(|s: &mut State, over, tx| {
+            s.pdf_toolbar.hovered = over;
+            s.pdf_toolbar.reveal(tx);
+        })
+        .on_focus_within_change(|s: &mut State, focused, tx| {
+            let keyboard = focused && tx.focus_visible();
+            if keyboard != s.pdf_toolbar.keyboard {
+                s.pdf_toolbar.keyboard = keyboard;
+                s.pdf_toolbar.reveal(tx);
+            }
+        });
+    if visible {
+        edge.child(
+            toolbar
+                .transition(rune::Transition::offset(0., -TOOLBAR_H))
+                .transition_motion(ease(0.16), ease(0.13)),
+        )
+    } else {
+        edge
+    }
+}
+
 pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen: bool) -> El {
     let ic = &s.icons;
 
-    let show_sidebar = d.pdf_sidebar_open && d.pdf_mode == PdfViewMode::Read && !fullscreen;
+    let reading = d.pdf_mode == PdfViewMode::Read;
+    let show_sidebar = d.pdf_sidebar_open && reading;
     let sidebar_target = if show_sidebar {
         sidebar_width(d.pdf_side_tab)
     } else {
         0.0
     };
-    let annot_bar_open = d.pdf_mode == PdfViewMode::Read
-        && !fullscreen
-        && d.pdf_annots.as_ref().is_some_and(|a| a.toolbar_open);
 
     let (find_results, active_hit_idx) = if d.find_open {
         let (_, res, active) = current_find_results(d);
@@ -2195,11 +2282,13 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
         .map(|r| r.hits.as_slice())
         .unwrap_or(&[]);
     let avail_w = width - sidebar_target;
-    let show_toolbar = !fullscreen || d.find_open || d.pdf_jump_edit;
-    // Annotation bar floats over the stage so toggling Edit never resizes,
-    // re-anchors, scrolls, or flashes any PDF page.
-    let toolbar_h = if show_toolbar { TOOLBAR_H } else { 0. };
+    let show_toolbar = !fullscreen || s.pdf_toolbar.visible(d);
+    let toolbar_h = if fullscreen { 0. } else { TOOLBAR_H };
     let avail_h = height - toolbar_h;
+    let palette = d.pdf_annots.as_ref().filter(|a| reading && a.toolbar_open);
+    let top_docked = palette.is_some_and(|a| a.bar_dock == crate::pdf_annot::DockEdge::Top);
+    // Keep the drawing palette pinned, even during a toolbar transition or drag.
+    let palette_inset = if fullscreen { TOOLBAR_H } else { 0. };
     let total = d.data.pages.len();
     let physical = (d.page + 1).to_string();
     let logical = page_label(d, d.page).filter(|s| *s != physical);
@@ -2236,16 +2325,18 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
                         d.pdf_jump_edit = false;
                     }
                 })
-                .on_escape(|s: &mut State, _| {
+                .on_escape(|s: &mut State, tx| {
                     if let Some(d) = s.doc_mut() {
                         d.pdf_jump_edit = false;
                     }
+                    finish_toolbar_edit(s, tx, "pdf-page-jump");
                 })
                 .on_submit(move |s: &mut State, tx: &mut Tx| {
                     let Some(d) = s.doc_mut() else { return };
                     d.pdf_jump_edit = false;
-                    tx.focus("pdf-page-jump", false);
-                    if let Some(idx) = page_target(d, &d.pdf_page_input.text) {
+                    let target = page_target(d, &d.pdf_page_input.text);
+                    finish_toolbar_edit(s, tx, "pdf-page-jump");
+                    if let Some(idx) = target {
                         scroll_to_page(s, idx, avail_w, avail_h, tx);
                     }
                 }),
@@ -2292,7 +2383,6 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
             })
     };
 
-    let reading = d.pdf_mode == PdfViewMode::Read;
     let wide_toolbar = width >= 780.;
     let side_gap = if width >= 820. { 6. } else { 3. };
     let mut toolbar = row()
@@ -2327,8 +2417,13 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
                     .on_press(crate::open_find),
             )
             .child(
-                t.icon_btn("pdf-full", "Fullscreen (F)", &ic.maximize, false)
-                    .on_press(toggle_fullscreen),
+                t.icon_btn(
+                    "pdf-full",
+                    if fullscreen { "Exit fullscreen (F)" } else { "Fullscreen (F)" },
+                    if fullscreen { &ic.minimize } else { &ic.maximize },
+                    false,
+                )
+                .on_press(toggle_fullscreen),
             );
     }
     if reading {
@@ -2451,7 +2546,7 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
                         "pdf-annotate",
                         "Annotate & highlight (A)",
                         &ic.pen,
-                        annot_bar_open,
+                        palette.is_some(),
                     )
                     .on_press(crate::pdf_annot::ui::toggle_toolbar),
                 )
@@ -2553,24 +2648,34 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
     // would request a different page resolution on every intermediate frame.
     let mut body_row = row().key("pdf-body").w_full().grow(1.);
     if show_sidebar {
-        body_row = body_row.child(pdf_sidebar(d, t, ic, avail_w, avail_h).key("pdf-sidebar"));
+        let inset = if fullscreen && show_toolbar { TOOLBAR_H } else { 0. };
+        body_row = body_row.child(
+            pdf_sidebar(d, t, ic, avail_w, avail_h, inset)
+                .key("pdf-sidebar")
+                .pt(inset),
+        );
     }
     body_row = body_row.child(stage);
     let mut root = col().key("pdf-reader").grow(1.0).h_full().fill(t.bg);
-    if show_toolbar {
-        root = root.child(toolbar);
+    if fullscreen {
+        root = root.child(body_row).child(fullscreen_header(toolbar, width, show_toolbar));
+    } else {
+        root = root.child(toolbar).child(body_row);
     }
-    root = root.child(body_row);
-    if annot_bar_open {
+    let ops = &d.pdf_grid;
+    let grid_actions = reading && grid_columns(d) >= 2
+        && (ops.selected.len() >= 2 || ops.confirm_delete || d.pdf_pages_dirty || !ops.undo.is_empty());
+    if palette.is_some() {
+        let bottom_inset = if grid_actions { 58. } else { 0. };
         for overlay in crate::pdf_annot::ui::floating_toolbar(
             s,
             d,
             t,
             ic,
             sidebar_target,
-            toolbar_h,
+            toolbar_h + palette_inset,
             avail_w,
-            avail_h,
+            avail_h - palette_inset - bottom_inset,
         ) {
             root = root.child(overlay);
         }
@@ -2595,14 +2700,12 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
             && let Some(picker) = crate::pdf_annot::ui::selection_picker(d, t, ic)
                 .or_else(|| crate::pdf_annot::ui::selected_annot_bar(d, t, ic))
         {
-            let top_docked = annot_bar_open
-                && d.pdf_annots
-                    .as_ref()
-                    .is_some_and(|a| a.bar_dock == crate::pdf_annot::DockEdge::Top);
             let top_clearance = if top_docked {
-                crate::pdf_annot::ui::BAR_INSET + crate::pdf_annot::ui::BAR_THICKNESS + 8.0
+                palette_inset + crate::pdf_annot::ui::BAR_INSET + crate::pdf_annot::ui::BAR_THICKNESS + 8.
+            } else if fullscreen && show_toolbar {
+                TOOLBAR_H + 8.
             } else {
-                14.0
+                14.
             };
             let approx_bar_size = [292.0, 38.0];
             let [left_x, top_y] = target
@@ -2631,33 +2734,23 @@ pub fn reader(s: &State, d: &Doc, t: &Theme, width: f32, height: f32, fullscreen
             );
         }
     }
-    if d.pdf_mode == PdfViewMode::Read && grid_columns(d) >= 2 {
-        let ops = &d.pdf_grid;
-        let show_bar = ops.selected.len() >= 2
-            || ops.confirm_delete
-            || d.pdf_pages_dirty
-            || !ops.undo.is_empty();
-        if show_bar {
-            root = root.child(grid_selection_bar(
-                d,
-                t,
-                ic,
-                ops,
-                sidebar_target,
-                avail_w,
-                height,
-            ));
-        }
+    if grid_actions {
+        root = root.child(grid_selection_bar(d, t, ic, ops, sidebar_target, avail_w, height));
     }
     if !hits.is_empty()
         && PDF_FIND_CACHE.with(|cache| cache.borrow_mut().doc_state_mut(d.id).results_open)
     {
+        let menu_y = TOOLBAR_H + if top_docked {
+            crate::pdf_annot::ui::BAR_INSET + crate::pdf_annot::ui::BAR_THICKNESS + 8.
+        } else {
+            4.
+        };
         root = root.child(results_menu(
             d,
             t,
             hits,
             active_hit_idx,
-            width,
+            [width - find_width - 10., menu_y, find_width],
             height,
             avail_w,
             avail_h,
@@ -2802,7 +2895,14 @@ fn grid_selection_bar(
     bar.w(bar_w)
 }
 
-fn pdf_sidebar(d: &Doc, t: &Theme, ic: &crate::icons::Icons, avail_w: f32, avail_h: f32) -> El {
+fn pdf_sidebar(
+    d: &Doc,
+    t: &Theme,
+    ic: &crate::icons::Icons,
+    avail_w: f32,
+    avail_h: f32,
+    inset: f32,
+) -> El {
     let sb_w = sidebar_width(d.pdf_side_tab);
     let mut tabs = t.segmented_track();
     for (key, title, icon, tab) in [
@@ -2845,7 +2945,7 @@ fn pdf_sidebar(d: &Doc, t: &Theme, ic: &crate::icons::Icons, avail_w: f32, avail
             // thumbnail list independently must never snap back to selection.
             let page = d.page;
             let key = scroll_key.clone();
-            let viewport = avail_h - TOOLBAR_H;
+            let viewport = avail_h - inset - TOOLBAR_H;
             items = items.child(
                 el().key(format!("follow-{}-{page}", d.id))
                     .absolute(0., 0.)
@@ -4117,6 +4217,141 @@ fn reflow_stage(d: &Doc, t: &Theme, hits: &[pdf::SearchHit], active: usize) -> E
 #[cfg(test)]
 mod fit_tests {
     use super::*;
+
+    fn reader_window(size: (f32, f32)) -> rune::Runtime<State> {
+        let mut s = State::empty();
+        let mut doc = State::make_doc(1, None, "reader".into(), Kind::Pdf);
+        doc.data.pages = vec![(1, 0), (2, 0)];
+        doc.loading = false;
+        s.docs.push(doc);
+        s.active = Some(0);
+        let mut rt = rune::Runtime::new(s, crate::view, size, rune::Env::default());
+        rt.frame(0.);
+        rt
+    }
+
+    fn settle(rt: &mut rune::Runtime<State>) {
+        rt.frame(0.);
+        rt.settle_all();
+        rt.frame(1. / 60.);
+    }
+
+    fn expire_toolbar(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, tx| {
+            poll(s, tx.clock() + 2., tx);
+        });
+        settle(rt);
+    }
+
+    #[test]
+    fn fullscreen_toolbar_auto_hides_without_moving_pages_or_ink_tools() {
+        use crate::pdf_annot::AnnotTool;
+        let mut rt = reader_window((1280., 800.));
+        rt.click("pdf-annotate");
+        rt.click("ann-pen");
+        rt.set_full_screen(true);
+        settle(&mut rt);
+        settle(&mut rt);
+        let viewport = |rt: &rune::Runtime<State>| rt.presented("pdf-read-scroll-1").unwrap().0;
+        assert_eq!(viewport(&rt), [0., 0., 1280., 800.]);
+        assert_eq!(rt.presented("pdf-toolbar").unwrap().0, [0., 0., 1280., TOOLBAR_H]);
+        let pen = rt.find("ann-pen").unwrap();
+        assert!(pen.1 > TOOLBAR_H);
+        rt.pointer_move(640., 500.);
+        settle(&mut rt);
+        expire_toolbar(&mut rt);
+        assert!(rt.find("pdf-toolbar").is_none());
+        assert_eq!(rt.find("ann-pen"), Some(pen));
+        assert_eq!(viewport(&rt), [0., 0., 1280., 800.]);
+        rt.click("ann-hl");
+        assert_eq!(rt.state.doc().unwrap().pdf_annots.as_ref().unwrap().tool, AnnotTool::Highlighter);
+        rt.update(crate::open_find);
+        settle(&mut rt);
+        expire_toolbar(&mut rt);
+        assert!(rt.find("pdf-find-input").is_some());
+        assert_eq!(viewport(&rt), [0., 0., 1280., 800.]);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.25);
+        assert!(!rt.state.doc().unwrap().find_open);
+        expire_toolbar(&mut rt);
+        assert!(rt.find("pdf-toolbar").is_none());
+        rt.pointer_move(640., 2.);
+        settle(&mut rt);
+        expire_toolbar(&mut rt);
+        assert!(rt.find("pdf-toolbar").is_some());
+        rt.click("pdf-next");
+        assert_eq!(rt.state.doc().unwrap().page, 1);
+        rt.update(|s, tx| {
+            crate::key(s, &rune::Key::Escape, rune::Mods::default(), tx);
+        });
+        rt.set_full_screen(false);
+        rt.frame(0.25);
+        assert!(rt.find("tabs").is_some());
+        assert!(rt.find("ann-hl").is_some());
+        assert_eq!(rt.state.doc().unwrap().pdf_annots.as_ref().unwrap().tool, AnnotTool::Highlighter);
+    }
+
+    #[test]
+    fn fullscreen_sidebar_and_all_drawing_docks_are_reachable_at_minimum_size() {
+        let mut rt = reader_window((680., 460.));
+        rt.set_full_screen(true);
+        settle(&mut rt);
+        rt.click("pdf-sidebar-toggle");
+        assert!(rt.state.doc().unwrap().pdf_sidebar_open);
+        rt.click("ps-outline");
+        assert_eq!(rt.state.doc().unwrap().pdf_side_tab, PdfSideTab::Outline);
+        rt.click("pdf-annotate");
+        for edge in crate::pdf_annot::DockEdge::ALL {
+            rt.update(|s, _| {
+                s.doc_mut().unwrap().pdf_annots.as_mut().unwrap().bar_dock = edge;
+            });
+            rt.click("ann-pen");
+            rt.pointer_move(400., 300.);
+            settle(&mut rt);
+            let pos = rt.find("ann-close").unwrap();
+            expire_toolbar(&mut rt);
+            assert!(rt.find("pdf-toolbar").is_none());
+            assert_eq!(rt.find("ann-close"), Some(pos), "{edge:?}");
+            rt.click("ann-close");
+            assert!(!rt.state.doc().unwrap().pdf_annots.as_ref().unwrap().toolbar_open, "{edge:?}");
+            rt.pointer_move(300., 1.);
+            settle(&mut rt);
+            rt.click("pdf-annotate");
+        }
+    }
+
+    #[test]
+    fn tab_reveals_fullscreen_toolbar_and_page_entry_holds_it_open() {
+        let mut rt = reader_window((960., 640.));
+        rt.pointer_move(500., 400.);
+        rt.set_full_screen(true);
+        settle(&mut rt);
+        expire_toolbar(&mut rt);
+        assert!(rt.find("pdf-toolbar").is_none());
+        rt.update(|s, tx| {
+            assert!(key(s, &rune::Key::Tab, rune::Mods::default(), tx));
+        });
+        settle(&mut rt);
+        assert_eq!(rt.presented_focus_key(), Some("pdf-sidebar-toggle"));
+        expire_toolbar(&mut rt);
+        assert!(rt.find("pdf-toolbar").is_some());
+        rt.update(|s, tx| {
+            assert!(key(s, &rune::Key::Command('g'), rune::Mods::default(), tx));
+        });
+        settle(&mut rt);
+        expire_toolbar(&mut rt);
+        assert!(rt.find("pdf-page-input").is_some());
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        settle(&mut rt);
+        expire_toolbar(&mut rt);
+        assert!(rt.find("pdf-toolbar").is_none());
+    }
 
     #[test]
     fn reflow_navigates_utf8_matches_without_leaving_text_view() {

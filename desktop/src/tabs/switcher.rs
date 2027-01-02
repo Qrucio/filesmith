@@ -2,6 +2,13 @@
 use super::*;
 use std::path::Path;
 
+const PAGE_STEP: usize = 6;
+const FIND_LABEL: &str = if cfg!(target_os = "macos") {
+    "Find file (⌘K)"
+} else {
+    "Find file (Ctrl+K)"
+};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Destination {
     Open(u64),
@@ -11,6 +18,19 @@ enum Destination {
 pub(crate) struct Switcher {
     query: TextEdit,
     cursor: usize,
+}
+
+fn dialog_layout(w: f32, h: f32) -> (f32, f32, f32, f32) {
+    let side = if w < 520. { 24. } else { 64. };
+    let width = (w - side).clamp(0., 526.);
+    let top = if h < 420. {
+        (h * 0.08).round().max(12.)
+    } else {
+        (h * 0.17).round()
+    };
+    let max_h = (h - top - 104.).clamp(44., 384.);
+    let parent_max_w = (width * 0.30).clamp(80., 148.);
+    (width, top, max_h, parent_max_w)
 }
 
 fn folder(path: &Path, full: bool) -> String {
@@ -31,13 +51,8 @@ pub(crate) fn recent(s: &State, t: &Theme, width: f32) -> El {
             .child(t.label("Recently closed", 14., 500., t.muted))
             .child(el().grow(1.))
             .child(
-                t.icon_btn(
-                    "recent-search",
-                    "Find file (Ctrl+K)",
-                    &s.icons.search,
-                    false,
-                )
-                .on_press(show),
+                t.icon_btn("recent-search", FIND_LABEL, &s.icons.search, false)
+                    .on_press(show),
             ),
     );
     for &(dest, path) in files.iter().take(4) {
@@ -58,6 +73,7 @@ pub(crate) fn recent(s: &State, t: &Theme, width: f32) -> El {
                 .focusable(true)
                 .label(format!("Reopen {name}"))
                 .help(path.to_string_lossy().as_ref())
+                .help_delay(0.5)
                 .w_full()
                 .h(50.)
                 .px(10.)
@@ -70,7 +86,7 @@ pub(crate) fn recent(s: &State, t: &Theme, width: f32) -> El {
                 .child(t.icon(icon, 18., t.muted))
                 .child(
                     col()
-                        .w(width - 50.)
+                        .w((width - 50.).max(0.))
                         .gap(1.)
                         .child(t.label(name, 14., 500., t.ink).w_full().truncate_middle())
                         .child(
@@ -176,10 +192,19 @@ fn results(s: &State) -> Vec<(Destination, &Path)> {
 pub(crate) fn show(s: &mut State, tx: &mut Tx) {
     s.switcher = Some(Switcher {
         query: TextEdit::new(""),
-        cursor: s.active.unwrap_or(0),
+        cursor: 0,
     });
+    let items = results(s);
+    let has_items = !items.is_empty();
+    let active = s.doc().map(|d| Destination::Open(d.id));
+    let cursor = items.iter().position(|&(dest, _)| Some(dest) == active).unwrap_or(0);
+    if let Some(v) = &mut s.switcher {
+        v.cursor = cursor;
+    }
     tx.focus("tab-query", false);
-    tx.scroll_into_view(format!("result-{}", s.active.unwrap_or(0)));
+    if has_items {
+        tx.scroll_into_view(format!("result-{cursor}"));
+    }
     tx.animated();
 }
 
@@ -202,15 +227,29 @@ fn choose(s: &mut State, dest: Destination, tx: &mut Tx) {
     s.reveal(tx);
 }
 
+fn move_cursor(cursor: usize, count: usize, key: &Key) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let cur = cursor.min(count - 1);
+    Some(match key {
+        Key::Up => (cur + count - 1) % count,
+        Key::Down => (cur + 1) % count,
+        Key::PageUp => cur.saturating_sub(PAGE_STEP),
+        Key::PageDown => (cur + PAGE_STEP).min(count - 1),
+        _ => return None,
+    })
+}
+
 fn navigate(s: &mut State, key: &Key, tx: &mut Tx) -> bool {
     match key {
-        Key::Up | Key::Down => {
+        Key::Up | Key::Down | Key::PageUp | Key::PageDown => {
             let count = results(s).len();
             if let Some(v) = &mut s.switcher
-                && count > 0
+                && let Some(next) = move_cursor(v.cursor, count, key)
             {
-                v.cursor = (v.cursor + if *key == Key::Up { count - 1 } else { 1 }) % count;
-                tx.scroll_into_view(format!("result-{}", v.cursor));
+                v.cursor = next;
+                tx.scroll_into_view(format!("result-{next}"));
             }
         }
         Key::Escape | Key::Command('k') => {
@@ -221,20 +260,49 @@ fn navigate(s: &mut State, key: &Key, tx: &mut Tx) -> bool {
     true
 }
 
-fn match_label(value: &str, words: &[&str], size: f32, weight: f32, ink: Color, t: &Theme) -> El {
+fn merged_match_ranges(value: &str, words: &[&str]) -> Vec<(usize, usize)> {
     if words.is_empty() {
-        return t.label(value, size, weight, ink);
+        return Vec::new();
     }
     let (folded, offsets) = pdf::fold_with_orig_offsets(value);
-    let mut spans = Vec::new();
+    let mut ranges = Vec::new();
     for word in words {
+        if word.is_empty() {
+            continue;
+        }
         for (start, matched) in folded.match_indices(word) {
+            if matched.is_empty() {
+                continue;
+            }
             let last = offsets[start + matched.len() - 1];
             if let Some(ch) = value[last..].chars().next() {
-                spans.push(rune::Span::new(offsets[start], last + ch.len_utf8()).color(t.accent));
+                ranges.push((offsets[start], last + ch.len_utf8()));
             }
         }
     }
+    ranges.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        if let Some(prev) = merged.last_mut()
+            && start <= prev.1
+        {
+            prev.1 = prev.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    merged
+}
+
+fn match_label(value: &str, words: &[&str], size: f32, weight: f32, ink: Color, t: &Theme) -> El {
+    let ranges = merged_match_ranges(value, words);
+    if ranges.is_empty() {
+        return t.label(value, size, weight, ink);
+    }
+    let spans = ranges
+        .into_iter()
+        .map(|(start, end)| rune::Span::new(start, end).color(t.accent))
+        .collect();
     rune::rich(value.to_owned(), spans)
         .font(ui::sans(size, weight))
         .color(ink)
@@ -242,8 +310,9 @@ fn match_label(value: &str, words: &[&str], size: f32, weight: f32, ink: Color, 
 
 pub(crate) fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> El {
     let v = s.switcher.as_ref().unwrap();
-    let width = (w - 64.).min(526.);
-    let top = (h * 0.17).round();
+    let (width, top, max_h, parent_max_w) = dialog_layout(w, h);
+    let show_parent = width >= 260.;
+    let press_bg = color(if t.light { "#1013201f" } else { "#ffffff24" });
     let field = text_input(&v.query, ui::sans(16., 400.).lh(22.))
         .key("tab-query")
         .label("Search files")
@@ -262,20 +331,29 @@ pub(crate) fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> El {
         })
         .on_input_key(|s: &mut State, event, tx| navigate(s, &event.key, tx))
         .on_submit(|s: &mut State, tx| {
-            if let Some(v) = &s.switcher
-                && let Some(&(dest, _)) = results(s).get(v.cursor)
-            {
-                choose(s, dest, tx);
+            if let Some(v) = &s.switcher {
+                let items = results(s);
+                if !items.is_empty()
+                    && let Some(&(dest, _)) = items.get(v.cursor.min(items.len() - 1))
+                {
+                    choose(s, dest, tx);
+                }
             }
         });
     let items = results(s);
+    let cursor = if items.is_empty() {
+        0
+    } else {
+        v.cursor.min(items.len() - 1)
+    };
     let mut body = col()
         .key("tab-results")
         .w_full()
-        .max_h((h - top - 110.).min(384.))
+        .max_h(max_h)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .scroll_edge_fade(10.)
         .scroll_margin(6.);
     if items.is_empty() {
         let empty_msg = if s.docs.is_empty() && s.closed.is_empty() {
@@ -306,13 +384,26 @@ pub(crate) fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> El {
     let words: Vec<_> = query.split_whitespace().collect();
     let mut closed = false;
     for (i, (dest, path)) in items.into_iter().enumerate() {
-        if !closed && matches!(dest, Destination::Closed(_)) {
+        let is_closed = matches!(dest, Destination::Closed(_));
+        if !closed && is_closed && query.is_empty() {
             closed = true;
+            if i > 0 {
+                body = body.child(
+                    col()
+                        .w_full()
+                        .h(11.)
+                        .px(12.)
+                        .center_y()
+                        .child(el().w_full().h(1.).fill(t.line)),
+                );
+            }
             body = body.child(
-                t.label("Recently closed", 13., 500., t.soft)
-                    .h(32.)
-                    .px(10.)
-                    .py(7.),
+                row()
+                    .w_full()
+                    .h(28.)
+                    .px(12.)
+                    .center_y()
+                    .child(t.label("Recently closed", 12.5, 500., t.soft)),
             );
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -332,6 +423,7 @@ pub(crate) fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> El {
             }
         };
         let current = s.doc().is_some_and(|d| Destination::Open(d.id) == dest);
+        let selected = cursor == i;
         let icon = file_icon(&s.icons, Kind::of(path).unwrap_or(Kind::Text));
         let mut label = name.to_string();
         if !parent.is_empty() {
@@ -340,12 +432,15 @@ pub(crate) fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> El {
         }
         if current {
             label.push_str(", current tab");
+        } else if is_closed {
+            label.push_str(", recently closed");
         }
         let mut item = row()
             .key(format!("result-{i}"))
             .role("button")
             .label(label)
             .help(path.to_string_lossy().as_ref())
+            .help_delay(0.5)
             .w_full()
             .h(44.)
             .px(12.)
@@ -353,32 +448,37 @@ pub(crate) fn dialog(s: &State, t: &Theme, w: f32, h: f32) -> El {
             .center_y()
             .radius(7.)
             .cursor(Cursor::Pointer)
-            .fill(if v.cursor == i {
+            .fill(if selected {
                 t.active_bg
             } else {
                 Color::TRANSPARENT
             })
-            .hover(if v.cursor == i { t.active_bg } else { t.hover })
+            .hover(if selected { t.active_bg } else { t.hover })
+            .press(press_bg)
             .on_press(move |s: &mut State, tx: &mut Tx| choose(s, dest, tx))
-            .child(t.icon(icon, 17., if v.cursor == i { t.ink } else { t.soft }))
+            .child(t.icon(icon, 17., if selected { t.ink } else { t.soft }))
             .child(
                 match_label(&name, &words, 14., 500., t.ink, t)
                     .grow(1.)
                     .truncate_middle(),
             );
-        if !parent.is_empty() {
+        if show_parent && !parent.is_empty() {
             item = item.child(
                 match_label(&parent, &words, 13., 400., t.soft, t)
-                    .max_w(148.)
+                    .max_w(parent_max_w)
                     .truncate_middle(),
             );
         }
-        // Keep the same trailing space on every row as the cursor moves.
-        item =
-            item.child(
-                t.icon(&s.icons.check, 15., t.muted)
-                    .opacity(if current { 1. } else { 0. }),
-            );
+        // Ranked search can interleave open and closed files.
+        let history = is_closed && !query.is_empty();
+        item = item.child(
+            t.icon(
+                if history { &s.icons.history } else { &s.icons.check },
+                15.,
+                if selected { t.ink } else { t.muted },
+            )
+            .opacity(if current || history { 1. } else { 0. }),
+        );
         body = body.child(item);
     }
     let panel = ui::floating(col())
@@ -479,5 +579,73 @@ mod tests {
         let items = results(&s);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].0, Destination::Open(0));
+    }
+    #[test]
+    fn initial_cursor_tracks_active_doc_across_unlisted_tabs() {
+        let mut s = State::empty();
+        // Tab 0 has no path (e.g. a remote stream) and is excluded from results.
+        s.docs
+            .push(State::make_doc(10, None, "stream".into(), Kind::Video));
+        s.docs.push(State::make_doc(
+            11,
+            Some(PathBuf::from("/work/a.pdf")),
+            String::new(),
+            Kind::Pdf,
+        ));
+        s.docs.push(State::make_doc(
+            12,
+            Some(PathBuf::from("/work/b.pdf")),
+            String::new(),
+            Kind::Pdf,
+        ));
+        s.active = Some(2);
+        let mut tx = Tx::default();
+        show(&mut s, &mut tx);
+        assert_eq!(s.switcher.as_ref().unwrap().cursor, 1);
+    }
+    #[test]
+    fn move_cursor_wraps_arrows_and_clamps_page_steps() {
+        assert_eq!(move_cursor(0, 0, &Key::Down), None);
+        assert_eq!(move_cursor(0, 10, &Key::Up), Some(9));
+        assert_eq!(move_cursor(9, 10, &Key::Down), Some(0));
+        assert_eq!(move_cursor(99, 4, &Key::Down), Some(0));
+        assert_eq!(move_cursor(2, 10, &Key::PageDown), Some(8));
+        assert_eq!(move_cursor(8, 10, &Key::PageDown), Some(9));
+        assert_eq!(move_cursor(3, 10, &Key::PageUp), Some(0));
+        assert_eq!(move_cursor(9, 10, &Key::PageUp), Some(3));
+    }
+    #[test]
+    fn merged_match_ranges_deduplicates_overlaps_and_handles_unicode() {
+        assert_eq!(
+            merged_match_ranges("report.pdf", &["pdf", "df", "pdf", ""]),
+            vec![(7, 10)]
+        );
+        assert_eq!(
+            merged_match_ranges("ababa", &["aba"]),
+            vec![(0, 3)]
+        );
+        // 'İ' is 2 bytes in UTF-8 and lowercases to "i\u{307}" (3 bytes).
+        assert_eq!(
+            merged_match_ranges("İstanbul", &["i\u{307}s"]),
+            vec![(0, 3)]
+        );
+        assert!(merged_match_ranges("notes.md", &["zzz"]).is_empty());
+    }
+    #[test]
+    fn dialog_layout_clamps_narrow_and_short_windows() {
+        let (w, top, max_h, parent_w) = dialog_layout(1280., 800.);
+        assert_eq!(w, 526.);
+        assert_eq!(top, 136.);
+        assert_eq!(max_h, 384.);
+        assert_eq!(parent_w, 148.);
+
+        let (narrow_w, _, _, narrow_parent) = dialog_layout(320., 600.);
+        assert_eq!(narrow_w, 296.);
+        assert!(narrow_parent < 148. && narrow_parent >= 80.);
+
+        let (tiny_w, short_top, short_max_h, _) = dialog_layout(48., 220.);
+        assert!(tiny_w >= 0.);
+        assert!(short_top < 30.);
+        assert!(short_max_h >= 44.);
     }
 }

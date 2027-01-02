@@ -357,7 +357,11 @@ pub(crate) fn on_key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) ->
         Key::Command('k') => run(s, Action::Find, tx),
         Key::Function(1) => run(s, Action::Shortcuts, tx),
         Key::Command('p') if !mods.shift => {
-            if let Some(id) = menu.target().or_else(|| s.doc().map(|d| d.id)) {
+            if let Some(id) = menu.target().or_else(|| s.doc().map(|d| d.id))
+                && s.docs
+                    .iter()
+                    .any(|d| d.id == id && print::can_print(d))
+            {
                 run(s, Action::Print(id), tx);
             }
         }
@@ -365,24 +369,17 @@ pub(crate) fn on_key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) ->
         Key::Command('u') => run(s, Action::Stream, tx),
         Key::Command('n') => run(s, Action::Note, tx),
         Key::Command('t') if mods.shift && !s.closed.is_empty() => run(s, Action::ReopenClosed, tx),
-        Key::Down => {
+        Key::Down | Key::Up | Key::Home | Key::End => {
+            let next = match key {
+                Key::Home => enabled_indices(&list).first().copied(),
+                Key::End => enabled_indices(&list).last().copied(),
+                _ => step_cursor(&list, menu.cursor, matches!(key, Key::Down)),
+            };
             if let Some(m) = s.tab_menu.as_mut() {
-                m.cursor = step_cursor(&list, m.cursor, true);
-            }
-        }
-        Key::Up => {
-            if let Some(m) = s.tab_menu.as_mut() {
-                m.cursor = step_cursor(&list, m.cursor, false);
-            }
-        }
-        Key::Home => {
-            if let Some(m) = s.tab_menu.as_mut() {
-                m.cursor = enabled_indices(&list).first().copied();
-            }
-        }
-        Key::End => {
-            if let Some(m) = s.tab_menu.as_mut() {
-                m.cursor = enabled_indices(&list).last().copied();
+                m.cursor = next;
+                if let Some(i) = next {
+                    tx.scroll_into_view(format!("tab-menu-{i}"));
+                }
             }
         }
         Key::Enter | Key::Text(_)
@@ -412,41 +409,59 @@ pub(crate) fn on_key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) ->
     true
 }
 
+fn menu_bounds(
+    base_w: f32,
+    menu_h: f32,
+    item_h: f32,
+    at: (f32, f32),
+    w: f32,
+    h: f32,
+) -> (f32, f32, f32, f32, bool) {
+    let chrome = PAD * 2. + 2.;
+    let width = base_w.min((w - 16.).max(0.));
+    let max_menu_h = (h - 16.).max(item_h + chrome);
+    let scrolls = menu_h > max_menu_h;
+    let visible_h = menu_h.min(max_menu_h);
+    let left = at.0.clamp(8., (w - width - 8.).max(8.));
+    let anchor_y = if at.1 < HEIGHT { HEIGHT + 2. } else { at.1 };
+    let top = anchor_y.clamp(8., (h - visible_h - 8.).max(8.));
+    let list_max_h = (max_menu_h - chrome).max(item_h);
+    (left, top, width, list_max_h, scrolls)
+}
+
 pub(crate) fn overlay(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
     let menu = s.tab_menu.as_ref()?;
     let list = menu.items(s);
     if list.is_empty() {
         return None;
     }
-    let item_height = if menu.target().is_none() { 36. } else { ITEM_H };
+    let is_top_menu = menu.target().is_none();
+    let item_height = if is_top_menu { 36. } else { ITEM_H };
     let menu_h = list.iter().fold(PAD * 2. + 2., |acc, e| {
         acc + match e {
             Entry::Item { .. } => item_height,
             Entry::Separator => SEP_H,
         }
     });
-    let width = if menu.target().is_none() {
-        282.
-    } else {
-        MENU_W
-    };
-    let left = menu.at.0.clamp(8., (w - width - 8.).max(8.));
+    let base_width = if is_top_menu { 282. } else { MENU_W };
+    let (left, top, width, list_max_h, scrolls) =
+        menu_bounds(base_width, menu_h, item_height, menu.at, w, h);
     let anchor_y = if menu.at.1 < HEIGHT {
         HEIGHT + 2.
     } else {
         menu.at.1
     };
-    let top = anchor_y.clamp(8., (h - menu_h - 8.).max(8.));
     let disabled_ink = color(if t.light { "#12131c4d" } else { "#f5f1eb4a" });
+    let press_bg = color(if t.light { "#1013201f" } else { "#ffffff24" });
     let mut panel = ui::floating(col())
         .key("tab-context-menu")
         .role("menu")
         .label(if menu.is_main() {
             "Main menu"
-        } else if menu.target().is_some() {
-            "Tab actions"
-        } else {
+        } else if is_top_menu {
             "Open"
+        } else {
+            "Tab actions"
         })
         .focusable(true)
         .no_focus_ring()
@@ -469,10 +484,23 @@ pub(crate) fn overlay(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
             28.,
             color(if t.light { "#12131c24" } else { "#00000068" }),
         );
+    let mut rows = if scrolls {
+        col()
+            .key("tab-menu-scroll")
+            .w_full()
+            .max_h(list_max_h)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .scroll_edge_fade(8.)
+            .scroll_margin(4.)
+    } else {
+        col().w_full()
+    };
     for (i, entry) in list.into_iter().enumerate() {
         match entry {
             Entry::Separator => {
-                panel = panel.child(
+                rows = rows.child(
                     col()
                         .w_full()
                         .h(SEP_H)
@@ -495,6 +523,7 @@ pub(crate) fn overlay(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
                     .w_full()
                     .h(item_height)
                     .px(10.)
+                    .gap(if is_top_menu { 10. } else { 12. })
                     .center_y()
                     .radius(6.)
                     .fill(if highlighted {
@@ -502,7 +531,7 @@ pub(crate) fn overlay(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
                     } else {
                         Color::TRANSPARENT
                     });
-                if menu.target().is_none() {
+                if is_top_menu {
                     let icon = match action {
                         Action::Find => &s.icons.search,
                         Action::Print(_) => &s.icons.printer,
@@ -513,16 +542,30 @@ pub(crate) fn overlay(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
                         Action::Note => &s.icons.file_text,
                         _ => &s.icons.history,
                     };
-                    item = item.gap(10.).child(t.icon(icon, 16., t.muted));
+                    item = item.child(t.icon(
+                        icon,
+                        16.,
+                        if !enabled {
+                            disabled_ink
+                        } else if highlighted {
+                            t.ink
+                        } else {
+                            t.muted
+                        },
+                    ));
                 }
-                item = item.child(t.label(
-                    label,
-                    if menu.target().is_none() { 14. } else { 13. },
-                    400.,
-                    if enabled { t.ink } else { disabled_ink },
-                ));
+                item = item.child(
+                    t.label(
+                        label,
+                        if is_top_menu { 14. } else { 13. },
+                        400.,
+                        if enabled { t.ink } else { disabled_ink },
+                    )
+                    .grow(1.)
+                    .truncate_middle(),
+                );
                 if !shortcut.is_empty() {
-                    item = item.child(el().grow(1.)).child(t.label(
+                    item = item.child(t.label(
                         shortcut,
                         12.,
                         400.,
@@ -533,6 +576,7 @@ pub(crate) fn overlay(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
                     item = item
                         .cursor(Cursor::Pointer)
                         .hover(t.active_bg)
+                        .press(press_bg)
                         .on_hover_change(move |s: &mut State, over, tx| {
                             let Some(m) = s.tab_menu.as_mut() else {
                                 tx.live_only();
@@ -555,10 +599,11 @@ pub(crate) fn overlay(s: &State, t: &Theme, w: f32, h: f32) -> Option<El> {
                 } else {
                     item = item.disabled(true);
                 }
-                panel = panel.child(item);
+                rows = rows.child(item);
             }
         }
     }
+    panel = panel.child(rows);
     Some(panel)
 }
 
@@ -824,5 +869,60 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn menu_bounds_clamps_narrow_and_scrolls_short_windows() {
+        let (left, top, width, _, scrolls) = menu_bounds(282., 340., 36., (8., 42.), 1000., 700.);
+        assert_eq!((left, top, width, scrolls), (8., 42., 282., false));
+
+        let (right_left, _, right_w, _, _) =
+            menu_bounds(282., 180., 36., (f32::INFINITY, 42.), 1000., 700.);
+        assert_eq!((right_left, right_w), (710., 282.));
+
+        let (narrow_left, _, narrow_w, _, _) = menu_bounds(282., 200., 36., (120., 42.), 200., 600.);
+        assert_eq!((narrow_left, narrow_w), (8., 184.));
+
+        let (_, short_top, _, list_max_h, scrolls) =
+            menu_bounds(282., 340., 36., (8., 42.), 800., 220.);
+        assert!(scrolls);
+        assert_eq!(short_top, 8.);
+        assert_eq!(list_max_h, 192.);
+    }
+
+    #[test]
+    fn print_shortcut_respects_disabled_document() {
+        let (_dir, mut s) = sample_state(&["a.jpg"]);
+        s.docs[0].loading = true;
+        let mut tx = Tx::default();
+        show_main(&mut s, &mut tx);
+        assert!(on_key(&mut s, &Key::Command('p'), rune::Mods::default(), &mut tx));
+        assert!(s.tab_menu.is_some());
+
+        s.docs[0].loading = false;
+        assert!(on_key(&mut s, &Key::Command('p'), rune::Mods::default(), &mut tx));
+        assert!(s.tab_menu.is_none());
+    }
+
+    #[test]
+    fn keyboard_navigation_handles_home_end_and_wrapping() {
+        let (_dir, mut s) = sample_state(&["a.pdf", "b.pdf"]);
+        let mut tx = Tx::default();
+        show_main(&mut s, &mut tx);
+        let list = s.tab_menu.as_ref().unwrap().items(&s);
+        let valid = enabled_indices(&list);
+        assert!(valid.len() >= 2);
+
+        on_key(&mut s, &Key::End, rune::Mods::default(), &mut tx);
+        assert_eq!(s.tab_menu.as_ref().unwrap().cursor, valid.last().copied());
+
+        on_key(&mut s, &Key::Down, rune::Mods::default(), &mut tx);
+        assert_eq!(s.tab_menu.as_ref().unwrap().cursor, valid.first().copied());
+
+        on_key(&mut s, &Key::Up, rune::Mods::default(), &mut tx);
+        assert_eq!(s.tab_menu.as_ref().unwrap().cursor, valid.last().copied());
+
+        on_key(&mut s, &Key::Home, rune::Mods::default(), &mut tx);
+        assert_eq!(s.tab_menu.as_ref().unwrap().cursor, valid.first().copied());
     }
 }

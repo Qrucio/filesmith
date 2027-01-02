@@ -183,7 +183,8 @@ struct Doc {
     wave_done: bool,
     requested: bool,
     wave_requested: bool,
-    view_rotation: u8,
+    // Keep signed quarter turns so rotating through zero animates in the requested direction.
+    view_rotation: i32,
     view_zoom: f32,
     view_pan: [f32; 2],
     playback_rate: f32,
@@ -251,6 +252,10 @@ struct Doc {
 }
 
 impl Doc {
+    fn image_orientation(&self) -> u8 {
+        self.view_rotation.rem_euclid(4) as u8
+    }
+
     fn show_pdf_result(&self, key: (u32, u8), small: bool) -> bool {
         if self.pdf_mode != PdfViewMode::Read || (small && self.pdf_sidebar_open) {
             return true;
@@ -433,6 +438,8 @@ struct State {
     handle: Option<AppHandle<State>>,
     window_w: std::cell::Cell<f32>,
     stage_height: std::cell::Cell<f32>,
+    fullscreen: std::cell::Cell<bool>,
+    pdf_toolbar: pdf_view::FullscreenToolbar,
     icons: Icons,
     home_art: std::cell::OnceCell<[Pixels; 2]>,
     sample_art: std::cell::OnceCell<Vec<Pixels>>,
@@ -477,6 +484,8 @@ impl State {
             handle: None,
             window_w: std::cell::Cell::new(INITIAL_WINDOW.0),
             stage_height: std::cell::Cell::new(INITIAL_WINDOW.1),
+            fullscreen: std::cell::Cell::new(false),
+            pdf_toolbar: Default::default(),
             icons: Icons::empty(),
             home_art: Default::default(),
             sample_art: Default::default(),
@@ -1657,19 +1666,20 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let notice_changed = feedback::poll(s, now, tx);
     let update_changed = updater::poll(s, now, tx);
     let annot_changed = pdf_annot::ui::poll(s, now, tx);
-    let pdf_flip_changed = pdf_view::poll(s, now, tx);
+    let pdf_changed = pdf_view::poll(s, now, tx);
     viewer::poll(s, now, tx)
         || saved_elapsed
         || notice_changed
         || update_changed
         || annot_changed
-        || pdf_flip_changed
+        || pdf_changed
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (w, h) = cx.window_size();
     s.window_w.set(w);
     let full = cx.is_full_screen();
+    s.fullscreen.set(full);
     let t = Theme::new(s.light, w);
     cx.focus_ring(2., 1., t.accent);
     let mut root = col()
@@ -2044,8 +2054,8 @@ fn key(s: &mut State, key: &Key, mods: rune::Mods, tx: &mut Tx) -> bool {
             if s.doc().and_then(|d| d.pdf_annots.as_ref()).is_some_and(|a| {
                 a.pending_selection.is_some()
                     || a.selected.is_some()
-                    || a.tool != pdf_annot::AnnotTool::Select
-                    || a.toolbar_open
+                    || (!s.fullscreen.get()
+                        && (a.tool != pdf_annot::AnnotTool::Select || a.toolbar_open))
             }) =>
         {
             pdf_annot::ui::key(s, key, mods, tx);

@@ -1961,6 +1961,11 @@ pub(crate) fn floating_toolbar(
             [-sz[0] * 0.5, -sz[1] * 0.5],
         )
     };
+    // Fit the longest pen strip into a short window or a narrow sidebar split.
+    // Scale the hit targets and the drop preview together with the visual pill.
+    let fit_scale = |w: f32, h: f32| {
+        ((stage_w - 16.) / w).min((stage_h - 16.) / h).clamp(0.1, 1.)
+    };
     let cx = origin_x + anchor[0];
     let cy = origin_y + anchor[1];
 
@@ -1977,6 +1982,8 @@ pub(crate) fn floating_toolbar(
     let mut out = Vec::with_capacity(2);
     if let Some(bd) = bar_drag {
         let [zw, zh] = bar_size(bd.snap_target, tool);
+        let fit = fit_scale(zw, zh);
+        let (zw, zh) = (zw * fit, zh * fit);
         let zc = dock_center(bd.snap_target, stage_w, stage_h);
         let zx = origin_x + (zc[0] - zw * 0.5).clamp(8.0, (stage_w - zw - 8.0).max(8.0));
         let zy = origin_y + (zc[1] - zh * 0.5).clamp(8.0, (stage_h - zh - 8.0).max(8.0));
@@ -2263,10 +2270,8 @@ pub(crate) fn floating_toolbar(
         )
         .scale(if is_collapsed {
             1.06
-        } else if is_dragging {
-            1.03
         } else {
-            1.0
+            fit_scale(bw, bh) * if is_dragging { 1.03 } else { 1.0 }
         })
         .cursor(if is_dragging {
             Cursor::Grabbing
