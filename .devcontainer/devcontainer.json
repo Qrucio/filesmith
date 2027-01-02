@@ -1,0 +1,3 @@
+{
+  "postStartCommand": "test -x \"$HOME/start-t3.sh\" && setsid -f \"$HOME/start-t3.sh\" </dev/null >/tmp/start-t3.log 2>&1 || true"
+}
